@@ -58,7 +58,7 @@ function LibraryRow({ mod, busy, updates, folderChanges, verification, dependenc
     <td className="w-px px-3 py-3 text-right text-muted-foreground">{mod.version}</td>
     <td className="w-px px-3 py-3 text-right text-muted-foreground"><SourceLink mod={mod} onOpen={actions.onOpenSource} /></td>
     <td className="w-px px-3 py-3 text-right">
-      <div className="flex items-center justify-end gap-1">
+      <div className="inline-grid grid-cols-[max-content_max-content] items-center justify-items-end gap-1 [&>*:last-child:nth-child(odd)]:col-span-2">
         <Badge variant="outline" title={issues ? issues.length ? issues.join("\n") : "Deployed files match the staged version." : undefined} className={enabled ? "border-emerald-300/20 bg-emerald-300/8 text-emerald-200" : "border-white/12 bg-white/[0.03] text-muted-foreground"}>
           {issues && !filesDiffer && <ShieldCheck aria-hidden="true" className="size-3" />}
           {statusLabel(mod.status)}
@@ -72,14 +72,14 @@ function LibraryRow({ mod, busy, updates, folderChanges, verification, dependenc
     <td className="w-px px-4 py-3">
       <div className="grid w-[188px] grid-cols-6 gap-1">
         {folder && !folder.error
-          ? <IconAction label="Review folder changes" disabled={busy} onClick={() => actions.onReviewFolder(mod)}><Download /></IconAction>
+          ? <IconAction label="Review source changes" disabled={busy} onClick={() => actions.onReviewFolder(mod)}><Download /></IconAction>
           : updateAvailable && update?.release
             ? <IconAction label={`Update to ${update.release.tag}`} disabled={busy} onClick={() => actions.onUpdate(mod)}><Download /></IconAction>
             : <EmptyAction />}
         {mod.status === "staged"
           ? <IconAction label={deploymentActionLabel(mod.status)} variant="outline" disabled={busy} onClick={() => actions.onDeploy(mod)}><Rocket /></IconAction>
           : filesDiffer
-            ? <IconAction label="Review deployment files" variant="outline" disabled={busy} onClick={() => actions.onReviewFiles(mod)}><ShieldAlert /></IconAction>
+            ? <IconAction label="Review deployed changes" variant="outline" disabled={busy} onClick={() => actions.onReviewFiles(mod)}><ShieldAlert /></IconAction>
             : <EmptyAction />}
         <IconAction label="Edit" disabled={busy} onClick={() => actions.onEdit(mod)}><Pencil /></IconAction>
         <IconAction label="Versions" disabled={busy} onClick={() => actions.onVersions(mod)}><Layers3 /></IconAction>

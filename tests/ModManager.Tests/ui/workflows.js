@@ -14,6 +14,8 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
   const workflows = {
     async "dashboard shows catalog totals without errors"() {
       await seen("2 enabled")
+      const { version } = await page.evaluate(async () => (await fetch("/package.json")).json())
+      await seen(`Moonpool Mod Manager ${version}`)
       equal(await page.getByRole("alert").count(), 0, "alerts")
       check(await button("Launch Game").isEnabled(), "launch should be available")
     },
@@ -28,12 +30,29 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
     },
     async "rows offer only the actions valid for their status"() {
       await library()
-      await button("Review deployment files", row("Folder Mod")).waitFor()
+      await button("Review deployed changes", row("Folder Mod")).waitFor()
       const actions = (name) => row(name).getByRole("button").evaluateAll((items) => items.map((item) => item.getAttribute("aria-label")))
       equal(await actions("Active Mod"), ["Update to v1.1.0", "Edit", "Versions", "Disable", "Remove"], "deployed mod")
       equal(await actions("Base Mod"), ["Deploy", "Edit", "Versions", "Remove"], "staged mod")
       equal(await actions("Off Mod"), ["Edit", "Versions", "Enable", "Remove"], "disabled mod")
-      equal(await actions("Folder Mod"), ["Review folder changes", "Review deployment files", "Edit", "Versions", "Disable", "Remove"], "folder mod")
+      await button("Edit", row("Folder Mod")).hover()
+      const tooltip = page.locator("[data-radix-popper-content-wrapper] > div")
+      await tooltip.waitFor()
+      equal(await tooltip.evaluate((element) => getComputedStyle(element).backgroundColor), "rgb(32, 41, 54)", "tooltip uses the dark theme")
+      equal(await actions("Folder Mod"), ["Review source changes", "Review deployed changes", "Edit", "Versions", "Disable", "Remove"], "folder mod")
+    },
+    async "status badges wrap after two per row"() {
+      await library()
+      const rows = (name) => row(name).locator('[data-slot="badge"]').evaluateAll((badges) => Object.values(Object.groupBy(badges, (badge) => Math.round(badge.getBoundingClientRect().top))).map((group) => group.length))
+      await row("Folder Mod").getByText("Dependency Issue").waitFor()
+      equal(await rows("Folder Mod"), [2, 2], "four badges")
+      equal(await rows("Active Mod"), [2], "two badges")
+      equal(await rows("Off Mod"), [1], "one badge")
+      const overlaps = await page.locator('td:has([data-slot="badge"])').evaluateAll((cells) => cells.filter((cell) => {
+        const items = [...cell.querySelectorAll('[data-slot="badge"]'), cell.previousElementSibling].map((element) => element.getBoundingClientRect())
+        return items.some((a, index) => items.slice(index + 1).some((b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1))
+      }).map((cell) => cell.textContent))
+      equal(overlaps, [], "overlapping badges")
     },
     async "conflicts must be resolved before a deployment applies"() {
       await library()
@@ -104,7 +123,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
     },
     async "file review resets staging without closing"() {
       await library()
-      await button("Review deployment files", row("Folder Mod")).click()
+      await button("Review deployed changes", row("Folder Mod")).click()
       await seen("folder.asi: staged file changed", dialog())
       await button("Reset staging files", dialog()).click()
       await seen("Staged files match their recorded hashes.", dialog())
@@ -189,6 +208,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
     },
     async "the Library hints at hidden columns only when it overflows"() {
       await page.setViewportSize({ width: 1040, height: 800 })
+      await page.evaluate(() => { window.__MOCK__.mods.at(-1).name = "A Very Long Descriptive Mod Name That Needs More Room" })
       await library()
       await button("Scroll right").click()
       await page.waitForFunction(() => document.querySelector('[data-scroll-overlay="library-table"]').scrollLeft > 0)
