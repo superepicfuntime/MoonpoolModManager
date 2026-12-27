@@ -10,6 +10,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { cn } from "@/lib/utils"
+import { version } from "../../../package.json"
 import type { Settings } from "@/lib/settings"
 import type { ViewId } from "@/types"
 
@@ -101,7 +102,7 @@ export function AppSidebar({
           </p>
         </button>
         <p className="mt-3 px-1 text-[10px] text-muted-foreground/60">
-          Moonpool Mod Manager 1.0.0
+          Moonpool Mod Manager {version}
         </p>
       </div>
     </aside>

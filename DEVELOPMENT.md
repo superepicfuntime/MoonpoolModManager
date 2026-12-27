@@ -146,9 +146,13 @@ format check, and lint on Windows. Dependabot proposes updates monthly.
 2. Add a `## <version>` section to `CHANGELOG.md`. It becomes the release notes.
    Preview them with `node scripts/release-notes.mjs v<version>`.
 3. Merge to `main`, then push a `v<version>` tag.
-4. `.github/workflows/release.yml` repeats the checks, builds the setup and
-   portable files, attests them, and creates a draft release.
-5. Test the files from the draft, then publish it.
+4. `.github/workflows/release.yml` repeats the checks, builds and attests the
+   portable app, and creates a draft release.
+5. Test the app from the draft, then publish it.
+
+Releases contain only the portable app; `bundle.active` is off, so no installer is
+built. `scripts/check-portable.ps1` confirms that it needs no extra runtime and
+writes only to AppData.
 
 ## Branding
 

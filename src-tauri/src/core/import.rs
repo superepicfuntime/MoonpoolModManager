@@ -298,7 +298,7 @@ impl Catalog {
                     if generic_folder {
                         None
                     } else {
-                        infer_identity(&original_name).id
+                        infer_identity(&original_name, source == SourceKind::Folder).id
                     }
                 })
             };
@@ -497,7 +497,7 @@ impl Catalog {
                         if generic_folder {
                             None
                         } else {
-                            infer_identity(&original_name).id
+                            infer_identity(&original_name, source == SourceKind::Folder).id
                         }
                     })
                 },
@@ -512,16 +512,16 @@ impl Catalog {
                         if generic_folder {
                             None
                         } else {
-                            infer_identity(&original_name).name
+                            infer_identity(&original_name, source == SourceKind::Folder).name
                         }
                     })
                 },
                 version: if loader {
                     loader_version(&original_name)
                 } else {
-                    metadata
-                        .version
-                        .or_else(|| infer_identity(&original_name).version)
+                    metadata.version.or_else(|| {
+                        infer_identity(&original_name, source == SourceKind::Folder).version
+                    })
                 },
                 files,
                 dependencies,
@@ -1451,11 +1451,13 @@ fn generic_folder_name(name: &str) -> bool {
     )
 }
 
-fn infer_identity(filename: &str) -> Identity {
-    let stem = Path::new(filename)
+fn infer_identity(name: &str, folder: bool) -> Identity {
+    // A folder name has no extension: "mod-1.2.0" must keep its last number.
+    let stem = Path::new(name)
         .file_stem()
         .and_then(|stem| stem.to_str())
-        .unwrap_or(filename);
+        .filter(|_| !folder)
+        .unwrap_or(name);
     let lower = stem.to_ascii_lowercase();
     let stem = ["-windows-x64", "-win64", "-x64", "-release"]
         .iter()
@@ -2234,18 +2236,20 @@ mod tests {
 
     #[test]
     fn infers_identity_from_filenames_and_allows_explicit_file_exclusion() {
-        let inferred = infer_identity("CustomRadio-2.0.4.zip");
+        let inferred = infer_identity("CustomRadio-2.0.4.zip", false);
         assert_eq!(inferred.id.as_deref(), Some("custom-radio"));
         assert_eq!(inferred.name.as_deref(), Some("Custom Radio"));
         assert_eq!(inferred.version.as_deref(), Some("2.0.4"));
         let (root, catalog, _, _) = setup();
-        let source = root.path().join("sample");
+        let source = root.path().join("sample-mod-1.2.0");
         fs::create_dir_all(source.join("plugins")).unwrap();
         fs::write(source.join("plugins/a.asi"), b"a").unwrap();
         fs::write(source.join("plugins/b.asi"), b"b").unwrap();
         let inspection = catalog
             .inspect_import(source.to_str().unwrap().into(), SourceKind::Folder)
             .unwrap();
+        assert_eq!(inspection.id.as_deref(), Some("sample-mod"));
+        assert_eq!(inspection.version.as_deref(), Some("1.2.0"));
         let mut request = request(&inspection, "sample", "Sample", "1");
         request.destinations[0].destination = None;
         request.destinations[0].exclude = true;
