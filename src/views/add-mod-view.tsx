@@ -1,0 +1,430 @@
+import {
+  ArrowRight,
+  Check,
+  FileArchive,
+  FolderOpen,
+  GitBranch,
+  Info,
+  X,
+} from "lucide-react"
+import { useEffect, useRef, useState } from "react"
+import { open } from "@tauri-apps/plugin-dialog"
+
+import { Button } from "@/components/ui/button"
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card"
+import { cn } from "@/lib/utils"
+import { discardImport, getImportDecisions, inspectImport, inspectLoader, stageImport, type Inspection, type SourceKind } from "@/lib/imports"
+import { Input } from "@/components/ui/input"
+import { GithubRelease } from "@/components/github-release"
+import { checkRepository, downloadGithub, setRepository, type Release, type ReleaseAsset } from "@/lib/github"
+import type { PendingImport } from "@/types"
+import { formatDependencies, parseDependencies } from "@/lib/dependencies"
+import { DependencyEditor } from "@/components/dependency-editor"
+import { Checkbox } from "@/components/ui/checkbox"
+import { clearImportFiles, directoryOverride, importDirectories, importDirectoryState, importFileExcluded, setImportDirectory } from "@/lib/import-exclusions"
+import { resolvePendingImport } from "@/lib/pending-import"
+import { errorMessage } from "@/lib/errors"
+
+type SourceId = SourceKind | "github"
+
+const sources = [
+  {
+    id: "github",
+    icon: GitBranch,
+    title: "Git repository",
+    detail: "GitHub, GitLab, Gitea, Forgejo, or Codeberg.",
+  },
+  {
+    id: "archive",
+    icon: FileArchive,
+    title: "Archive",
+    detail: "Import a .zip, .vmod, .7z, or .rar archive.",
+  },
+  {
+    id: "folder",
+    icon: FolderOpen,
+    title: "Local folder",
+    detail: "Review an unpacked mod before staging it.",
+  },
+  {
+    id: "standalone",
+    icon: FileArchive,
+    title: "Standalone file",
+    detail: "Review the destination for a .asi or .dll file.",
+  },
+] satisfies Array<{
+  id: SourceId
+  icon: typeof FileArchive
+  title: string
+  detail: string
+}>
+
+type AddModViewProps = {
+  stagingConfigured: boolean
+  onSettings: () => void
+  onStaged: () => void
+  onCatalogChange: () => void
+  pendingImport: PendingImport | null
+  onPendingConsumed: () => void
+}
+
+export function AddModView({ stagingConfigured, onSettings, onStaged, onCatalogChange, pendingImport, onPendingConsumed }: AddModViewProps) {
+  const [source, setSource] = useState<SourceId>("github")
+  const [inspection, setInspection] = useState<Inspection | null>(null)
+  const [id, setId] = useState("")
+  const [name, setName] = useState("")
+  const [version, setVersion] = useState("")
+  const [destinations, setDestinations] = useState<Record<string, string>>({})
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [success, setSuccess] = useState<string | null>(null)
+  const inspectionToken = useRef<string | null>(null)
+  const pendingRequest = useRef<{ key: string; promise: Promise<Inspection>; active: boolean; discarded: boolean } | null>(null)
+  const [repository, setRepositoryValue] = useState("")
+  const [release, setRelease] = useState<Release | null>(null)
+  const [linkedRepository, setLinkedRepository] = useState<string | null>(null)
+  const [linkedVersion, setLinkedVersion] = useState<string | null>(null)
+  const [dependencyText, setDependencyText] = useState("")
+  const [excludedFiles, setExcludedFiles] = useState<Record<string, boolean>>({})
+  const [excludedDirs, setExcludedDirs] = useState<Record<string, boolean>>({})
+  const [showExcluded, setShowExcluded] = useState(false)
+  const [pendingFailed, setPendingFailed] = useState(false)
+  const [retry, setRetry] = useState(0)
+
+  async function applyDecisions(result: Inspection, modId: string | null) {
+    const destinations = Object.fromEntries(result.files.map((file) => [file.path, file.destination ?? ""]))
+    const exclusions: Record<string, boolean> = {}
+    if (modId) {
+      try {
+        const decisions = await getImportDecisions(modId, result.files.map((file) => file.path))
+        for (const [path, decision] of Object.entries(decisions)) {
+          if (decision.exclude) exclusions[path] = true
+          else if (decision.destination) { destinations[path] = decision.destination; exclusions[path] = false }
+        }
+      } catch (error) { setError(errorMessage(error)) }
+    }
+    setDestinations(destinations)
+    setExcludedFiles(exclusions)
+  }
+
+  useEffect(() => () => {
+    if (inspectionToken.current) {
+      void discardImport(inspectionToken.current).catch((error: unknown) => {
+        console.error("Could not discard the temporary import", error)
+      })
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!pendingImport) return
+    let active = true
+    setBusy(true)
+    setError(null)
+    setPendingFailed(false)
+    const key = JSON.stringify(pendingImport)
+    let request = pendingRequest.current
+    if (!request || request.key !== key) {
+      request = { key, promise: resolvePendingImport(pendingImport, { download: downloadGithub, inspect: (path) => inspectImport(path, "archive"), inspectLoader, inspectFolder: (path) => inspectImport(path, "folder") }), active: true, discarded: false }
+      pendingRequest.current = request
+    }
+    request.active = true
+    const current = request
+    current.promise.then(async (result) => {
+      if (!active) {
+        if (!current.active && !current.discarded) { current.discarded = true; void discardImport(result.token).catch((error: unknown) => console.error("Could not discard an abandoned import", error)) }
+        return
+      }
+      inspectionToken.current = result.token
+      setInspection(result)
+      setId(pendingImport.modId ?? result.id ?? "")
+      setName(pendingImport.name ?? result.name ?? "")
+      setVersion(pendingImport.source === "folder" ? result.version && result.version !== pendingImport.currentVersion ? result.version : pendingImport.version : result.version ?? pendingImport.version.replace(/^v(?=\d)/i, ""))
+      if (pendingImport.source === "folder") setSource("folder")
+      await applyDecisions(result, pendingImport.modId ?? result.id)
+      setDependencyText(formatDependencies(result.dependencies))
+      setExcludedDirs({})
+      setLinkedRepository(pendingImport.repository || null)
+      setLinkedVersion(pendingImport.source === "folder" ? null : pendingImport.version)
+      // Consuming the import deactivates this effect, so the finally below would skip this.
+      setBusy(false)
+      onPendingConsumed()
+    }).catch((error: unknown) => { if (active) { setError(errorMessage(error)); setPendingFailed(true) } }).finally(() => { if (active) setBusy(false) })
+    return () => { active = false; if (pendingRequest.current === current) current.active = false }
+  }, [pendingImport, onPendingConsumed, retry])
+
+  async function choose() {
+    setError(null)
+    setSuccess(null)
+    try {
+      if (source === "github") {
+        setBusy(true)
+        const result = await checkRepository(repository)
+        setRelease(result)
+        if (!result) setError("No stable release found, or the repository is unavailable.")
+        return
+      }
+      const selection = await open({
+        title: source === "folder" ? "Choose mod folder" : "Choose mod file",
+        directory: source === "folder",
+        multiple: false,
+        filters: source === "archive" ? [{ name: "Mod archives", extensions: ["zip", "vmod", "7z", "rar"] }] : source === "standalone" ? [{ name: "Native mod files", extensions: ["asi", "dll"] }] : undefined,
+      })
+      if (typeof selection !== "string") return
+      setBusy(true)
+      const result = await inspectImport(selection, source)
+      inspectionToken.current = result.token
+      setInspection(result)
+      setId(result.id ?? "")
+      setName(result.name ?? "")
+      setVersion(result.version ?? "")
+      await applyDecisions(result, result.id)
+      setDependencyText(formatDependencies(result.dependencies))
+      setExcludedDirs({})
+    } catch (error) {
+      setError(errorMessage(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function download(asset: ReleaseAsset) {
+      setBusy(true)
+      setError(null)
+      try {
+        const path = await downloadGithub(repository, asset.id, asset.name)
+        const result = await inspectImport(path, "archive")
+        inspectionToken.current = result.token
+        setInspection(result)
+        setId(result.id ?? "")
+        setName(result.name ?? "")
+        setVersion(result.version ?? release?.tag.replace(/^v(?=\d)/i, "") ?? "")
+        await applyDecisions(result, result.id)
+        setDependencyText(formatDependencies(result.dependencies))
+        setLinkedRepository(repository)
+        setLinkedVersion(release?.tag ?? null)
+      } catch (error) {
+        setError(errorMessage(error))
+      } finally { setBusy(false) }
+  }
+
+  async function discard() {
+    if (!inspection) return
+    setBusy(true)
+    setError(null)
+    try {
+      await discardImport(inspection.token)
+      inspectionToken.current = null
+      setInspection(null)
+      setRepositoryValue("")
+      setRelease(null)
+      setLinkedRepository(null)
+      setLinkedVersion(null)
+      setDependencyText("")
+      setExcludedFiles({})
+      setExcludedDirs({})
+      setShowExcluded(false)
+      setLinkedRepository(null)
+      setLinkedVersion(null)
+    } catch (error) {
+      setError(errorMessage(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function stage() {
+    if (!inspection) return
+    setBusy(true)
+    setError(null)
+    try {
+      const result = await stageImport({
+        token: inspection.token, id: id.trim(), name: name.trim(), version: version.trim(),
+        destinations: inspection.files.map((file) => ({ path: file.path, destination: isExcluded(file.path) ? null : destinations[file.path]?.trim() || null, exclude: file.path in excludedFiles ? excludedFiles[file.path] : directoryOverride(file.path, excludedDirs) === true })),
+        dependencies: parseDependencies(dependencyText),
+      })
+      inspectionToken.current = null
+      setSuccess(`Staged ${result.name} ${result.version}. It has not been deployed.`)
+      setInspection(null)
+      if (linkedRepository && inspection.source !== "folder") {
+        try { await setRepository(result.id, linkedRepository) } catch (error) { setError(`Staged successfully, but the repository could not be linked: ${errorMessage(error)}`) }
+      }
+      onCatalogChange()
+      setRepositoryValue("")
+      setRelease(null)
+      setLinkedRepository(null)
+      setLinkedVersion(null)
+      setDependencyText("")
+      setExcludedFiles({})
+      setExcludedDirs({})
+      setShowExcluded(false)
+
+    } catch (error) {
+      setError(errorMessage(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function isExcluded(path: string): boolean {
+    const file = inspection?.files.find((file) => file.path === path)
+    return file ? importFileExcluded(file, excludedFiles, excludedDirs) : false
+  }
+
+  function toggleDirectory(directory: string, excluded: boolean) {
+    setExcludedDirs((current) => setImportDirectory(current, directory, excluded))
+    setExcludedFiles((current) => clearImportFiles(current, directory))
+  }
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-6">
+      {error && <div role="alert" className="rounded-xl border border-destructive/25 bg-destructive/10 px-4 py-3 text-sm text-destructive">{error}</div>}
+      {pendingImport && !pendingFailed && <div role="status" className="rounded-xl border border-theme-accent/20 bg-theme-accent/8 px-4 py-3 text-sm text-theme-accent-soft">{pendingImport.source === "folder" ? "Inspecting changed folder files..." : pendingImport.asset ? "Downloading and inspecting the selected update..." : "Inspecting the selected update..."}</div>}
+      {pendingFailed && pendingImport && <div className="flex gap-2"><Button variant="outline" onClick={() => { pendingRequest.current = null; setRetry((current) => current + 1) }}>Retry Download & Review</Button><Button variant="ghost" onClick={() => { pendingRequest.current = null; setPendingFailed(false); onPendingConsumed() }}>Cancel</Button></div>}
+      {success && <div role="status" className="flex items-center justify-between gap-3 rounded-xl border border-theme-accent/20 bg-theme-accent/8 px-4 py-3"><p className="text-sm text-theme-accent-soft">{success}</p><Button variant="outline" onClick={onStaged}>View Library</Button></div>}
+      {!stagingConfigured && <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.035] px-4 py-3"><p className="text-sm">Choose a staging folder before importing.</p><Button variant="outline" onClick={onSettings}>Open Settings</Button></div>}
+      <div className="flex items-center justify-center gap-2">
+        <Step number="1" label="Choose source" active={!inspection && !pendingImport} />
+        <div className="h-px w-16 bg-white/8" />
+        <Step number="2" label="Review" active={Boolean(inspection) || Boolean(pendingImport)} />
+        <div className="h-px w-16 bg-white/8" />
+        <Step number="3" label="Stage" />
+      </div>
+
+      {!inspection && !pendingImport && <Card className="border-white/7 bg-card/70">
+        <CardHeader className="text-center">
+          <CardTitle>Choose a Mod Source</CardTitle>
+          <CardDescription>
+            Review the mod before staging or deploying it.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+            {sources.map(({ id, icon: Icon, title, detail }) => {
+              const selected = source === id
+
+              return (
+                <button
+                  key={id}
+                  className={cn(
+                    "relative rounded-2xl border p-5 text-left transition-all",
+                    selected
+                      ? "border-theme-accent/30 bg-theme-accent/[0.045] shadow-[0_0_0_1px_color-mix(in_oklch,var(--theme-accent)_6%,transparent)]"
+                      : "border-white/8 bg-white/[0.02] hover:border-white/14 hover:bg-white/[0.035]",
+                  )}
+                  onClick={() => { setSource(id); setRelease(null); setError(null); if (id !== "github") { setLinkedRepository(null); setLinkedVersion(null) } }}
+                  aria-pressed={selected}
+                >
+                  {selected && (
+                    <span className="absolute right-3 top-3 grid size-5 place-items-center rounded-full bg-theme-accent text-theme-accent-foreground">
+                      <Check className="size-3" />
+                    </span>
+                  )}
+                  <div className="mb-8 grid size-11 place-items-center rounded-xl bg-white/[0.045] text-muted-foreground">
+                    <Icon className="size-5" />
+                  </div>
+
+                  <p className="text-sm font-semibold">{title}</p>
+                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                    {detail}
+                  </p>
+                </button>
+              )
+            })}
+          </div>
+
+          {source === "github" && <div className="mt-5 space-y-4"><label className="block space-y-1 text-xs"><span>Git repository</span><Input value={repository} onChange={(event) => { setRepositoryValue(event.target.value); setRelease(null) }} placeholder="owner/repo or https://gitlab.com/group/project" /></label>{release && <GithubRelease key={release.url} release={release} busy={busy} onDownload={(asset) => void download(asset)} />}</div>}
+
+          <div className="mt-6 flex items-start gap-3 rounded-xl border border-sky-300/10 bg-sky-300/[0.035] p-4">
+            <Info className="mt-0.5 size-4 shrink-0 text-sky-200" />
+            <div>
+              <p className="text-sm font-medium">Review Mod Identity</p>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                Confirm ID, name, and version when metadata is missing.
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-6 flex justify-end">
+            <Button
+              size="lg"
+              disabled={busy || !stagingConfigured || (source === "github" && !repository.trim())}
+              onClick={() => void choose()}
+              className="bg-theme-accent text-theme-accent-foreground"
+            >
+              {source === "github" ? busy ? "Checking..." : "Check stable release" : busy ? "Inspecting..." : `Choose ${source === "archive" ? "archive" : source === "standalone" ? "file" : "folder"}`}
+              <ArrowRight data-icon="inline-end" />
+            </Button>
+          </div>
+        </CardContent>
+      </Card>}
+      {inspection && <Card className="border-white/7 bg-card/70">
+        <CardHeader>
+          <CardTitle>Review {inspection.originalName}</CardTitle>
+          <CardDescription>Confirm identity and destinations before staging.{inspection.source === "folder" ? " Folder changes are staged as a new immutable version; choose a version before applying." : ""}{linkedVersion ? ` Git tag: ${linkedVersion}.` : ""}</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          <div className="grid gap-3 md:grid-cols-3">
+            <label className="space-y-1 text-xs"><span>Mod ID</span><Input value={id} onChange={(event) => setId(event.target.value)} placeholder="example-mod" /></label>
+            <label className="space-y-1 text-xs"><span>Display name</span><Input value={name} onChange={(event) => setName(event.target.value)} placeholder="Example Mod" /></label>
+            <label className="space-y-1 text-xs"><span>Version</span><Input value={version} onChange={(event) => setVersion(event.target.value)} placeholder="1.0.0" /></label>
+          </div>
+          {inspection.source === "folder" && inspection.id === null && inspection.name === null && <p className="text-xs text-theme-accent-soft">This folder has no reliable mod identity. Enter a mod ID and display name before staging.</p>}
+          <div className="space-y-2">
+            <p className="text-sm font-medium">Game Destinations</p>
+            {importDirectories(inspection.files).map((directory) => {
+              const state = importDirectoryState(directory, inspection.files, excludedFiles, excludedDirs)
+              return <label key={directory} className="flex items-center gap-2 text-xs text-muted-foreground" style={{ marginLeft: (directory.split("/").length - 1) * 12 }}><Checkbox checked={state.checked} indeterminate={state.mixed} onChange={(event) => toggleDirectory(directory, event.target.checked)} /><span>Exclude directory: {directory}</span>{state.automatic && <span className="text-theme-accent-soft">{state.overridden ? "Automatic exclusion overridden" : "Automatically excluded"}</span>}</label>
+            })}
+            {inspection.files.some((file) => file.optional || isExcluded(file.path)) && <Button variant="ghost" size="sm" onClick={() => setShowExcluded((current) => !current)}>{showExcluded ? "Hide" : "Show"} excluded files ({inspection.files.filter((file) => file.optional || isExcluded(file.path)).length})</Button>}
+            <div data-scroll-overlay="import-files" className="max-h-[340px] space-y-1 overflow-y-auto pr-1">
+            {inspection.files.filter((file) => showExcluded || (!isExcluded(file.path) && (!file.optional || excludedFiles[file.path] === false || directoryOverride(file.path, excludedDirs) === false))).map((file) => <div key={file.path} className="grid gap-2 rounded-lg border border-white/7 bg-white/[0.02] p-2 md:grid-cols-[1fr_1.3fr]">
+              <div className="min-w-0"><p className="truncate text-xs font-medium" title={file.path}>{file.path}</p><p className="mt-1 text-[10px] text-muted-foreground">{file.exclusionReason ? `Automatically excluded: ${file.exclusionReason}` : file.optional ? "Not deployed by default (non-runtime)" : file.metadata ? "Metadata; deployment optional" : `${file.size.toLocaleString()} bytes`}</p></div>
+              <div className="flex gap-2"><Input aria-label={`Destination for ${file.path}`} value={isExcluded(file.path) ? "" : destinations[file.path] ?? ""} disabled={isExcluded(file.path)} onChange={(event) => setDestinations((current) => ({ ...current, [file.path]: event.target.value }))} placeholder={file.metadata || file.optional ? "Not deployed" : "Choose a game-relative destination"} />{file.suggestedDestination && <Button variant="outline" size="sm" onClick={() => { setExcludedFiles((current) => ({ ...current, [file.path]: false })); setDestinations((current) => ({ ...current, [file.path]: file.suggestedDestination! })) }}>Use Suggested</Button>}<label className="flex items-center gap-1 whitespace-nowrap text-xs"><Checkbox checked={isExcluded(file.path)} onChange={(event) => setExcludedFiles((current) => ({ ...current, [file.path]: event.target.checked }))} />Exclude</label></div>
+            </div>)}
+            </div>
+          </div>
+          <div className="space-y-2"><p className="text-sm font-medium">Dependencies (Optional)</p><DependencyEditor value={dependencyText} onChange={setDependencyText} /><p className="text-xs text-muted-foreground">Missing or incompatible dependencies warn during deployment; they do not block it.</p></div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" disabled={busy} onClick={() => void discard()}><X data-icon="inline-start" />Discard</Button>
+            <Button disabled={busy || !id.trim() || !name.trim() || !version.trim()} onClick={() => void stage()} className="bg-theme-accent text-theme-accent-foreground hover:bg-theme-accent-hover">{busy ? "Staging..." : "Stage mod"}</Button>
+          </div>
+        </CardContent>
+      </Card>}
+    </div>
+  )
+}
+
+type StepProps = {
+  number: string
+  label: string
+  active?: boolean
+}
+
+function Step({ number, label, active = false }: StepProps) {
+  return (
+    <div
+      className={cn(
+        "flex items-center gap-2 text-xs",
+        active ? "text-foreground" : "text-muted-foreground",
+      )}
+    >
+      <span
+        className={cn(
+          "grid size-6 place-items-center rounded-full border text-[10px] font-semibold",
+          active
+            ? "border-theme-accent/25 bg-theme-accent/8 text-theme-accent-soft"
+            : "border-white/10 bg-white/[0.025]",
+        )}
+      >
+        {number}
+      </span>
+      {label}
+    </div>
+  )
+}

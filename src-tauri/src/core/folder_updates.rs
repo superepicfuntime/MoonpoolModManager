@@ -1,0 +1,322 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+
+use super::catalog::Catalog;
+use super::error::CoreError;
+use super::{exclusions, import, paths};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderUpdate {
+    pub path: String,
+    pub changed: Vec<String>,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub suggested_version: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Catalog {
+    pub fn folder_updates(&self) -> Result<HashMap<String, FolderUpdate>, CoreError> {
+        let connection = self.connect()?;
+        let mods = Catalog::list_mods_connection(&connection)?;
+        let mut updates = HashMap::new();
+        for mod_item in mods
+            .into_iter()
+            .filter(|mod_item| mod_item.source == "folder" && mod_item.status != "disabled")
+        {
+            let id = mod_item.id;
+            let version = mod_item.version;
+            let version_id = connection.query_row(
+                "SELECT id FROM mod_versions WHERE mod_id=?1 AND version=?2",
+                [&id, &version],
+                |row| row.get::<_, i64>(0),
+            )?;
+            let path = connection.query_row(
+                "SELECT source_reference FROM mods WHERE id=?1",
+                [&id],
+                |row| row.get::<_, Option<String>>(0),
+            )?;
+            let Some(path) = path.filter(|path| !path.trim().is_empty()) else {
+                continue;
+            };
+            let path_value = PathBuf::from(&path);
+            let mut update = FolderUpdate {
+                path,
+                changed: Vec::new(),
+                added: Vec::new(),
+                removed: Vec::new(),
+                suggested_version: suggested_version(&version),
+                error: None,
+            };
+            match compare(&connection, &id, version_id, &path_value) {
+                Ok(changes) => {
+                    update.changed = changes.changed;
+                    update.added = changes.added;
+                    update.removed = changes.removed;
+                }
+                Err(error) => update.error = Some(error.to_string()),
+            }
+            if update.error.is_some()
+                || !update.changed.is_empty()
+                || !update.added.is_empty()
+                || !update.removed.is_empty()
+            {
+                updates.insert(id, update);
+            }
+        }
+        Ok(updates)
+    }
+}
+
+struct Changes {
+    changed: Vec<String>,
+    added: Vec<String>,
+    removed: Vec<String>,
+}
+
+fn compare(
+    connection: &Connection,
+    mod_id: &str,
+    version_id: i64,
+    path: &Path,
+) -> Result<Changes, CoreError> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            CoreError::InvalidImport(format!("folder source is unavailable: {}", path.display()))
+        } else {
+            error.into()
+        }
+    })?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(CoreError::InvalidImport(
+            "folder source is not a regular directory".into(),
+        ));
+    }
+    let staging: Option<String> = connection.query_row(
+        "SELECT staging_path FROM profile_paths WHERE profile_id=1",
+        [],
+        |row| row.get(0),
+    )?;
+    if let Some(staging) = staging {
+        let staging = Path::new(&staging);
+        if path.starts_with(staging) || staging.starts_with(path) {
+            return Err(CoreError::InvalidImport(
+                "folder source cannot overlap the staging folder".into(),
+            ));
+        }
+    }
+    let mut query = connection.prepare("SELECT relative_path,destination,sha256,explicit_exclusion FROM version_files WHERE version_id=?1")?;
+    let rows = query
+        .query_map([version_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, bool>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(query);
+    let mut baseline = HashMap::new();
+    let mut ignored = HashSet::new();
+    for (name, destination, hash, explicitly_excluded) in rows {
+        let key = paths::key(&paths::relative(&name)?);
+        if explicitly_excluded {
+            ignored.insert(key);
+            continue;
+        }
+        if destination.is_some() || paths::is_metadata(&name) {
+            baseline.insert(key, (name, hash));
+        }
+    }
+    let matcher = exclusions::matcher(connection, mod_id)?;
+    let mut current = HashMap::new();
+    let mut queue = vec![path.to_path_buf()];
+    let mut entries = 0;
+    let mut bytes = 0u64;
+    while let Some(directory) = queue.pop() {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let file = entry.path();
+            let metadata = fs::symlink_metadata(&file)?;
+            if metadata.file_type().is_symlink() {
+                return Err(CoreError::InvalidImport(format!(
+                    "symbolic links are not accepted: {}",
+                    file.display()
+                )));
+            }
+            let relative = file
+                .strip_prefix(path)
+                .map_err(|error| CoreError::InvalidImport(error.to_string()))?;
+            let relative = paths::relative(&relative.to_string_lossy())?;
+            let name = relative.to_string_lossy().replace('\\', "/");
+            let key = paths::key(&relative);
+            entries += 1;
+            if entries > 10_000 {
+                return Err(CoreError::InvalidImport(
+                    "import exceeds 10,000 entries".into(),
+                ));
+            }
+            if metadata.is_dir() {
+                queue.push(file);
+                continue;
+            }
+            if !metadata.is_file() {
+                return Err(CoreError::InvalidImport(format!(
+                    "special files are not accepted: {}",
+                    file.display()
+                )));
+            }
+            bytes = bytes
+                .checked_add(metadata.len())
+                .ok_or_else(|| CoreError::InvalidImport("archive exceeds the 2 GB limit".into()))?;
+            if bytes > 2 * 1024 * 1024 * 1024 {
+                return Err(CoreError::InvalidImport(
+                    "import exceeds 2 GB uncompressed".into(),
+                ));
+            }
+            if ignored.contains(&key)
+                || (!baseline.contains_key(&key)
+                    && (exclusions::automatic(&name).is_some() || matcher.is_match(&name)))
+            {
+                continue;
+            }
+            if current
+                .insert(key.clone(), (name, import::hash(&file)?))
+                .is_some()
+            {
+                return Err(CoreError::InvalidImport("duplicate folder path".into()));
+            }
+        }
+    }
+    let mut changed = Vec::new();
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    for (key, (name, hash)) in &baseline {
+        if let Some((_, current_hash)) = current.get(key) {
+            if current_hash != hash {
+                changed.push(name.clone());
+            }
+        } else {
+            removed.push(name.clone());
+        }
+    }
+    for (key, (name, _)) in current {
+        if !baseline.contains_key(&key) {
+            added.push(name);
+        }
+    }
+    changed.sort();
+    added.sort();
+    removed.sort();
+    Ok(Changes {
+        changed,
+        added,
+        removed,
+    })
+}
+
+fn suggested_version(version: &str) -> Option<String> {
+    if let Ok(mut parsed) = semver::Version::parse(version.trim_start_matches(['v', 'V'])) {
+        if !parsed.pre.is_empty() || !parsed.build.is_empty() {
+            return None;
+        }
+        parsed.patch = parsed.patch.checked_add(1)?;
+        return Some(parsed.to_string());
+    }
+    if version.bytes().all(|byte| byte.is_ascii_digit()) {
+        return version
+            .parse::<u64>()
+            .ok()?
+            .checked_add(1)
+            .map(|next| next.to_string());
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::catalog::catalog_path;
+    use crate::core::import::{Destination, SourceKind, StageRequest};
+    use crate::core::settings::Settings;
+
+    fn setup() -> (tempfile::TempDir, Catalog, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let staging = root.path().join("staging");
+        let source = root.path().join("source");
+        fs::create_dir(&staging).unwrap();
+        fs::create_dir_all(source.join("plugins")).unwrap();
+        fs::write(source.join("plugins/a.asi"), b"original").unwrap();
+        let catalog = Catalog::new(catalog_path(&root.path().join("data")));
+        catalog
+            .save_settings(Settings {
+                staging_path: Some(staging.to_string_lossy().into()),
+                game_path: None,
+            })
+            .unwrap();
+        let inspection = catalog
+            .inspect_import(source.to_string_lossy().into(), SourceKind::Folder)
+            .unwrap();
+        catalog
+            .stage_import(StageRequest {
+                token: inspection.token,
+                id: "sample".into(),
+                name: "Sample".into(),
+                version: "1.0.0".into(),
+                dependencies: Vec::new(),
+                destinations: inspection
+                    .files
+                    .iter()
+                    .map(|file| Destination {
+                        path: file.path.clone(),
+                        destination: file.destination.clone(),
+                        exclude: false,
+                    })
+                    .collect(),
+            })
+            .unwrap();
+        (root, catalog, staging, source)
+    }
+
+    #[test]
+    fn detects_changed_added_and_removed_files_against_latest_staged_snapshot() {
+        let (_root, catalog, _, source) = setup();
+        assert!(catalog.folder_updates().unwrap().is_empty());
+        fs::write(source.join("plugins/a.asi"), b"changed").unwrap();
+        fs::write(source.join("plugins/new.asi"), b"new").unwrap();
+        let updates = catalog.folder_updates().unwrap();
+        assert_eq!(updates["sample"].changed, ["plugins/a.asi"]);
+        assert_eq!(updates["sample"].added, ["plugins/new.asi"]);
+        assert_eq!(
+            updates["sample"].suggested_version.as_deref(),
+            Some("1.0.1")
+        );
+        fs::remove_file(source.join("plugins/a.asi")).unwrap();
+        assert_eq!(
+            catalog.folder_updates().unwrap()["sample"].removed,
+            ["plugins/a.asi"]
+        );
+    }
+
+    #[test]
+    fn ignores_excluded_files_and_reports_missing_sources() {
+        let (_root, catalog, _, source) = setup();
+        fs::create_dir(source.join("docs")).unwrap();
+        fs::write(source.join("docs/readme.md"), b"ignored").unwrap();
+        assert!(catalog.folder_updates().unwrap().is_empty());
+        fs::remove_dir_all(source).unwrap();
+        assert!(
+            catalog.folder_updates().unwrap()["sample"]
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("unavailable")
+        );
+    }
+}

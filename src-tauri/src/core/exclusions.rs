@@ -1,0 +1,213 @@
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use super::catalog::Catalog;
+use super::error::CoreError;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Exclusions {
+    pub global: Vec<String>,
+    pub mod_patterns: Vec<String>,
+}
+
+impl Catalog {
+    pub fn exclusions(&self, mod_id: Option<String>) -> Result<Exclusions, CoreError> {
+        let connection = self.connect()?;
+        let global = patterns(&connection, None)?;
+        let mod_patterns = if let Some(mod_id) = mod_id {
+            patterns(&connection, Some(&mod_id))?
+        } else {
+            Vec::new()
+        };
+        Ok(Exclusions {
+            global,
+            mod_patterns,
+        })
+    }
+
+    pub fn set_exclusions(
+        &self,
+        mod_id: Option<String>,
+        patterns: Vec<String>,
+    ) -> Result<(), CoreError> {
+        let patterns = normalize(patterns)?;
+        let mut connection = self.connect()?;
+        let transaction = connection.transaction()?;
+        if let Some(mod_id) = mod_id {
+            let exists = transaction
+                .query_row("SELECT 1 FROM mods WHERE id=?1", [&mod_id], |_| Ok(()))
+                .optional()?
+                .is_some();
+            if !exists {
+                return Err(CoreError::InvalidImport("mod not found".into()));
+            }
+            transaction.execute("DELETE FROM mod_exclusions WHERE mod_id=?1", [&mod_id])?;
+            for pattern in &patterns {
+                transaction.execute(
+                    "INSERT INTO mod_exclusions (mod_id, pattern) VALUES (?1, ?2)",
+                    params![mod_id, pattern],
+                )?;
+            }
+            transaction.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES (1, ?1, 'exclusions_saved', 'Updated mod exclusions')", [&mod_id])?;
+        } else {
+            transaction.execute("DELETE FROM profile_exclusions WHERE profile_id=1", [])?;
+            for pattern in &patterns {
+                transaction.execute(
+                    "INSERT INTO profile_exclusions (profile_id, pattern) VALUES (1, ?1)",
+                    [pattern],
+                )?;
+            }
+            transaction.execute("INSERT INTO history (profile_id, action, detail) VALUES (1, 'exclusions_saved', 'Updated global exclusions')", [])?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+}
+
+pub(super) fn matcher(connection: &Connection, mod_id: &str) -> Result<GlobSet, CoreError> {
+    let mut builder = GlobSetBuilder::new();
+    for pattern in patterns(connection, None)?
+        .into_iter()
+        .chain(patterns(connection, Some(mod_id))?)
+    {
+        builder.add(
+            GlobBuilder::new(&pattern)
+                .literal_separator(true)
+                .case_insensitive(true)
+                .build()
+                .map_err(|error| {
+                    CoreError::InvalidImport(format!("invalid exclusion {pattern}: {error}"))
+                })?,
+        );
+    }
+
+    builder
+        .build()
+        .map_err(|error| CoreError::InvalidImport(error.to_string()))
+}
+
+pub(super) fn matching_pattern(
+    patterns: &[String],
+    path: &str,
+) -> Result<Option<String>, CoreError> {
+    for pattern in patterns {
+        let glob = GlobBuilder::new(pattern)
+            .literal_separator(true)
+            .case_insensitive(true)
+            .build()
+            .map_err(|error| {
+                CoreError::InvalidImport(format!("invalid exclusion {pattern}: {error}"))
+            })?;
+        if glob.compile_matcher().is_match(path) {
+            return Ok(Some(pattern.clone()));
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn automatic(path: &str) -> Option<&'static str> {
+    let lower = path.replace('\\', "/").to_ascii_lowercase();
+    let parts = lower.split('/').collect::<Vec<_>>();
+    if parts
+        .iter()
+        .any(|part| matches!(*part, ".git" | ".github" | "__macosx" | "docs" | "examples"))
+    {
+        return Some("documentation or repository metadata");
+    }
+    let name = parts.last().copied().unwrap_or_default();
+    if matches!(name, "thumbs.db" | ".ds_store")
+        || name.starts_with("readme")
+        || name.starts_with("license")
+        || name.starts_with("changelog")
+        || name.ends_with(".sha256")
+        || name.ends_with(".bak")
+        || name.ends_with(".tmp")
+    {
+        return Some("backup, checksum, or documentation file");
+    }
+    None
+}
+
+pub(super) fn patterns(
+    connection: &Connection,
+    mod_id: Option<&str>,
+) -> Result<Vec<String>, CoreError> {
+    if let Some(mod_id) = mod_id {
+        let mut query = connection
+            .prepare("SELECT pattern FROM mod_exclusions WHERE mod_id=?1 ORDER BY pattern")?;
+        let rows = query.query_map([mod_id], |row| row.get(0))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+    } else {
+        let mut query = connection.prepare(
+            "SELECT pattern FROM profile_exclusions WHERE profile_id=1 ORDER BY pattern",
+        )?;
+        let rows = query.query_map([], |row| row.get(0))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+    }
+}
+
+pub(super) fn normalize(patterns: Vec<String>) -> Result<Vec<String>, CoreError> {
+    let mut result = Vec::new();
+    for pattern in patterns {
+        let pattern = pattern.trim().replace('\\', "/");
+        if pattern.is_empty() {
+            continue;
+        }
+        if pattern.starts_with('/')
+            || pattern.contains(':')
+            || pattern.split('/').any(|part| part == "..")
+        {
+            return Err(CoreError::InvalidImport(format!(
+                "invalid exclusion path: {pattern}"
+            )));
+        }
+        GlobBuilder::new(&pattern)
+            .literal_separator(true)
+            .case_insensitive(true)
+            .build()
+            .map_err(|error| {
+                CoreError::InvalidImport(format!("invalid exclusion {pattern}: {error}"))
+            })?;
+        if !result.iter().any(|existing| existing == &pattern) {
+            result.push(pattern);
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::catalog::catalog_path;
+
+    #[test]
+    fn matches_root_and_nested_globs_case_insensitively() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(root.path()));
+        catalog
+            .set_exclusions(None, vec!["**/*.bak".into(), "plugins/locales/**".into()])
+            .unwrap();
+        let connection = catalog.connect().unwrap();
+        let matcher = matcher(&connection, "sample").unwrap();
+        assert!(matcher.is_match("file.bak"));
+        assert!(matcher.is_match("plugins/FILE.BAK"));
+        assert!(matcher.is_match("plugins/locales/en.json"));
+        assert!(!matcher.is_match("plugins/main.asi"));
+        assert!(
+            catalog
+                .set_exclusions(None, vec!["../escape".into()])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn automatic_rules_only_match_obvious_nonruntime_files() {
+        assert!(automatic("wrapper/docs/readme.md").is_some());
+        assert!(automatic("plugins/config.bak").is_some());
+        assert!(automatic("__MACOSX/._file").is_some());
+        assert!(automatic("plugins/config.ini").is_none());
+        assert!(automatic("scripts/main.luau").is_none());
+    }
+}

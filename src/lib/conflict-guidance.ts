@@ -1,0 +1,10 @@
+import type { PlanFile, Resolution } from "./deployment.ts"
+
+export function conflictGuidance(file: PlanFile): { title: string; explanation: string; options: Array<{ value: Resolution; label: string; detail: string }> } | null {
+  if (file.status === "unsafe") return { title: "Unsafe destination", explanation: file.detail, options: [] }
+  if (file.status === "other_mod") return { title: "Owned by another mod", explanation: "This destination belongs to another mod. Disable that mod first, or skip this file to keep it unchanged.", options: [{ value: "skip", label: "Skip file", detail: "Leave the other mod's file unchanged." }] }
+  if (file.status === "unowned") return { title: "An unowned file already exists", explanation: "Moonpool did not create this file. Choose whether to preserve it or explicitly replace it.", options: [{ value: "skip", label: "Skip file", detail: "Leave the existing file unchanged." }, { value: "backup_replace", label: "Back up and replace", detail: "Keep the original in backups before installing the staged file." }] }
+  if (file.status === "edited") return { title: "A managed file was edited", explanation: "The game file differs from the staged file. Nothing will be overwritten without your choice.", options: [{ value: "keep", label: "Keep changes", detail: "Keep the edited game file; do not change this destination." }, { value: "backup_replace", label: "Discard changes", detail: "Back up the edited file, then restore the staged file." }, { value: "skip", label: "Skip file", detail: "Leave the edited file unchanged." }] }
+  if (file.excluded && file.remove) return { title: "An excluded managed file is deployed", explanation: "An exclusion now matches a file Moonpool owns. It will stay unless you explicitly approve removal.", options: [{ value: "skip", label: "Skip file", detail: "Keep the existing managed file for now." }, { value: "remove_excluded", label: "Remove excluded managed file", detail: "Remove only this verified managed file; restore an original if available." }] }
+  return null
+}

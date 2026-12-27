@@ -1,0 +1,64 @@
+import { command } from "@/lib/settings"
+
+export type ReleaseAsset = { id: number; name: string; url: string; size: number; supported: boolean; reason: string | null }
+export type Release = { tag: string; name: string; url: string; assets: ReleaseAsset[]; prerelease?: boolean }
+export type UpdateResult = { repository: string; release: Release | null; comparison: string }
+export type GithubAuthStatus = { available: boolean; authenticated: boolean; login: string | null; source: string | null }
+export function githubAuthStatus(): Promise<GithubAuthStatus> { return command<GithubAuthStatus>("github_auth_status") }
+export function githubLogin(): Promise<GithubAuthStatus> { return command<GithubAuthStatus>("github_auth_login") }
+export function githubLogout(): Promise<GithubAuthStatus> { return command<GithubAuthStatus>("github_auth_logout") }
+
+export function setRepository(modId: string, repository: string | null): Promise<string | null> {
+  return command<string | null>("set_repository", { modId, repository })
+}
+
+export function checkRepository(repository: string): Promise<Release | null> {
+  return command<Release | null>("check_repository", { repository })
+}
+
+export function checkModUpdates(modId: string): Promise<UpdateResult> {
+  return command<UpdateResult>("check_mod_updates", { modId })
+}
+
+export function listModReleases(modId: string, includePrereleases = false): Promise<Release[]> {
+  return command<Release[]>("list_mod_releases", { modId, includePrereleases })
+}
+
+export function getCachedUpdates(): Promise<Record<string, UpdateResult>> {
+  return command<Record<string, UpdateResult>>("get_cached_updates")
+}
+
+export function downloadGithub(repository: string, assetId: number, filename: string): Promise<string> {
+  return command<string>("download_git", { repository, assetId, filename })
+}
+
+export function sourceLabel(repository: string | null, fallback?: string): string {
+  if (!repository) return fallback === "archive" ? "Archive" : fallback === "folder" ? "Folder" : fallback === "standalone" ? "Standalone" : "Local"
+  if (repository.startsWith("https://github.com/") || (!repository.includes("://") && !repository.includes("+"))) return "GitHub"
+  if (repository.includes("gitlab")) return "GitLab"
+  if (repository.includes("codeberg.org")) return "Codeberg"
+  if (repository.includes("forgejo")) return "Forgejo"
+  if (repository.includes("gitea")) return "Gitea"
+  if (repository.includes("github.com")) return "GitHub"
+  return "Git"
+}
+
+export function sourceUrl(repository: string | null): string | null {
+  if (!repository) return null
+  const value = repository.trim().replace(/^(gitlab|gitea|forgejo)\+/, "")
+  try {
+    const parts = value.split("/")
+    if (!value.includes("://") && parts.length !== 2 && (parts.length < 3 || !parts[0].includes("."))) return null
+    const url = value.includes("://") ? new URL(value) : parts.length === 2 ? new URL(`https://github.com/${value}`) : new URL(`https://${value}`)
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) return null
+    return url.toString()
+  } catch { return null }
+}
+
+export function manualSourceUrl(value: string | null): string | null {
+  if (!value) return null
+  try {
+    const url = new URL(value)
+    return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password ? url.toString() : null
+  } catch { return null }
+}

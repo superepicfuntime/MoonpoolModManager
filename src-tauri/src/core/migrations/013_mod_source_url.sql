@@ -1,0 +1,1 @@
+ALTER TABLE mods ADD COLUMN source_url TEXT;

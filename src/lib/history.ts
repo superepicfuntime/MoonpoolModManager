@@ -1,0 +1,36 @@
+import { command } from "@/lib/settings"
+
+export type HistoryItem = {
+  id: number
+  modId: string | null
+  action: string
+  detail: string
+  createdAt: string
+}
+
+export type DashboardSummary = { mods: number; enabled: number; recent: HistoryItem[] }
+export type VersionInfo = { version: string; status: string; importedAt: string }
+
+export function getHistory(modId: string | null = null): Promise<HistoryItem[]> {
+  return command<HistoryItem[]>("get_history", { modId })
+}
+
+export function getDashboard(): Promise<DashboardSummary> {
+  return command<DashboardSummary>("get_dashboard")
+}
+
+export function getVersions(modId: string): Promise<VersionInfo[]> {
+  return command<VersionInfo[]>("get_versions", { modId })
+}
+
+export function removeVersion(modId: string, version: string, confirm: boolean): Promise<void> {
+  return command<void>("remove_version", { modId, version, confirm })
+}
+
+export function actionLabel(action: string): string {
+  return ({ settings_saved: "Settings saved", mod_staged: "Mod staged", mod_enabled: "Mod deployed", mod_disabled: "Mod disabled", mod_rolled_back: "Version rolled back", mod_removed: "Mod removed", version_removed: "Version removed", repository_linked: "Repository linked", update_checked: "Update checked" } as Record<string, string>)[action] ?? (action.charAt(0).toUpperCase() + action.slice(1)).replace(/_/g, " ")
+}
+
+export function historyTime(value: string): string {
+  return new Date(value).toLocaleString()
+}

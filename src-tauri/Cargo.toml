@@ -1,0 +1,59 @@
+[package]
+name = "modmanager"
+version = "1.0.0"
+description = "Moonpool Mod Manager: stage, deploy, and roll back GTA VI mods"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+repository = "https://github.com/superepicfuntime/MoonpoolModManager"
+publish = false
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "modmanager_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+dunce = "1"
+globset = "0.4"
+regex = "1"
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["util", "bzip2", "ppmd", "deflate", "zstd", "brotli", "lz4"] }
+unrar-ng = "0.7"
+rusqlite = { version = "0.38", features = ["bundled", "backup"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+semver = "1"
+sha2 = "0.10"
+sysinfo = "0.37"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+url = "2"
+zip = "9"
+log = "0.4.35"
+tauri-plugin-log = "2"
+dirs = "7"
+
+[dev-dependencies]
+mockito = "1"
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress"] }
+
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

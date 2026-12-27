@@ -1,0 +1,846 @@
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use reqwest::blocking::{Client, Response};
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, LOCATION, USER_AGENT};
+use reqwest::redirect::Policy;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use url::Url;
+use uuid::Uuid;
+
+use super::catalog::Catalog;
+use super::error::CoreError;
+use super::paths;
+
+const API: &str = "https://api.github.com";
+pub(super) const AGENT: &str = concat!("MoonpoolModManager/", env!("CARGO_PKG_VERSION"));
+const MAX_DOWNLOAD: u64 = 2 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseAsset {
+    pub id: u64,
+    pub name: String,
+    pub url: String,
+    pub size: u64,
+    pub supported: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+pub trait GitProvider {
+    fn latest(&self, repository: &str) -> Result<Option<Release>, CoreError>;
+    fn releases(
+        &self,
+        repository: &str,
+        _include_prereleases: bool,
+    ) -> Result<Vec<Release>, CoreError> {
+        Ok(self.latest(repository)?.into_iter().collect())
+    }
+    fn download(
+        &self,
+        repository: &str,
+        asset_id: u64,
+        filename: &str,
+        directory: &Path,
+    ) -> Result<PathBuf, CoreError>;
+}
+
+impl GitProvider for GithubClient {
+    fn latest(&self, repository: &str) -> Result<Option<Release>, CoreError> {
+        GithubClient::latest(self, repository)
+    }
+    fn releases(
+        &self,
+        repository: &str,
+        include_prereleases: bool,
+    ) -> Result<Vec<Release>, CoreError> {
+        GithubClient::releases(self, repository, include_prereleases)
+    }
+    fn download(
+        &self,
+        repository: &str,
+        asset_id: u64,
+        filename: &str,
+        directory: &Path,
+    ) -> Result<PathBuf, CoreError> {
+        GithubClient::download(self, repository, asset_id, filename, directory)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Release {
+    pub tag: String,
+    pub name: String,
+    pub url: String,
+    pub assets: Vec<ReleaseAsset>,
+    #[serde(default)]
+    pub prerelease: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateResult {
+    pub repository: String,
+    pub release: Option<Release>,
+    pub comparison: String,
+}
+
+#[derive(Deserialize)]
+struct ApiRelease {
+    tag_name: String,
+    name: Option<String>,
+    html_url: String,
+    prerelease: bool,
+    draft: Option<bool>,
+    assets: Vec<ApiAsset>,
+}
+
+#[derive(Deserialize)]
+struct ApiAsset {
+    id: u64,
+    name: String,
+    browser_download_url: String,
+    size: u64,
+}
+
+pub struct GithubClient {
+    base: Url,
+    client: Client,
+    token: Option<String>,
+}
+
+impl GithubClient {
+    pub fn new() -> Result<Self, CoreError> {
+        Self::with_base(API, super::github_auth::token())
+    }
+
+    fn with_base(base: &str, token: Option<String>) -> Result<Self, CoreError> {
+        let client = Client::builder()
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(github)?;
+        Ok(Self {
+            base: Url::parse(base).map_err(github)?,
+            client,
+            token,
+        })
+    }
+
+    pub fn latest(&self, repository: &str) -> Result<Option<Release>, CoreError> {
+        let repo = normalize_repository(repository)?;
+        let url = self
+            .base
+            .join(&format!("repos/{repo}/releases/latest"))
+            .map_err(github)?;
+        let response = self.request(url, false)?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+
+        let response = checked(response)?;
+        let release: ApiRelease = response.json().map_err(github)?;
+        if release.prerelease || release.draft.unwrap_or(false) {
+            return Ok(None);
+        }
+        Ok(Some(self.release(release)?))
+    }
+
+    pub fn releases(
+        &self,
+        repository: &str,
+        include_prereleases: bool,
+    ) -> Result<Vec<Release>, CoreError> {
+        let repo = normalize_repository(repository)?;
+        let url = self
+            .base
+            .join(&format!("repos/{repo}/releases?per_page=30"))
+            .map_err(github)?;
+        let response = self.request(url, false)?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        let releases: Vec<ApiRelease> = checked(response)?.json().map_err(github)?;
+        releases
+            .into_iter()
+            .filter(|release| {
+                !release.draft.unwrap_or(false) && (include_prereleases || !release.prerelease)
+            })
+            .map(|release| self.release(release))
+            .collect()
+    }
+
+    fn release(&self, release: ApiRelease) -> Result<Release, CoreError> {
+        let release_url = Url::parse(&release.html_url).map_err(github)?;
+        if !matches!(
+            release_url.host_str(),
+            Some("github.com" | "www.github.com")
+        ) || release_url.scheme() != "https"
+        {
+            return Err(CoreError::Github(
+                "release page URL is not GitHub-hosted".into(),
+            ));
+        }
+        let mut assets = Vec::new();
+        for asset in release.assets {
+            let url = Url::parse(&asset.browser_download_url).map_err(github)?;
+            if !github_host(&url) {
+                return Err(CoreError::Github(
+                    "release asset URL is not GitHub-hosted".into(),
+                ));
+            }
+            let supported = supported(&asset.name);
+            assets.push(ReleaseAsset {
+                id: asset.id,
+                name: asset.name,
+                url: url.to_string(),
+                size: asset.size,
+                supported,
+                reason: None,
+            });
+        }
+        assets.sort_by(|a, b| {
+            b.supported
+                .cmp(&a.supported)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Ok(Release {
+            tag: release.tag_name,
+            name: release.name.unwrap_or_default(),
+            url: release.html_url,
+            assets,
+            prerelease: release.prerelease,
+        })
+    }
+
+    pub fn download(
+        &self,
+        repository: &str,
+        asset_id: u64,
+        filename: &str,
+        directory: &Path,
+    ) -> Result<PathBuf, CoreError> {
+        let repo = normalize_repository(repository)?;
+        paths::component(filename)?;
+        if !supported(filename) {
+            return Err(CoreError::Github(
+                "only .zip, .vmod, .7z and .rar assets can be staged".into(),
+            ));
+        }
+        let url = self
+            .base
+            .join(&format!("repos/{repo}/releases/assets/{asset_id}"))
+            .map_err(github)?;
+        let response = checked(self.request(url, true)?)?;
+        let expected = response
+            .headers()
+            .get(CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok());
+        if expected.is_some_and(|size| size > MAX_DOWNLOAD) {
+            return Err(CoreError::Github("download exceeds the 2 GB limit".into()));
+        }
+        fs::create_dir_all(directory)?;
+        let target = directory.join(Uuid::new_v4().to_string()).join(filename);
+        fs::create_dir_all(
+            target
+                .parent()
+                .ok_or_else(|| CoreError::Github("invalid download folder".into()))?,
+        )?;
+        let mut file = File::create_new(&target)?;
+        let mut reader = response.take(MAX_DOWNLOAD + 1);
+        let result = std::io::copy(&mut reader, &mut file)
+            .map_err(CoreError::from)
+            .and_then(|size| {
+                if size > MAX_DOWNLOAD {
+                    Err(CoreError::Github("download exceeds the 2 GB limit".into()))
+                } else if expected.is_some_and(|expected| expected != size) {
+                    Err(CoreError::Github(
+                        "download size did not match the response length".into(),
+                    ))
+                } else {
+                    Ok(())
+                }
+            });
+        drop(file);
+        if let Err(error) = result {
+            fs::remove_file(&target)?;
+            if let Some(parent) = target.parent() {
+                fs::remove_dir(parent)?;
+            }
+            return Err(error);
+        }
+        Ok(target)
+    }
+
+    fn request(&self, mut url: Url, binary: bool) -> Result<Response, CoreError> {
+        for _ in 0..6 {
+            if !github_host(&url) && url.host_str() != self.base.host_str() {
+                return Err(CoreError::Github("refusing a non-GitHub redirect".into()));
+            }
+            let mut request = self
+                .client
+                .get(url.clone())
+                .header(USER_AGENT, AGENT)
+                .header(
+                    ACCEPT,
+                    if binary {
+                        "application/octet-stream"
+                    } else {
+                        "application/vnd.github+json"
+                    },
+                );
+            if url.host_str() == Some("api.github.com")
+                && let Some(token) = &self.token
+            {
+                request = request.header(AUTHORIZATION, format!("Bearer {token}"));
+            }
+            let response = request.send().map_err(github)?;
+            if response.status().is_redirection() {
+                let location = response
+                    .headers()
+                    .get(LOCATION)
+                    .and_then(|value| value.to_str().ok())
+                    .ok_or_else(|| {
+                        CoreError::Github("GitHub redirect had no destination".into())
+                    })?;
+                url = url.join(location).map_err(github)?;
+                if !github_host(&url) {
+                    return Err(CoreError::Github("refusing a non-GitHub redirect".into()));
+                }
+                continue;
+            }
+            return Ok(response);
+        }
+        Err(CoreError::Github("too many GitHub redirects".into()))
+    }
+}
+
+impl Catalog {
+    pub fn mod_releases(
+        &self,
+        mod_id: String,
+        include_prereleases: bool,
+        client: &impl GitProvider,
+    ) -> Result<Vec<Release>, CoreError> {
+        let connection = self.connect()?;
+        let repository: Option<String> = connection
+            .query_row(
+                "SELECT repository FROM mods WHERE id=?1",
+                [&mod_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        let repository =
+            repository.ok_or_else(|| CoreError::Github("link a Git repository first".into()))?;
+        if mod_disabled(&connection, &mod_id)? {
+            return Ok(Vec::new());
+        }
+        let version: String = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| row.get(0))?;
+        let releases = client.releases(&repository, include_prereleases)?;
+        Ok(releases
+            .into_iter()
+            .filter(|release| matches!(compare(&version, &release.tag), "newer" | "manual"))
+            .collect())
+    }
+
+    pub fn set_repository(
+        &self,
+        mod_id: String,
+        repository: Option<String>,
+    ) -> Result<Option<String>, CoreError> {
+        paths::id(&mod_id)?;
+        let repository = repository
+            .as_deref()
+            .map(super::git_sources::normalize_repository)
+            .transpose()?;
+        let connection = self.connect()?;
+        let exists = connection
+            .query_row("SELECT 1 FROM mods WHERE id=?1", [&mod_id], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if !exists {
+            return Err(CoreError::InvalidImport("mod not found".into()));
+        }
+        if repository.is_some() {
+            let manual: Option<String> = connection.query_row(
+                "SELECT source_url FROM mods WHERE id=?1",
+                [&mod_id],
+                |row| row.get(0),
+            )?;
+            if manual
+                .as_ref()
+                .is_some_and(|value| !value.trim().is_empty())
+            {
+                return Err(CoreError::InvalidImport(
+                    "remove the manual source URL before linking a Git repository".into(),
+                ));
+            }
+        }
+        let previous = connection
+            .query_row(
+                "SELECT repository FROM mods WHERE id=?1",
+                [&mod_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        connection.execute(
+            "UPDATE mods SET repository=?1 WHERE id=?2",
+            params![repository, mod_id],
+        )?;
+        if previous != repository {
+            connection.execute("DELETE FROM update_cache WHERE mod_id=?1", [&mod_id])?;
+        }
+        connection.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES (1, ?1, 'repository_linked', ?2)", params![mod_id, repository.as_deref().unwrap_or("Repository unlinked")])?;
+        Ok(repository)
+    }
+
+    pub fn check_mod_updates(
+        &self,
+        mod_id: String,
+        client: &impl GitProvider,
+    ) -> Result<UpdateResult, CoreError> {
+        let connection = self.connect()?;
+        let repository = connection
+            .query_row(
+                "SELECT repository FROM mods WHERE id=?1",
+                [&mod_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+            .ok_or_else(|| CoreError::Github("link a Git repository first".into()))?;
+        if mod_disabled(&connection, &mod_id)? {
+            connection.execute("DELETE FROM update_cache WHERE mod_id=?1", [&mod_id])?;
+            return Ok(UpdateResult {
+                repository,
+                release: None,
+                comparison: "none".into(),
+            });
+        }
+        let version = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| row.get::<_, String>(0))?;
+        let release = client.latest(&repository)?;
+        let comparison = release
+            .as_ref()
+            .map(|release| compare(&version, &release.tag))
+            .unwrap_or("none")
+            .into();
+        connection.execute("UPDATE mods SET last_checked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), latest_tag=?1 WHERE id=?2", params![release.as_ref().map(|release| &release.tag), mod_id])?;
+        if let Some(release) = &release {
+            connection.execute("INSERT INTO update_cache (mod_id, repository, release_json, comparison) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(mod_id) DO UPDATE SET repository=excluded.repository, release_json=excluded.release_json, comparison=excluded.comparison, checked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')", params![mod_id, repository, serde_json::to_string(release).map_err(github)?, comparison])?;
+        } else {
+            connection.execute("DELETE FROM update_cache WHERE mod_id=?1", [&mod_id])?;
+        }
+        Ok(UpdateResult {
+            repository,
+            release,
+            comparison,
+        })
+    }
+
+    pub fn cached_updates(&self) -> Result<HashMap<String, UpdateResult>, CoreError> {
+        let connection = self.connect()?;
+        let mut query = connection.prepare("SELECT c.mod_id, c.repository, c.release_json, c.comparison FROM update_cache c LEFT JOIN mods m ON m.id=c.mod_id WHERE (c.mod_id='vise' AND (m.id IS NULL OR m.repository IS NULL OR m.repository=c.repository)) OR m.repository=c.repository")?;
+        let rows = query.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut result = HashMap::new();
+        for row in rows {
+            let (id, repository, release, mut comparison) = row?;
+            if mod_disabled(&connection, &id)? {
+                continue;
+            }
+            let release: Release = serde_json::from_str(&release).map_err(github)?;
+            let version = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&id], |row| row.get::<_, String>(0)).optional()?;
+            if let Some(version) = version {
+                comparison = compare(&version, &release.tag).into();
+            }
+            if comparison == "newer"
+                || comparison == "manual"
+                || id == "vise"
+                || super::import::loader_id(&connection)?.as_deref() == Some(id.as_str())
+            {
+                result.insert(
+                    id,
+                    UpdateResult {
+                        repository,
+                        release: Some(release),
+                        comparison,
+                    },
+                );
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn cache_repository_release(
+        &self,
+        repository: String,
+        release: Option<Release>,
+    ) -> Result<Option<Release>, CoreError> {
+        let normalized = super::git_sources::normalize_repository(&repository)?;
+        if normalized.eq_ignore_ascii_case("letilav0/vise")
+            || normalized.eq_ignore_ascii_case("https://github.com/letilav0/vise")
+        {
+            let connection = self.connect()?;
+            let loader_id = super::import::loader_id(&connection)?.unwrap_or_else(|| "vise".into());
+            if let Some(release) = &release {
+                let version = connection.query_row("SELECT v.version FROM mod_versions v WHERE v.mod_id=?1 ORDER BY v.imported_at DESC, v.id DESC LIMIT 1", [&loader_id], |row| row.get::<_, String>(0)).optional()?;
+                let comparison = version
+                    .as_deref()
+                    .map(|version| compare(version, &release.tag))
+                    .unwrap_or("none");
+                connection.execute("INSERT INTO update_cache (mod_id, repository, release_json, comparison) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(mod_id) DO UPDATE SET repository=excluded.repository, release_json=excluded.release_json, comparison=excluded.comparison, checked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')", params![loader_id, normalized, serde_json::to_string(release).map_err(github)?, comparison])?;
+            } else {
+                connection.execute("DELETE FROM update_cache WHERE mod_id=?1", [&loader_id])?;
+            }
+        }
+        Ok(release)
+    }
+
+    pub fn download_github(
+        &self,
+        repository: String,
+        asset_id: u64,
+        filename: String,
+        client: &impl GitProvider,
+    ) -> Result<String, CoreError> {
+        let staging = self
+            .settings()?
+            .staging_path
+            .ok_or_else(|| CoreError::Github("choose a staging folder in Settings first".into()))?;
+        let staging = PathBuf::from(staging);
+        super::import::managed_dir(&staging, &[".modmanager", "downloads"])?;
+        let directory = staging.join(".modmanager").join("downloads");
+        let path = client.download(&repository, asset_id, &filename, &directory)?;
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| CoreError::Github("download path cannot be represented".into()))
+    }
+}
+
+pub fn normalize_repository(value: &str) -> Result<String, CoreError> {
+    let value = value.trim();
+    let parts = if value.contains("://") {
+        let url = Url::parse(value).map_err(github)?;
+        if url.scheme() != "https"
+            || !matches!(url.host_str(), Some("github.com" | "www.github.com"))
+            || url.username() != ""
+            || url.password().is_some()
+            || url.port().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(CoreError::Github(
+                "enter owner/repo or a GitHub repository URL".into(),
+            ));
+        }
+        url.path()
+            .trim_matches('/')
+            .split('/')
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    } else {
+        value.split('/').map(str::to_owned).collect::<Vec<_>>()
+    };
+    if parts.len() != 2
+        || parts.iter().any(|part| {
+            part.is_empty()
+                || part.len() > 100
+                || matches!(part.as_str(), "." | "..")
+                || !part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        })
+        || !parts[0]
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric())
+    {
+        return Err(CoreError::Github(
+            "enter owner/repo or a GitHub repository URL".into(),
+        ));
+    }
+    Ok(parts.join("/"))
+}
+
+pub fn compare(current: &str, tag: &str) -> &'static str {
+    fn normalize(value: &str) -> &str {
+        let value = value.trim();
+        value.strip_prefix(['v', 'V']).unwrap_or(value)
+    }
+
+    match (
+        semver::Version::parse(normalize(current)),
+        semver::Version::parse(normalize(tag)),
+    ) {
+        (Ok(current), Ok(tag)) if tag > current => "newer",
+        (Ok(current), Ok(tag)) if tag == current => "same",
+        (Ok(_), Ok(_)) => "older",
+        _ if normalize(current) == normalize(tag) => "same",
+        _ => "manual",
+    }
+}
+
+fn mod_disabled(connection: &Connection, mod_id: &str) -> Result<bool, CoreError> {
+    connection.query_row("SELECT EXISTS(SELECT 1 FROM mod_versions v JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 AND d.status='disabled' AND v.id=(SELECT id FROM mod_versions WHERE mod_id=?1 ORDER BY imported_at DESC,id DESC LIMIT 1)) AND NOT EXISTS(SELECT 1 FROM mod_versions v JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 AND d.status='enabled')", [mod_id], |row| row.get(0)).map_err(CoreError::from)
+}
+
+fn supported(name: &str) -> bool {
+    matches!(
+        Path::new(name)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("zip" | "vmod" | "7z" | "rar")
+    )
+}
+
+fn github_host(url: &Url) -> bool {
+    url.scheme() == "https"
+        && matches!(
+            url.host_str(),
+            Some(
+                "github.com"
+                    | "www.github.com"
+                    | "api.github.com"
+                    | "objects.githubusercontent.com"
+                    | "release-assets.githubusercontent.com"
+                    | "github-releases.githubusercontent.com"
+            )
+        )
+}
+
+fn checked(response: Response) -> Result<Response, CoreError> {
+    if response.status().is_success() {
+        return Ok(response);
+    }
+    let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(CoreError::Github(
+            "GitHub rejected the token; check GITHUB_TOKEN".into(),
+        ));
+    }
+    if status == reqwest::StatusCode::FORBIDDEN
+        && response
+            .headers()
+            .get("x-ratelimit-remaining")
+            .and_then(|value| value.to_str().ok())
+            == Some("0")
+    {
+        return Err(CoreError::Github(
+            "GitHub API rate limit reached; try later or configure GITHUB_TOKEN".into(),
+        ));
+    }
+    Err(CoreError::Github(format!("GitHub returned HTTP {status}")))
+}
+
+fn github(error: impl std::fmt::Display) -> CoreError {
+    CoreError::Github(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_repository_urls_and_semver_comparison() {
+        assert_eq!(normalize_repository("owner/repo").unwrap(), "owner/repo");
+        assert_eq!(
+            normalize_repository("https://github.com/owner/repo/").unwrap(),
+            "owner/repo"
+        );
+        assert!(normalize_repository("https://example.com/owner/repo").is_err());
+        assert!(normalize_repository("owner/repo/extra").is_err());
+        assert_eq!(compare("1.0.0", "v1.1.0"), "newer");
+        assert_eq!(compare("v1.0.0", "1.0.0"), "same");
+        assert_eq!(compare("2.0.0", "v1.0.0"), "older");
+        assert_eq!(compare("release-one", "release-two"), "manual");
+        assert_eq!(compare("release-one", "vrelease-one"), "same");
+    }
+
+    #[test]
+    fn lists_stable_releases_and_only_includes_prereleases_when_requested() {
+        let mut server = mockito::Server::new();
+        let mock = server.mock("GET", "/repos/owner/repo/releases?per_page=30").with_status(200).with_header("content-type", "application/json").with_body(r#"[{"tag_name":"v2.0.0","html_url":"https://github.com/owner/repo/releases/tag/v2.0.0","prerelease":false,"assets":[]},{"tag_name":"v2.1.0-rc.1","html_url":"https://github.com/owner/repo/releases/tag/v2.1.0-rc.1","prerelease":true,"assets":[]},{"tag_name":"v3.0.0","html_url":"https://github.com/owner/repo/releases/tag/v3.0.0","prerelease":false,"draft":true,"assets":[]}]"#).expect(2).create();
+        let client = GithubClient::with_base(&format!("{}/", server.url()), None).unwrap();
+        assert_eq!(client.releases("owner/repo", false).unwrap().len(), 1);
+        assert_eq!(client.releases("owner/repo", true).unwrap().len(), 2);
+        mock.assert();
+    }
+
+    #[test]
+    fn fetches_latest_stable_release_and_prefers_supported_assets() {
+        let mut server = mockito::Server::new();
+        let mock = server.mock("GET", "/repos/owner/repo/releases/latest").with_status(200).with_header("content-type", "application/json").with_body(r#"{"tag_name":"v1.2.0","name":"Release","html_url":"https://github.com/owner/repo/releases/tag/v1.2.0","prerelease":false,"assets":[{"id":1,"name":"notes.txt","browser_download_url":"https://github.com/owner/repo/releases/download/v1.2.0/notes.txt","size":10},{"id":2,"name":"mod.zip","browser_download_url":"https://github.com/owner/repo/releases/download/v1.2.0/mod.zip","size":20}]}"#).create();
+        let client = GithubClient::with_base(&format!("{}/", server.url()), None).unwrap();
+        let release = client.latest("owner/repo").unwrap().unwrap();
+        assert_eq!(release.tag, "v1.2.0");
+        assert_eq!(release.assets[0].name, "mod.zip");
+        assert!(release.assets[0].supported);
+        assert!(!release.assets[1].supported);
+        mock.assert();
+    }
+
+    #[test]
+    fn handles_no_stable_release_and_rejects_external_asset_hosts() {
+        let mut server = mockito::Server::new();
+        let missing = server
+            .mock("GET", "/repos/owner/missing/releases/latest")
+            .with_status(404)
+            .create();
+        let unsafe_asset = server.mock("GET", "/repos/owner/unsafe/releases/latest").with_status(200).with_header("content-type", "application/json").with_body(r#"{"tag_name":"v1","html_url":"https://github.com/owner/unsafe/releases/tag/v1","prerelease":false,"assets":[{"id":1,"name":"mod.zip","browser_download_url":"https://example.com/mod.zip","size":10}]}"#).create();
+        let client = GithubClient::with_base(&format!("{}/", server.url()), None).unwrap();
+        assert!(client.latest("owner/missing").unwrap().is_none());
+        assert!(matches!(
+            client.latest("owner/unsafe"),
+            Err(CoreError::Github(_))
+        ));
+        missing.assert();
+        unsafe_asset.assert();
+    }
+
+    #[test]
+    fn downloads_supported_assets_to_a_temporary_folder() {
+        let mut server = mockito::Server::new();
+        let mock = server
+            .mock("GET", "/repos/owner/repo/releases/assets/2")
+            .with_status(200)
+            .with_body(b"archive")
+            .create();
+        let root = tempfile::tempdir().unwrap();
+        let client = GithubClient::with_base(&format!("{}/", server.url()), None).unwrap();
+        let path = client
+            .download("owner/repo", 2, "mod.zip", root.path())
+            .unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"archive");
+        assert!(
+            client
+                .download("owner/repo", 2, "../bad.zip", root.path())
+                .is_err()
+        );
+        mock.assert();
+    }
+
+    #[test]
+    fn failed_downloads_do_not_leave_empty_temporary_folders() {
+        let mut server = mockito::Server::new();
+        let mock = server
+            .mock("GET", "/repos/owner/repo/releases/assets/3")
+            .with_status(404)
+            .create();
+        let root = tempfile::tempdir().unwrap();
+        let client = GithubClient::with_base(&format!("{}/", server.url()), None).unwrap();
+        assert!(
+            client
+                .download("owner/repo", 3, "mod.zip", root.path())
+                .is_err()
+        );
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+        mock.assert();
+    }
+
+    #[test]
+    fn links_mods_and_persists_checked_release_tags() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(crate::core::catalog::catalog_path(root.path()));
+        let connection = catalog.connect().unwrap();
+        connection
+            .execute(
+                "INSERT INTO mods (id,name,source_type) VALUES ('sample','Sample','folder')",
+                [],
+            )
+            .unwrap();
+        connection.execute("INSERT INTO mod_versions (mod_id,version,payload_path) VALUES ('sample','1.0.0','sample/1.0.0/payload')", []).unwrap();
+        drop(connection);
+        catalog
+            .set_repository(
+                "sample".into(),
+                Some("https://github.com/owner/repo".into()),
+            )
+            .unwrap();
+        let mut server = mockito::Server::new();
+        let mock = server.mock("GET", "/repos/owner/repo/releases/latest").with_status(200).with_header("content-type", "application/json").with_body(r#"{"tag_name":"v1.1.0","html_url":"https://github.com/owner/repo/releases/tag/v1.1.0","prerelease":false,"assets":[]}"#).create();
+        let client = GithubClient::with_base(&format!("{}/", server.url()), None).unwrap();
+        let result = catalog.check_mod_updates("sample".into(), &client).unwrap();
+        assert_eq!(result.comparison, "newer");
+        let connection = catalog.connect().unwrap();
+        let tag: String = connection
+            .query_row("SELECT latest_tag FROM mods WHERE id='sample'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(tag, "v1.1.0");
+        mock.assert();
+    }
+
+    #[test]
+    fn remembers_updates_and_recomputes_against_current_versions() {
+        let root = tempfile::tempdir().unwrap();
+        let path = crate::core::catalog::catalog_path(root.path());
+        let catalog = Catalog::new(path.clone());
+        let connection = catalog.connect().unwrap();
+        connection.execute("INSERT INTO mods (id,name,source_type,repository) VALUES ('sample','Sample','folder','owner/repo')", []).unwrap();
+        connection.execute("INSERT INTO mod_versions (mod_id,version,payload_path) VALUES ('sample','1.0.0','sample')", []).unwrap();
+        drop(connection);
+        let mut server = mockito::Server::new();
+        let mock = server.mock("GET", "/repos/owner/repo/releases/latest").with_status(200).with_header("content-type", "application/json").with_body(r#"{"tag_name":"v1.1.0","html_url":"https://github.com/owner/repo/releases/tag/v1.1.0","prerelease":false,"assets":[]}"#).create();
+        let client = GithubClient::with_base(&format!("{}/", server.url()), None).unwrap();
+        catalog.check_mod_updates("sample".into(), &client).unwrap();
+        let reopened = Catalog::new(path);
+        assert_eq!(
+            reopened.cached_updates().unwrap()["sample"]
+                .release
+                .as_ref()
+                .unwrap()
+                .tag,
+            "v1.1.0"
+        );
+        let connection = reopened.connect().unwrap();
+        connection.execute("INSERT INTO deployments (profile_id,version_id,status) VALUES (1,(SELECT id FROM mod_versions WHERE mod_id='sample' AND version='1.0.0'),'enabled')", []).unwrap();
+        connection.execute("INSERT INTO mod_versions (mod_id,version,payload_path) VALUES ('sample','1.1.0','sample-new')", []).unwrap();
+        drop(connection);
+        assert!(reopened.cached_updates().unwrap().is_empty());
+        let mod_info = reopened.list_mods().unwrap().remove(0);
+        assert_eq!(mod_info.version, "1.1.0");
+        assert_eq!(mod_info.status, "staged");
+        mock.assert();
+    }
+
+    #[test]
+    fn disabled_mods_do_not_keep_cached_or_manual_update_prompts() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(crate::core::catalog::catalog_path(root.path()));
+        let connection = catalog.connect().unwrap();
+        connection.execute("INSERT INTO mods (id,name,source_type,repository) VALUES ('sample','Sample','folder','owner/repo')", []).unwrap();
+        connection.execute("INSERT INTO mod_versions (id,mod_id,version,payload_path) VALUES (1,'sample','1','sample/1/payload')", []).unwrap();
+        connection
+            .execute(
+                "INSERT INTO deployments (profile_id,version_id,status) VALUES (1,1,'disabled')",
+                [],
+            )
+            .unwrap();
+        drop(connection);
+        let mut server = mockito::Server::new();
+        let mock = server.mock("GET", "/repos/owner/repo/releases/latest").with_status(200).with_header("content-type", "application/json").with_body(r#"{"tag_name":"v2","html_url":"https://github.com/owner/repo/releases/tag/v2","prerelease":false,"assets":[]}"#).expect(0).create();
+        let client = GithubClient::with_base(&format!("{}/", server.url()), None).unwrap();
+        let result = catalog.check_mod_updates("sample".into(), &client).unwrap();
+        assert_eq!(result.comparison, "none");
+        assert!(catalog.cached_updates().unwrap().is_empty());
+        mock.assert();
+    }
+}

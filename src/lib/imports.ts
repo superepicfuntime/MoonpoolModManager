@@ -1,0 +1,111 @@
+import { command } from "@/lib/settings"
+import type { Dependency } from "@/lib/dependencies"
+
+export type SourceKind = "archive" | "folder" | "standalone"
+
+export type ImportFile = {
+  path: string
+  destination: string | null
+  suggestedDestination: string | null
+  size: number
+  sha256: string
+  metadata: boolean
+  optional: boolean
+  autoExcluded: boolean
+  exclusionReason: string | null
+}
+
+export type Inspection = {
+  token: string
+  source: SourceKind
+  originalName: string
+  sourcePath: string
+  id: string | null
+  name: string | null
+  version: string | null
+  files: ImportFile[]
+  dependencies: Dependency[]
+  loader: boolean
+}
+
+export type CatalogMod = {
+  id: string
+  name: string
+  version: string
+  source: string
+  status: string
+  repository: string | null
+  sourceUrl: string | null
+  addedAt: string
+  loader: boolean
+}
+
+export type FolderUpdate = { path: string; changed: string[]; added: string[]; removed: string[]; suggestedVersion: string | null; error: string | null }
+export function getFolderUpdates(): Promise<Record<string, FolderUpdate>> {
+  return command<Record<string, FolderUpdate>>("folder_updates")
+}
+export function folderHasChanges(update: FolderUpdate | undefined): boolean {
+  return Boolean(update && !update.error && (update.changed.length || update.added.length || update.removed.length))
+}
+
+export type StageRequest = {
+  token: string
+  id: string
+  name: string
+  version: string
+  destinations: Array<{ path: string; destination: string | null; exclude: boolean }>
+  dependencies: Dependency[]
+}
+
+export type ImportDecision = { destination: string | null; exclude: boolean }
+export function getImportDecisions(modId: string, paths: string[]): Promise<Record<string, ImportDecision>> {
+  return command<Record<string, ImportDecision>>("get_import_decisions", { modId, paths })
+}
+
+export function inspectImport(path: string, source: SourceKind): Promise<Inspection> {
+  return command<Inspection>("inspect_import", { path, source })
+}
+
+export function inspectLoader(path: string): Promise<Inspection> {
+  return command<Inspection>("inspect_loader", { path })
+}
+
+export function stageImport(request: StageRequest): Promise<CatalogMod> {
+  return command<CatalogMod>("stage_import", { request })
+}
+
+export function discardImport(token: string): Promise<void> {
+  return command<void>("discard_import", { token })
+}
+
+export function listMods(): Promise<CatalogMod[]> {
+  return command<CatalogMod[]>("list_mods")
+}
+
+export function editMod(modId: string, id: string, name: string): Promise<void> {
+  return command<void>("edit_mod", { modId, id, name })
+}
+
+export type DeploymentDestination = { path: string; destination: string | null }
+export type ModEditData = { versions: Array<{ version: string; status: string; importedAt: string }>; dependencies: Record<string, Dependency[]>; exclusions: string[]; strategy: string | null; destinations: Record<string, DeploymentDestination[]>; folderPath?: string | null }
+export type ModEdit = { modId: string; id: string; name: string; repository: string | null; sourceUrl: string | null; dependencies: Record<string, Dependency[]>; exclusions: string[]; strategy?: string | null; destinations?: Record<string, DeploymentDestination[]>; folderPath?: string | null }
+
+export function getModEditData(modId: string): Promise<ModEditData> {
+  return command<ModEditData>("mod_edit_data", { modId })
+}
+
+export function saveModEdit(edit: ModEdit): Promise<void> {
+  return command<void>("save_mod_edit", { edit })
+}
+
+export function setModSourceUrl(modId: string, url: string | null): Promise<string | null> {
+  return command<string | null>("set_mod_source_url", { modId, url })
+}
+
+export function statusLabel(status: string): string {
+  return status === "enabled" ? "Deployed" : status === "disabled" ? "Disabled" : "Staged"
+}
+
+export function removeMod(modId: string, confirm: boolean, keepEdits = false): Promise<void> {
+  return command<void>("remove_mod", { modId, confirm, keepEdits })
+}

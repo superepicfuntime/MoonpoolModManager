@@ -1,0 +1,357 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{OptionalExtension, params};
+use uuid::Uuid;
+
+use super::catalog::Catalog;
+use super::error::CoreError;
+use super::import::{managed_dir, remove_managed};
+use super::paths;
+
+impl Catalog {
+    pub fn remove_version(
+        &self,
+        mod_id: String,
+        version: String,
+        confirm: bool,
+    ) -> Result<(), CoreError> {
+        if !confirm {
+            return Err(CoreError::InvalidImport(
+                "confirm removal before deleting a staged version".into(),
+            ));
+        }
+        paths::id(&mod_id)?;
+        paths::version(&version)?;
+        let connection = self.connect()?;
+        let (id, payload): (i64, String) = connection
+            .query_row(
+                "SELECT id,payload_path FROM mod_versions WHERE mod_id=?1 AND version=?2",
+                params![mod_id, version],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| CoreError::InvalidImport("staged version not found".into()))?;
+        let count: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM mod_versions WHERE mod_id=?1",
+            [&mod_id],
+            |row| row.get(0),
+        )?;
+        if count <= 1 {
+            return Err(CoreError::InvalidImport(
+                "keep at least one staged version; use Remove Mod to remove the entire mod".into(),
+            ));
+        }
+        let owned: i64 = connection.query_row("SELECT COUNT(*) FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id WHERE f.version_id=?1", [id], |row| row.get(0))?;
+        let enabled: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM deployments WHERE version_id=?1 AND profile_id=1 AND status='enabled')", [id], |row| row.get(0))?;
+        if owned > 0 || enabled {
+            return Err(CoreError::InvalidImport(
+                "disable this version or deploy another version before removing it".into(),
+            ));
+        }
+        let staging: Option<String> = connection.query_row(
+            "SELECT staging_path FROM profile_paths WHERE profile_id=1",
+            [],
+            |row| row.get(0),
+        )?;
+        let target = if let Some(staging) = staging.as_deref() {
+            let target = Path::new(staging).join(paths::relative(&payload)?);
+            let target = target
+                .parent()
+                .ok_or_else(|| CoreError::InvalidImport("invalid staged version path".into()))?;
+            if target == Path::new(staging) || target == Path::new(staging).join(&mod_id) {
+                return Err(CoreError::InvalidImport(
+                    "invalid staged version folder".into(),
+                ));
+            }
+            match fs::symlink_metadata(target) {
+                Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                    return Err(CoreError::InvalidImport(
+                        "the staged version is not a regular directory".into(),
+                    ));
+                }
+                Ok(_) => Some(target.to_path_buf()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            None
+        };
+        let trash = if let (Some(staging), Some(target)) = (staging.as_deref(), target.as_ref()) {
+            managed_dir(Path::new(staging), &[".modmanager", "trash"])?;
+            let trash = Path::new(staging)
+                .join(".modmanager/trash")
+                .join(Uuid::new_v4().to_string());
+            fs::rename(target, &trash)?;
+            Some((trash, target.clone()))
+        } else {
+            None
+        };
+        let transaction = connection.unchecked_transaction()?;
+        let result = (|| {
+            transaction.execute("DELETE FROM deployments WHERE version_id=?1", [id])?;
+            transaction.execute("DELETE FROM mod_versions WHERE id=?1", [id])?;
+            transaction.execute("INSERT INTO history (profile_id,mod_id,action,detail) VALUES (1,?1,'version_removed',?2)", params![mod_id, format!("Removed staged version {version}")])?;
+            transaction.commit()?;
+            Ok::<_, CoreError>(())
+        })();
+        if let Err(error) = result {
+            if let Some((trash, target)) = &trash {
+                fs::rename(trash, target)?;
+            }
+            return Err(error);
+        }
+        if let Some((trash, _)) = trash {
+            remove_managed(&trash)?;
+        }
+        Ok(())
+    }
+
+    pub fn remove_mod(
+        &self,
+        mod_id: String,
+        confirm: bool,
+        keep_edits: bool,
+    ) -> Result<(), CoreError> {
+        if !confirm {
+            return Err(CoreError::InvalidImport(
+                "confirm removal before deleting staged versions".into(),
+            ));
+        }
+        paths::id(&mod_id)?;
+        let connection = self.connect()?;
+        let name = connection
+            .query_row("SELECT name FROM mods WHERE id=?1", [&mod_id], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()?
+            .ok_or_else(|| CoreError::InvalidImport("mod not found".into()))?;
+        let owned = connection.query_row("SELECT COUNT(*) FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id WHERE o.profile_id=1 AND v.mod_id=?1", [&mod_id], |row| row.get::<_, i64>(0))?;
+        drop(connection);
+        if owned > 0 {
+            self.disable_mod(mod_id.clone(), keep_edits)?;
+        }
+        let connection = self.connect()?;
+        let staging = connection
+            .query_row(
+                "SELECT staging_path FROM profile_paths WHERE profile_id=1",
+                [],
+                |row| row.get::<_, Option<String>>(0),
+            )?
+            .map(PathBuf::from);
+        let target = if let Some(staging) = staging {
+            validate_root(&staging, &mod_id)?
+        } else {
+            None
+        };
+        let trash = if let (Some(staging), Some(target)) = (
+            self.settings()?.staging_path.map(PathBuf::from),
+            target.as_ref(),
+        ) {
+            if target.exists() {
+                managed_dir(&staging, &[".modmanager", "trash"])?;
+                let trash = staging
+                    .join(".modmanager")
+                    .join("trash")
+                    .join(Uuid::new_v4().to_string());
+                fs::rename(target, &trash)?;
+                Some((trash, target.clone()))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let transaction = connection.unchecked_transaction()?;
+        let result = (|| {
+            transaction.execute("DELETE FROM deployments WHERE profile_id=1 AND version_id IN (SELECT id FROM mod_versions WHERE mod_id=?1)", [&mod_id])?;
+            transaction.execute("DELETE FROM mods WHERE id=?1", [&mod_id])?;
+            transaction.execute(
+                "DELETE FROM settings WHERE key=?1",
+                [format!("mod_strategy:{mod_id}")],
+            )?;
+            transaction.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES (1, ?1, 'mod_removed', ?2)", params![mod_id, format!("Removed {name} ({mod_id}); backups were retained")])?;
+            transaction.commit()?;
+            Ok::<_, CoreError>(())
+        })();
+        if let Err(error) = result {
+            if let Some((trash, target)) = &trash {
+                fs::rename(trash, target)?;
+            }
+            return Err(error);
+        }
+        if let Some((trash, _)) = trash {
+            remove_managed(&trash).map_err(|error| {
+                CoreError::ImportIo(format!(
+                    "mod removed, but cleanup failed at {}: {error}",
+                    trash.display()
+                ))
+            })?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_root(staging: &Path, id: &str) -> Result<Option<PathBuf>, CoreError> {
+    let parent = staging;
+    match fs::symlink_metadata(parent) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err(CoreError::InvalidImport(
+                "the staging folder is not a regular directory".into(),
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Some(parent.join(id)));
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let target = parent.join(id);
+    match fs::symlink_metadata(&target) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err(CoreError::InvalidImport(
+                "the managed mod folder is not a regular directory".into(),
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(Some(target))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::catalog::catalog_path;
+    use crate::core::deployment::ApplyRequest;
+    use crate::core::import::{Destination, SourceKind, StageRequest};
+    use crate::core::settings::Settings;
+
+    fn setup() -> (tempfile::TempDir, Catalog, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let staging = root.path().join("staging");
+        let game = root.path().join("game");
+        fs::create_dir(&staging).unwrap();
+        fs::create_dir(&game).unwrap();
+        let catalog = Catalog::new(catalog_path(&root.path().join("data")));
+        catalog
+            .save_settings(Settings {
+                staging_path: Some(staging.to_str().unwrap().into()),
+                game_path: Some(game.to_str().unwrap().into()),
+            })
+            .unwrap();
+        (root, catalog, staging, game)
+    }
+
+    fn stage(root: &Path, catalog: &Catalog) {
+        let source = root.join("source");
+        fs::create_dir_all(source.join("plugins")).unwrap();
+        fs::write(source.join("plugins/a.asi"), b"mod").unwrap();
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Folder)
+            .unwrap();
+        catalog
+            .stage_import(StageRequest {
+                token: inspection.token,
+                id: "sample".into(),
+                name: "Sample".into(),
+                version: "1".into(),
+                dependencies: vec![],
+                destinations: inspection
+                    .files
+                    .iter()
+                    .map(|file| Destination {
+                        path: file.path.clone(),
+                        destination: file.destination.clone(),
+                        exclude: false,
+                    })
+                    .collect(),
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn removes_staged_versions_and_keeps_history_after_confirmation() {
+        let (root, catalog, staging, _) = setup();
+        stage(root.path(), &catalog);
+        assert!(catalog.remove_mod("sample".into(), false, false).is_err());
+        assert!(staging.join("sample").exists());
+        catalog.remove_mod("sample".into(), true, false).unwrap();
+        assert!(!staging.join("sample").exists());
+        assert!(catalog.list_mods().unwrap().is_empty());
+        assert!(
+            catalog
+                .history(Some("sample".into()))
+                .unwrap()
+                .iter()
+                .any(|item| item.action == "mod_removed")
+        );
+    }
+
+    #[test]
+    fn removes_only_an_inactive_staged_version() {
+        let (root, catalog, staging, _) = setup();
+        stage(root.path(), &catalog);
+        let connection = catalog.connect().unwrap();
+        connection.execute("INSERT INTO mod_versions (mod_id,version,payload_path) VALUES ('sample','2','sample/2/payload')", []).unwrap();
+        drop(connection);
+        fs::create_dir_all(staging.join("sample/2/payload")).unwrap();
+        fs::write(staging.join("sample/2/payload/file"), b"keep until removed").unwrap();
+        assert!(
+            catalog
+                .remove_version("sample".into(), "2".into(), false)
+                .is_err()
+        );
+        catalog
+            .remove_version("sample".into(), "2".into(), true)
+            .unwrap();
+        assert!(!staging.join("sample/2").exists());
+        assert!(staging.join("sample/1").exists());
+        assert!(
+            catalog
+                .remove_version("sample".into(), "1".into(), true)
+                .is_err()
+        );
+        assert!(
+            catalog
+                .history(Some("sample".into()))
+                .unwrap()
+                .iter()
+                .any(|item| item.action == "version_removed")
+        );
+    }
+
+    #[test]
+    fn disables_before_removal_and_preserves_original_backups() {
+        let (root, catalog, staging, game) = setup();
+        stage(root.path(), &catalog);
+        fs::create_dir(game.join("plugins")).unwrap();
+        fs::write(game.join("plugins/a.asi"), b"original").unwrap();
+        let plan = catalog
+            .plan_deployment("sample".into(), "1".into())
+            .unwrap();
+        catalog
+            .apply_deployment(ApplyRequest {
+                mod_id: "sample".into(),
+                version: "1".into(),
+                resolutions: vec![crate::core::deployment::ConflictChoice {
+                    destination: "plugins/a.asi".into(),
+                    action: crate::core::deployment::Resolution::BackupReplace,
+                    observed_hash: plan.files[0].existing_hash.clone(),
+                }],
+            })
+            .unwrap();
+        catalog.remove_mod("sample".into(), true, false).unwrap();
+        assert_eq!(fs::read(game.join("plugins/a.asi")).unwrap(), b"original");
+        assert!(staging.join("backups").exists());
+        assert!(!staging.join("sample").exists());
+        assert!(
+            catalog
+                .history(Some("sample".into()))
+                .unwrap()
+                .iter()
+                .any(|item| item.action == "mod_removed")
+        );
+    }
+}

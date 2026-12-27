@@ -1,0 +1,2449 @@
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use super::catalog::Catalog;
+use super::dependencies::{self, Dependency};
+use super::error::CoreError;
+use super::files::set_readonly;
+use super::paths;
+
+const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_ENTRIES: usize = 10_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    Archive,
+    Folder,
+    Standalone,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportFile {
+    pub path: String,
+    pub destination: Option<String>,
+    pub suggested_destination: Option<String>,
+    pub size: u64,
+    pub sha256: String,
+    pub metadata: bool,
+    #[serde(default)]
+    pub optional: bool,
+    #[serde(default)]
+    pub auto_excluded: bool,
+    #[serde(default)]
+    pub exclusion_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Inspection {
+    pub token: String,
+    pub source: SourceKind,
+    pub original_name: String,
+    pub source_path: String,
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub version: Option<String>,
+    pub files: Vec<ImportFile>,
+    pub dependencies: Vec<Dependency>,
+    #[serde(default)]
+    pub loader: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Destination {
+    pub path: String,
+    pub destination: Option<String>,
+    #[serde(default)]
+    pub exclude: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportDecision {
+    pub destination: Option<String>,
+    pub exclude: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StageRequest {
+    pub token: String,
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub destinations: Vec<Destination>,
+    #[serde(default)]
+    pub dependencies: Vec<Dependency>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogMod {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub source: String,
+    pub status: String,
+    pub repository: Option<String>,
+    pub source_url: Option<String>,
+    pub added_at: String,
+    #[serde(default)]
+    pub loader: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Limits {
+    bytes: u64,
+    entries: usize,
+}
+
+impl Limits {
+    fn add(&mut self, size: u64) -> Result<(), CoreError> {
+        self.entry()?;
+        self.bytes = self
+            .bytes
+            .checked_add(size)
+            .ok_or_else(|| invalid("archive exceeds the 2 GB limit"))?;
+        if self.bytes > MAX_BYTES {
+            return Err(invalid("import exceeds 2 GB uncompressed"));
+        }
+        Ok(())
+    }
+
+    fn entry(&mut self) -> Result<(), CoreError> {
+        self.entries += 1;
+        if self.entries > MAX_ENTRIES {
+            return Err(invalid("import exceeds 10,000 entries"));
+        }
+        Ok(())
+    }
+}
+
+impl Catalog {
+    pub fn set_mod_source_url(
+        &self,
+        mod_id: String,
+        url: Option<String>,
+    ) -> Result<Option<String>, CoreError> {
+        paths::id(&mod_id)?;
+        let url = manual_source_url(url)?;
+        let connection = self.connect()?;
+        let exists = connection
+            .query_row("SELECT 1 FROM mods WHERE id=?1", [&mod_id], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if !exists {
+            return Err(invalid("mod not found"));
+        }
+        if url.is_some() {
+            let repository: Option<String> = connection.query_row(
+                "SELECT repository FROM mods WHERE id=?1",
+                [&mod_id],
+                |row| row.get(0),
+            )?;
+            if repository
+                .as_ref()
+                .is_some_and(|value| !value.trim().is_empty())
+            {
+                return Err(invalid(
+                    "remove the Git repository before setting a manual source URL",
+                ));
+            }
+        }
+        connection.execute(
+            "UPDATE mods SET source_url=?1 WHERE id=?2",
+            params![url, mod_id],
+        )?;
+        Ok(url)
+    }
+
+    pub fn inspect_import(
+        &self,
+        path: String,
+        source: SourceKind,
+    ) -> Result<Inspection, CoreError> {
+        self.inspect_source(path, source, false)
+    }
+
+    pub fn inspect_loader(&self, path: String) -> Result<Inspection, CoreError> {
+        self.inspect_source(path, SourceKind::Archive, true)
+    }
+
+    fn inspect_source(
+        &self,
+        path: String,
+        source: SourceKind,
+        force_loader: bool,
+    ) -> Result<Inspection, CoreError> {
+        let staging = self.staging()?;
+        let metadata = fs::symlink_metadata(Path::new(&path))
+            .map_err(|error| import_io(error, "read the selected source"))?;
+        if metadata.file_type().is_symlink() {
+            return Err(invalid("symbolic links are not accepted as import sources"));
+        }
+        let source_path = dunce::canonicalize(Path::new(&path))
+            .map_err(|error| import_io(error, "read the selected source"))?;
+        let original_name = source_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| invalid("source has no filename"))?
+            .to_owned();
+        let loader = force_loader
+            || (source == SourceKind::Archive
+                && original_name
+                    .to_ascii_lowercase()
+                    .starts_with("vise-runner-bundle-"));
+        if source == SourceKind::Folder && !metadata.is_dir() {
+            return Err(invalid("choose a folder for this source"));
+        }
+        if source != SourceKind::Folder && !metadata.is_file() {
+            return Err(invalid("choose a file for this source"));
+        }
+        if source == SourceKind::Archive
+            && !matches!(
+                source_path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some("zip" | "vmod" | "7z" | "rar")
+            )
+        {
+            return Err(invalid(
+                "only ZIP, .vmod, 7z and RAR archives are supported",
+            ));
+        }
+        if source == SourceKind::Standalone
+            && !matches!(
+                source_path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some("asi" | "dll")
+            )
+        {
+            return Err(invalid("standalone imports must be .asi or .dll files"));
+        }
+        if source == SourceKind::Folder
+            && (source_path.starts_with(&staging) || staging.starts_with(&source_path))
+        {
+            return Err(invalid(
+                "the selected folder cannot overlap the staging folder",
+            ));
+        }
+        let imports = staging.join(".modmanager").join("imports");
+        managed_dir(&staging, &[".modmanager", "imports"])?;
+        let temp = tempfile::Builder::new()
+            .prefix("review-")
+            .tempdir_in(&imports)
+            .map_err(|error| import_io(error, "create the import temporary folder"))?;
+        let token = Uuid::new_v4().to_string();
+        let token_root = imports.join(&token);
+        let temp_path = temp.keep();
+        fs::rename(&temp_path, &token_root)
+            .map_err(|error| import_io(error, "prepare the import temporary folder"))?;
+        let result = (|| {
+            let payload = token_root.join("payload");
+            fs::create_dir_all(&payload)?;
+            let mut limits = Limits::default();
+            match source {
+                SourceKind::Archive => {
+                    let original = token_root.join("source").join(&original_name);
+                    fs::create_dir_all(
+                        original
+                            .parent()
+                            .ok_or_else(|| invalid("invalid archive filename"))?,
+                    )?;
+                    fs::copy(&source_path, &original)?;
+                    extract(&original, &payload, &mut limits)?;
+                }
+                SourceKind::Folder => copy_folder(&source_path, &payload, &mut limits)?,
+                SourceKind::Standalone => {
+                    limits.add(metadata.len())?;
+                    let file = paths::relative(&original_name)?;
+                    write_file(
+                        &payload.join(file),
+                        &mut File::open(&source_path)?,
+                        metadata.len(),
+                    )?;
+                }
+            }
+            let mut files = collect(&payload, &payload)?;
+            if files.is_empty() {
+                return Err(invalid("the source contains no regular files"));
+            }
+            let metadata = if loader {
+                Metadata::default()
+            } else {
+                read_metadata(&payload, &files)?
+            };
+            let generic_folder =
+                source == SourceKind::Folder && generic_folder_name(&original_name);
+            let inferred_id = if loader {
+                Some("vise".to_string())
+            } else {
+                metadata.id.clone().or_else(|| {
+                    if generic_folder {
+                        None
+                    } else {
+                        infer_identity(&original_name).id
+                    }
+                })
+            };
+            let global_exclusions = self.exclusions(inferred_id.clone())?;
+            let game = self.settings()?.game_path.map(PathBuf::from);
+            let plugins_exist = game
+                .as_ref()
+                .is_some_and(|game| game.join("plugins").is_dir());
+            for file in &mut files {
+                if loader {
+                    file.destination = loader_destination(&file.path);
+                    file.optional = file.destination.is_none();
+                    file.auto_excluded = file.optional;
+                    if file.optional {
+                        file.exclusion_reason = Some("Not part of the VISE runtime".into());
+                    }
+                } else if source == SourceKind::Standalone {
+                    let suggested = format!("plugins/{}", file.path);
+                    file.destination = plugins_exist.then_some(suggested.clone());
+                    file.suggested_destination = Some(suggested);
+                } else {
+                    file.destination = metadata
+                        .package
+                        .as_ref()
+                        .and_then(|(prefix, id)| {
+                            let path = file.path.strip_prefix(prefix).unwrap_or(&file.path);
+                            if prefix.is_empty() || file.path.starts_with(prefix) {
+                                Some(format!("packages/{id}/{path}"))
+                            } else {
+                                None
+                            }
+                        })
+                        .or_else(|| paths::known_destination(&file.path));
+                    if file.destination.is_none() && !file.metadata && is_native(&file.path) {
+                        file.suggested_destination = Some(format!(
+                            "plugins/{}",
+                            Path::new(&file.path)
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .ok_or_else(|| invalid("invalid filename"))?
+                        ));
+                    }
+                }
+                if !loader {
+                    let global = super::exclusions::matching_pattern(
+                        &global_exclusions.global,
+                        file.destination.as_deref().unwrap_or(&file.path),
+                    )?
+                    .or(super::exclusions::matching_pattern(
+                        &global_exclusions.global,
+                        &file.path,
+                    )?);
+                    let per_mod = super::exclusions::matching_pattern(
+                        &global_exclusions.mod_patterns,
+                        file.destination.as_deref().unwrap_or(&file.path),
+                    )?
+                    .or(super::exclusions::matching_pattern(
+                        &global_exclusions.mod_patterns,
+                        &file.path,
+                    )?);
+                    if let Some(reason) = global
+                        .or(per_mod)
+                        .or_else(|| super::exclusions::automatic(&file.path).map(str::to_owned))
+                    {
+                        if file.suggested_destination.is_none() {
+                            file.suggested_destination = file.destination.clone();
+                        }
+                        file.destination = None;
+                        file.optional = true;
+                        file.auto_excluded = true;
+                        file.exclusion_reason = Some(reason);
+                    }
+                }
+            }
+            if !loader && metadata.package.is_none() {
+                let native = files
+                    .iter()
+                    .filter_map(|file| {
+                        let path = Path::new(&file.path);
+                        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+                        if !matches!(extension.as_str(), "asi" | "dll") {
+                            return None;
+                        }
+                        let stem = path.file_stem()?.to_str()?.to_ascii_lowercase();
+                        let destination = file.destination.clone()?;
+                        Some((stem, destination))
+                    })
+                    .collect::<Vec<_>>();
+                for file in &mut files {
+                    if !Path::new(&file.path)
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("ini"))
+                    {
+                        continue;
+                    }
+                    let Some(stem) = Path::new(&file.path)
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .map(str::to_ascii_lowercase)
+                    else {
+                        continue;
+                    };
+                    let matches = native
+                        .iter()
+                        .filter(|(native_stem, _)| native_stem == &stem)
+                        .map(|(_, destination)| destination)
+                        .collect::<Vec<_>>();
+                    if matches.len() == 1 {
+                        let native = Path::new(matches[0]);
+                        if let (Some(parent), Some(name)) = (
+                            native.parent(),
+                            Path::new(&file.path)
+                                .file_name()
+                                .and_then(|name| name.to_str()),
+                        ) {
+                            file.destination =
+                                Some(parent.join(name).to_string_lossy().replace('\\', "/"));
+                            file.suggested_destination = None;
+                        }
+                    }
+                }
+            }
+            let mut dependencies = metadata.dependencies;
+            let loader_mod = if !loader {
+                self.connect()
+                    .and_then(|connection| loader_id(&connection))?
+            } else {
+                None
+            };
+            if !loader
+                && !matches!(
+                    inferred_id.as_deref(),
+                    Some("vise" | "vicehook" | "vice-hook")
+                )
+                && inferred_id != loader_mod
+                && files.iter().any(|file| {
+                    file.destination.as_deref().is_some_and(|destination| {
+                        destination.starts_with("plugins/") || destination.starts_with("scripts/")
+                    })
+                })
+                && !dependencies.iter().any(|dependency| {
+                    matches!(dependency.id.as_str(), "vise" | "vicehook" | "vice-hook")
+                        || loader_mod.as_ref().is_some_and(|id| id == &dependency.id)
+                })
+            {
+                let connection = self.connect()?;
+                let vicehook = connection
+                    .query_row(
+                        "SELECT id FROM mods WHERE lower(id) IN ('vicehook','vice-hook') LIMIT 1",
+                        [],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()?;
+                let vise = loader_mod.is_some();
+                let external_vicehook = game.as_ref().is_some_and(|game| {
+                    game.join("ViceHook.dll").is_file() || game.join("vicehook.dll").is_file()
+                });
+                dependencies.push(Dependency {
+                    id: vicehook.unwrap_or_else(|| {
+                        if !vise && external_vicehook {
+                            "vicehook".into()
+                        } else {
+                            loader_mod.clone().unwrap_or_else(|| "vise".into())
+                        }
+                    }),
+                    range: None,
+                });
+            }
+            let existing_loader = if loader {
+                let connection = self.connect()?;
+                connection
+                    .query_row(
+                        "SELECT id,name FROM mods WHERE loader=1 LIMIT 1",
+                        [],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                    )
+                    .optional()?
+            } else {
+                None
+            };
+            let inspection = Inspection {
+                token,
+                source,
+                original_name: original_name.clone(),
+                source_path: path,
+                id: if loader {
+                    Some(
+                        existing_loader
+                            .as_ref()
+                            .map(|(id, _)| id.clone())
+                            .unwrap_or_else(|| "vise".into()),
+                    )
+                } else {
+                    metadata.id.or_else(|| {
+                        if generic_folder {
+                            None
+                        } else {
+                            infer_identity(&original_name).id
+                        }
+                    })
+                },
+                name: if loader {
+                    Some(
+                        existing_loader
+                            .map(|(_, name)| name)
+                            .unwrap_or_else(|| "VISE".into()),
+                    )
+                } else {
+                    metadata.name.or_else(|| {
+                        if generic_folder {
+                            None
+                        } else {
+                            infer_identity(&original_name).name
+                        }
+                    })
+                },
+                version: if loader {
+                    loader_version(&original_name)
+                } else {
+                    metadata
+                        .version
+                        .or_else(|| infer_identity(&original_name).version)
+                },
+                files,
+                dependencies,
+                loader,
+            };
+            fs::write(
+                token_root.join("inspection.json"),
+                serde_json::to_vec(&inspection)
+                    .map_err(|error| import_io(error, "save the import review"))?,
+            )?;
+            Ok(inspection)
+        })();
+        if result.is_err() {
+            fs::remove_dir_all(&token_root)
+                .map_err(|error| import_io(error, "clean the failed import"))?;
+        }
+        result
+    }
+
+    pub fn discard_import(&self, token: &str) -> Result<(), CoreError> {
+        let root = self.import_root(token)?;
+        fs::remove_dir_all(root).map_err(|error| import_io(error, "discard the import"))
+    }
+
+    pub fn stage_import(&self, request: StageRequest) -> Result<CatalogMod, CoreError> {
+        let staging = self.staging()?;
+        let root = self.import_root(&request.token)?;
+        let inspection: Inspection = serde_json::from_slice(
+            &fs::read(root.join("inspection.json"))
+                .map_err(|error| import_io(error, "read the import review"))?,
+        )
+        .map_err(|error| import_io(error, "read the import review"))?;
+        paths::id(&request.id)?;
+        if request.id.eq_ignore_ascii_case("mods") || request.id.eq_ignore_ascii_case("backups") {
+            return Err(invalid("that mod ID is reserved for manager folders"));
+        }
+        let mut connection = self.connect()?;
+        let loader_id = loader_id(&connection)?;
+        if inspection.loader && request.id != loader_id.as_deref().unwrap_or("vise") {
+            return Err(invalid("use the existing VISE loader mod ID"));
+        }
+        paths::version(&request.version)?;
+        dependencies::validate(&request.dependencies)?;
+        if request.name.trim().is_empty() || request.name.len() > 120 {
+            return Err(invalid("mod name must be 1–120 characters"));
+        }
+        let requested: HashMap<_, _> = request
+            .destinations
+            .iter()
+            .map(|file| (file.path.clone(), file.clone()))
+            .collect();
+        if requested.len() != request.destinations.len()
+            || requested.len() != inspection.files.len()
+            || inspection
+                .files
+                .iter()
+                .any(|file| !requested.contains_key(&file.path))
+        {
+            return Err(invalid(
+                "the review must include every inspected file exactly once",
+            ));
+        }
+        let mut destinations = HashSet::new();
+        let mut files = Vec::new();
+        for file in &inspection.files {
+            let entry = requested.get(&file.path);
+            if entry.is_some_and(|entry| entry.exclude && entry.destination.is_some()) {
+                return Err(invalid(format!(
+                    "{} cannot have both a destination and an exclusion",
+                    file.path
+                )));
+            }
+            let value = entry.and_then(|entry| entry.destination.as_ref());
+            let destination = match value {
+                Some(value) => Some(paths::relative(value)?),
+                None => None,
+            };
+            let explicit = destination.is_some()
+                && (file.auto_excluded
+                    || file.destination.as_ref()
+                        != entry.and_then(|entry| entry.destination.as_ref()));
+            let exclusion_override = destination.is_some() && file.auto_excluded;
+            let explicit_exclusion = entry.is_some_and(|entry| entry.exclude);
+            if let Some(destination) = &destination {
+                let key = paths::key(destination);
+                if !destinations.insert(key) {
+                    return Err(invalid("multiple files map to the same game destination"));
+                }
+            } else if !file.metadata && !file.optional && !entry.is_some_and(|entry| entry.exclude)
+            {
+                return Err(invalid(format!(
+                    "choose a game destination for {}",
+                    file.path
+                )));
+            }
+            let path = paths::relative(&file.path)?;
+            let hash = hash(&root.join("payload").join(&path))?;
+            if hash != file.sha256 {
+                return Err(invalid(format!(
+                    "the inspected file changed: {}",
+                    file.path
+                )));
+            }
+            files.push((
+                file.clone(),
+                destination,
+                explicit,
+                exclusion_override,
+                explicit_exclusion,
+            ));
+        }
+        if !files
+            .iter()
+            .any(|(_, destination, _, _, _)| destination.is_some())
+        {
+            return Err(invalid("at least one file must have a game destination"));
+        }
+        let version_path = staging.join(&request.id).join(&request.version);
+        if version_path.exists() {
+            return Err(invalid("that mod ID and version are already staged"));
+        }
+        let transaction = connection.transaction()?;
+        if transaction
+            .query_row(
+                "SELECT 1 FROM mod_versions WHERE mod_id = ?1 AND version = ?2",
+                params![request.id, request.version],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some()
+        {
+            return Err(invalid("that mod ID and version are already staged"));
+        }
+        let known_mod = transaction
+            .query_row("SELECT 1 FROM mods WHERE id=?1", [&request.id], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if !known_mod && staging.join(&request.id).exists() {
+            return Err(invalid(
+                "the staging destination already exists and is not owned by this mod",
+            ));
+        }
+        managed_dir(&staging, &[&request.id])?;
+        fs::create_dir_all(
+            version_path
+                .parent()
+                .ok_or_else(|| invalid("invalid version path"))?,
+        )?;
+        let temporary = tempfile::Builder::new()
+            .prefix("stage-")
+            .tempdir_in(
+                version_path
+                    .parent()
+                    .ok_or_else(|| invalid("invalid version path"))?,
+            )
+            .map_err(|error| import_io(error, "prepare the version folder"))?;
+        let payload = temporary.path().join("payload");
+        fs::create_dir_all(&payload)?;
+        if inspection.loader {
+            fs::create_dir_all(payload.join("scripts/lib"))?;
+        }
+        for (file, _, _, _, _) in &files {
+            let relative = paths::relative(&file.path)?;
+            let target = payload.join(&relative);
+            fs::create_dir_all(
+                target
+                    .parent()
+                    .ok_or_else(|| invalid("invalid payload path"))?,
+            )?;
+            fs::copy(root.join("payload").join(&relative), &target)?;
+            set_readonly(&target, true)?;
+        }
+        let archive = if inspection.source == SourceKind::Archive {
+            let filename = paths::relative(&inspection.original_name)?;
+            let path = temporary.path().join("source").join(filename);
+            fs::create_dir_all(
+                path.parent()
+                    .ok_or_else(|| invalid("invalid archive path"))?,
+            )?;
+            fs::copy(root.join("source").join(&inspection.original_name), &path)?;
+            set_readonly(&path, true)?;
+            Some(format!("source/{}", inspection.original_name))
+        } else {
+            None
+        };
+        transaction.execute("INSERT INTO mods (id, name, source_type, source_reference, loader) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET name = excluded.name, loader = MAX(mods.loader, excluded.loader), source_reference = CASE WHEN mods.source_type='folder' AND excluded.source_type='folder' THEN excluded.source_reference ELSE mods.source_reference END", params![request.id, request.name, source_name(inspection.source), inspection.source_path, inspection.loader || request.id == "vise"])?;
+        let version_id = transaction.query_row("INSERT INTO mod_versions (mod_id, version, payload_path, original_archive_path) VALUES (?1, ?2, ?3, ?4) RETURNING id", params![request.id, request.version, format!("{}/{}/payload", request.id, request.version), archive], |row| row.get::<_, i64>(0))?;
+        for dependency in &request.dependencies {
+            transaction.execute("INSERT INTO version_dependencies (version_id, dependency_id, range) VALUES (?1, ?2, ?3)", params![version_id, dependency.id, dependency.range])?;
+        }
+        for (file, destination, explicit, exclusion_override, explicit_exclusion) in &files {
+            let destination = destination
+                .as_ref()
+                .map(|path| path.to_string_lossy().replace('\\', "/"));
+            let size = i64::try_from(file.size)
+                .map_err(|error| import_io(error, "store the file size"))?;
+            transaction.execute("INSERT INTO version_files (version_id, relative_path, destination, sha256, size_bytes, explicit_destination, exclusion_override, explicit_exclusion) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)", params![version_id, file.path, destination, file.sha256, size, explicit, exclusion_override, explicit_exclusion])?;
+        }
+        let added_at = transaction.query_row(
+            "SELECT MIN(imported_at) FROM mod_versions WHERE mod_id=?1",
+            [&request.id],
+            |row| row.get::<_, String>(0),
+        )?;
+        transaction.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES (1, ?1, 'mod_staged', ?2)", params![request.id, format!("Staged {} {}", request.name, request.version)])?;
+        let temporary_path = temporary.keep();
+        if let Err(error) = fs::rename(&temporary_path, &version_path) {
+            remove_managed(&temporary_path)
+                .map_err(|cleanup| import_io(cleanup, "clean the failed version folder"))?;
+            return Err(import_io(error, "publish the version folder"));
+        }
+        if let Err(error) = transaction.commit() {
+            remove_managed(&version_path)
+                .map_err(|cleanup| import_io(cleanup, "clean the failed version folder"))?;
+            return Err(error.into());
+        }
+        fs::remove_dir_all(root).map_err(|error| {
+            import_io(
+                error,
+                "the mod was staged, but could not clean the completed import",
+            )
+        })?;
+        if let Err(error) = remove_download(&staging, Path::new(&inspection.source_path)) {
+            log::warn!("could not remove a staged download: {error}");
+        }
+        let loader = inspection.loader
+            || request.id == "vise"
+            || loader_id.as_deref() == Some(request.id.as_str());
+        Ok(CatalogMod {
+            id: request.id,
+            name: request.name,
+            version: request.version,
+            source: source_name(inspection.source).into(),
+            status: "staged".into(),
+            repository: None,
+            source_url: None,
+            added_at,
+            loader,
+        })
+    }
+
+    pub fn list_mods(&self) -> Result<Vec<CatalogMod>, CoreError> {
+        let connection = self.connect()?;
+        Self::list_mods_connection(&connection)
+    }
+
+    pub(super) fn list_mods_connection(
+        connection: &rusqlite::Connection,
+    ) -> Result<Vec<CatalogMod>, CoreError> {
+        let mut query = connection.prepare("WITH latest AS (SELECT id, mod_id, version, ROW_NUMBER() OVER (PARTITION BY mod_id ORDER BY imported_at DESC, id DESC) AS rank FROM mod_versions), active AS (SELECT v.mod_id, v.version FROM mod_versions v JOIN deployments d ON d.version_id=v.id WHERE d.profile_id=1 AND d.status='enabled') SELECT m.id, m.name, COALESCE(CASE WHEN EXISTS (SELECT 1 FROM deployments d WHERE d.version_id=l.id AND d.profile_id=1 AND d.status='disabled') THEN a.version END,l.version), m.source_type, CASE WHEN a.version IS NOT NULL AND (a.version=l.version OR EXISTS (SELECT 1 FROM deployments d WHERE d.version_id=l.id AND d.profile_id=1 AND d.status='disabled')) THEN 'enabled' WHEN EXISTS (SELECT 1 FROM deployments d WHERE d.version_id=l.id AND d.profile_id=1 AND d.status='disabled') THEN 'disabled' ELSE 'staged' END, m.repository, (SELECT MIN(imported_at) FROM mod_versions WHERE mod_id=m.id), m.source_url, m.loader FROM mods m JOIN latest l ON l.mod_id=m.id AND l.rank=1 LEFT JOIN active a ON a.mod_id=m.id ORDER BY m.name COLLATE NOCASE")?;
+        let rows = query.query_map([], |row| {
+            Ok(CatalogMod {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                version: row.get(2)?,
+                source: row.get(3)?,
+                status: row.get(4)?,
+                repository: row.get(5)?,
+                added_at: row.get(6)?,
+                source_url: row.get(7)?,
+                loader: row.get(8)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+    }
+
+    pub fn import_decisions(
+        &self,
+        mod_id: String,
+        requested_paths: Vec<String>,
+    ) -> Result<HashMap<String, ImportDecision>, CoreError> {
+        paths::id(&mod_id)?;
+        let connection = self.connect()?;
+        let mut versions = connection.prepare("SELECT v.id FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='enabled' THEN 0 ELSE 1 END, v.imported_at DESC, v.id DESC")?;
+        let version_ids = versions
+            .query_map([&mod_id], |row| row.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(versions);
+        let mut result = HashMap::new();
+        for version_id in version_ids {
+            let mut query = connection.prepare("SELECT relative_path,destination,explicit_destination,exclusion_override,explicit_exclusion FROM version_files WHERE version_id=?1")?;
+            let records = query
+                .query_map([version_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, bool>(2)?,
+                        row.get::<_, bool>(3)?,
+                        row.get::<_, bool>(4)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(query);
+            for path in &requested_paths {
+                if result.contains_key(path) {
+                    continue;
+                }
+                let matching = records
+                    .iter()
+                    .find(|(old, _, _, _, _)| old.eq_ignore_ascii_case(path))
+                    .or_else(|| {
+                        let suffix = runtime_suffix(path)?;
+                        let old = records
+                            .iter()
+                            .filter(|(old, _, _, _, _)| {
+                                runtime_suffix(old).as_deref() == Some(suffix.as_str())
+                            })
+                            .collect::<Vec<_>>();
+                        let current = requested_paths
+                            .iter()
+                            .filter(|current| {
+                                runtime_suffix(current).as_deref() == Some(suffix.as_str())
+                            })
+                            .count();
+                        (old.len() == 1 && current == 1).then(|| old[0])
+                    })
+                    .or_else(|| {
+                        let name = Path::new(path).file_name()?;
+                        let old = records
+                            .iter()
+                            .filter(|(old, _, _, _, _)| {
+                                Path::new(old)
+                                    .file_name()
+                                    .and_then(|value| value.to_str())
+                                    .zip(name.to_str())
+                                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+                            })
+                            .collect::<Vec<_>>();
+                        let current = requested_paths
+                            .iter()
+                            .filter(|current| {
+                                Path::new(current)
+                                    .file_name()
+                                    .and_then(|value| value.to_str())
+                                    .zip(name.to_str())
+                                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+                            })
+                            .count();
+                        (old.len() == 1 && current == 1).then(|| old[0])
+                    });
+                if let Some((old, destination, explicit, override_exclusion, excluded)) = matching {
+                    let legacy_exclusion = destination.is_none()
+                        && !paths::is_metadata(old)
+                        && super::exclusions::automatic(old).is_none()
+                        && Path::new(old)
+                            .extension()
+                            .and_then(|value| value.to_str())
+                            .is_some_and(|value| {
+                                ["asi", "dll", "luau", "ini", "json"]
+                                    .iter()
+                                    .any(|known| value.eq_ignore_ascii_case(known))
+                            });
+                    if *excluded
+                        || legacy_exclusion
+                        || (*explicit || *override_exclusion) && destination.is_some()
+                    {
+                        result.insert(
+                            path.clone(),
+                            ImportDecision {
+                                destination: if *excluded || legacy_exclusion {
+                                    None
+                                } else {
+                                    destination.clone()
+                                },
+                                exclude: *excluded || legacy_exclusion,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    /// Removes downloads and import reviews abandoned by an earlier session.
+    pub fn clean_temporary(&self, max_age: Duration) -> Result<usize, CoreError> {
+        let Some(staging) = self.settings()?.staging_path.map(PathBuf::from) else {
+            return Ok(0);
+        };
+        let mut removed = 0;
+        for folder in ["imports", "downloads"] {
+            let folder = staging.join(".modmanager").join(folder);
+            let regular = |path: &Path| {
+                fs::symlink_metadata(path)
+                    .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+            };
+            if !regular(&folder) {
+                continue;
+            }
+            for entry in fs::read_dir(&folder)? {
+                let entry = entry?;
+                let owned = entry.file_name().to_str().is_some_and(|name| {
+                    Uuid::parse_str(name).is_ok() || name.starts_with("review-")
+                });
+                let expired = entry
+                    .metadata()?
+                    .modified()?
+                    .elapsed()
+                    .is_ok_and(|age| age >= max_age);
+                if owned && expired && regular(&entry.path()) {
+                    remove_managed(&entry.path())?;
+                    removed += 1;
+                }
+            }
+        }
+        Ok(removed)
+    }
+
+    fn staging(&self) -> Result<PathBuf, CoreError> {
+        let path = self
+            .settings()?
+            .staging_path
+            .ok_or_else(|| invalid("choose a staging folder in Settings before importing"))?;
+        Ok(PathBuf::from(path))
+    }
+
+    fn import_root(&self, token: &str) -> Result<PathBuf, CoreError> {
+        if Uuid::parse_str(token).is_err() {
+            return Err(CoreError::ImportNotFound(token.into()));
+        }
+        let root = self
+            .staging()?
+            .join(".modmanager")
+            .join("imports")
+            .join(token);
+        if !root.is_dir() || fs::symlink_metadata(&root)?.file_type().is_symlink() {
+            return Err(CoreError::ImportNotFound(token.into()));
+        }
+        Ok(root)
+    }
+}
+
+/// The version keeps its own copy of the archive, so the download is redundant.
+fn remove_download(staging: &Path, source: &Path) -> Result<(), CoreError> {
+    let downloads = staging.join(".modmanager").join("downloads");
+    let Some(folder) = source
+        .parent()
+        .filter(|folder| folder.parent() == Some(downloads.as_path()))
+    else {
+        return Ok(());
+    };
+    if folder.is_dir() {
+        remove_managed(folder)?;
+    }
+    Ok(())
+}
+
+pub(super) fn loader_id(connection: &rusqlite::Connection) -> Result<Option<String>, CoreError> {
+    connection
+        .query_row("SELECT id FROM mods WHERE loader=1 LIMIT 1", [], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(CoreError::from)
+}
+
+pub(super) fn manual_source_url(url: Option<String>) -> Result<Option<String>, CoreError> {
+    url.filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            let value = value.trim();
+            let parsed =
+                url::Url::parse(value).map_err(|_| invalid("enter an HTTP or HTTPS source URL"))?;
+            if !matches!(parsed.scheme(), "http" | "https")
+                || parsed.host_str().is_none()
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+            {
+                return Err(invalid(
+                    "enter an HTTP or HTTPS source URL without credentials",
+                ));
+            }
+            Ok(parsed.to_string())
+        })
+        .transpose()
+}
+
+fn invalid(message: impl Into<String>) -> CoreError {
+    CoreError::InvalidImport(message.into())
+}
+
+fn runtime_suffix(path: &str) -> Option<String> {
+    let parts = path.split('/').collect::<Vec<_>>();
+    let index = parts.iter().position(|part| {
+        ["plugins", "scripts", "profiles", "packages", "mods"]
+            .iter()
+            .any(|root| part.eq_ignore_ascii_case(root))
+    })?;
+    Some(parts[index..].join("/").to_ascii_lowercase())
+}
+fn import_io(error: impl std::fmt::Display, action: &str) -> CoreError {
+    CoreError::ImportIo(format!("{action}: {error}"))
+}
+fn source_name(source: SourceKind) -> &'static str {
+    match source {
+        SourceKind::Archive => "archive",
+        SourceKind::Folder => "folder",
+        SourceKind::Standalone => "standalone",
+    }
+}
+fn is_native(path: &str) -> bool {
+    matches!(
+        Path::new(path)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("asi" | "dll")
+    )
+}
+
+fn write_file(
+    path: &Path,
+    reader: &mut (impl Read + ?Sized),
+    expected: u64,
+) -> Result<(), CoreError> {
+    fs::create_dir_all(path.parent().ok_or_else(|| invalid("invalid file path"))?)?;
+    let mut output = File::create_new(path)?;
+    let actual = std::io::copy(&mut reader.take(expected.saturating_add(1)), &mut output)?;
+    if actual != expected {
+        return Err(invalid(format!(
+            "file size changed or exceeded its declared size: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn extract(
+    archive: &Path,
+    destination: &Path,
+    limits: &mut Limits,
+) -> Result<(), CoreError> {
+    match archive
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("7z") => return extract_seven(archive, destination, limits),
+        Some("rar") => return extract_rar(archive, destination, limits),
+        _ => {}
+    }
+    let mut zip = zip::ZipArchive::new(File::open(archive)?)?;
+    let mut entries = HashSet::new();
+    for index in 0..zip.len() {
+        let mut file = zip.by_index(index)?;
+        let name = file.name()?.replace('\\', "/");
+        if file.unix_mode().is_some_and(|mode| {
+            mode & 0o170000 != 0
+                && mode & 0o170000 != 0o100000
+                && !(file.is_dir() && mode & 0o170000 == 0o040000)
+        }) {
+            return Err(invalid(format!(
+                "archive links and special files are not allowed: {name}"
+            )));
+        }
+        let path = paths::relative(&name)?;
+        if !entries.insert(paths::key(&path)) {
+            return Err(invalid(format!("duplicate archive path: {name}")));
+        }
+        if file.is_dir() {
+            limits.entry()?;
+            continue;
+        }
+        let size = file.size();
+        limits.add(size)?;
+        write_file(&destination.join(path), &mut file, size)?;
+    }
+    Ok(())
+}
+
+fn archive_entry(
+    name: &str,
+    directory: bool,
+    size: u64,
+    limits: &mut Limits,
+    entries: &mut HashSet<String>,
+) -> Result<PathBuf, CoreError> {
+    let name = name.replace('\\', "/");
+    let path = paths::relative(&name)?;
+    if !entries.insert(paths::key(&path)) {
+        return Err(invalid(format!("duplicate archive path: {name}")));
+    }
+    if directory {
+        limits.entry()?;
+    } else {
+        limits.add(size)?;
+    }
+    Ok(path)
+}
+
+fn extract_seven(archive: &Path, destination: &Path, limits: &mut Limits) -> Result<(), CoreError> {
+    use sevenz_rust2::{ArchiveReader, Error, Password};
+    let mut reader =
+        ArchiveReader::new_with_memory_limit(File::open(archive)?, Password::empty(), 256 * 1024)
+            .map_err(|error| invalid(format!("7z archive: {error}")))?;
+    if reader.archive().files.len() > MAX_ENTRIES {
+        return Err(invalid("import exceeds 10,000 entries"));
+    }
+    let mut entries = HashSet::new();
+    let mut paths = Vec::new();
+    for entry in &reader.archive().files {
+        if entry.is_anti_item()
+            || entry.windows_attributes() & 0x400 != 0
+            || (entry.windows_attributes() >> 16) & 0o170000 != 0
+                && !matches!(
+                    (entry.windows_attributes() >> 16) & 0o170000,
+                    0o100000 | 0o040000
+                )
+        {
+            return Err(invalid(format!(
+                "archive links and special files are not allowed: {}",
+                entry.name()
+            )));
+        }
+        paths.push(archive_entry(
+            entry.name(),
+            entry.is_directory(),
+            entry.size(),
+            limits,
+            &mut entries,
+        )?);
+    }
+    let mut index = 0;
+    reader
+        .for_each_entries(|entry, data| {
+            let path = &paths[index];
+            index += 1;
+            if !entry.is_directory() {
+                write_file(&destination.join(path), data, entry.size()).map_err(|error| {
+                    Error::Io(std::io::Error::other(error.to_string()), "".into())
+                })?;
+            }
+            Ok(true)
+        })
+        .map_err(|error| invalid(format!("7z archive: {error}")))?;
+    Ok(())
+}
+
+fn extract_rar(archive: &Path, destination: &Path, limits: &mut Limits) -> Result<(), CoreError> {
+    let archive_path = archive;
+    let mut archive = unrar_ng::Archive::new(archive)
+        .open_for_listing()
+        .map_err(|error| invalid(format!("RAR archive: {error}")))?;
+    let mut entries = HashSet::new();
+    while let Some(entry) = archive
+        .read_header()
+        .map_err(|error| invalid(format!("RAR archive: {error}")))?
+    {
+        let header = entry.entry();
+        if header.is_encrypted() || header.is_split() {
+            return Err(invalid(
+                "encrypted or multipart RAR archives are not supported",
+            ));
+        }
+        if header.file_attr & 0x400 != 0
+            || (header.file_attr & 0o170000) != 0
+                && !matches!(header.file_attr & 0o170000, 0o100000 | 0o040000)
+        {
+            return Err(invalid(format!(
+                "archive links and special files are not allowed: {}",
+                header.filename.display()
+            )));
+        }
+        archive_entry(
+            &header.filename.to_string_lossy(),
+            header.is_directory(),
+            header.unpacked_size,
+            limits,
+            &mut entries,
+        )?;
+        archive = entry
+            .skip()
+            .map_err(|error| invalid(format!("RAR archive: {error}")))?;
+    }
+    let temporary = tempfile::tempdir_in(destination)?;
+    let mut archive = unrar_ng::Archive::new(archive_path)
+        .open_for_processing()
+        .map_err(|error| invalid(format!("RAR archive: {error}")))?;
+    while let Some(entry) = archive
+        .read_header()
+        .map_err(|error| invalid(format!("RAR archive: {error}")))?
+    {
+        let header = entry.entry();
+        let path = paths::relative(&header.filename.to_string_lossy())?;
+        if header.is_directory() {
+            archive = entry
+                .skip()
+                .map_err(|error| invalid(format!("RAR archive: {error}")))?;
+            continue;
+        }
+        let expected = header.unpacked_size;
+        let filename = header.filename.clone();
+        let temporary_file = temporary.path().join("entry");
+        let next = entry
+            .extract_to(&temporary_file)
+            .map_err(|error| invalid(format!("RAR archive: {error}")))?;
+        if fs::metadata(&temporary_file)?.len() != expected {
+            return Err(invalid(format!(
+                "file size changed or exceeded its declared size: {}",
+                filename.display()
+            )));
+        }
+        let target = destination.join(path);
+        fs::create_dir_all(
+            target
+                .parent()
+                .ok_or_else(|| invalid("invalid file path"))?,
+        )?;
+        fs::rename(&temporary_file, &target)?;
+        archive = next;
+    }
+    Ok(())
+}
+
+fn copy_folder(source: &Path, destination: &Path, limits: &mut Limits) -> Result<(), CoreError> {
+    let mut queue = vec![source.to_path_buf()];
+    let mut names = HashSet::new();
+    while let Some(current) = queue.pop() {
+        for entry in fs::read_dir(&current)? {
+            let entry = entry?;
+            let path = entry.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            if metadata.file_type().is_symlink() {
+                return Err(invalid(format!(
+                    "symbolic links are not accepted: {}",
+                    path.display()
+                )));
+            }
+            let relative = path
+                .strip_prefix(source)
+                .map_err(|error| import_io(error, "resolve a folder entry"))?;
+            let relative = paths::relative(&relative.to_string_lossy())?;
+            if !names.insert(paths::key(&relative)) {
+                return Err(invalid(format!(
+                    "duplicate folder path: {}",
+                    relative.display()
+                )));
+            }
+            if metadata.is_dir() {
+                limits.entry()?;
+                queue.push(path);
+            } else if metadata.is_file() {
+                limits.add(metadata.len())?;
+                write_file(
+                    &destination.join(relative),
+                    &mut File::open(path)?,
+                    metadata.len(),
+                )?;
+            } else {
+                return Err(invalid(format!(
+                    "special files are not accepted: {}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn collect(root: &Path, current: &Path) -> Result<Vec<ImportFile>, CoreError> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(current)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            files.extend(collect(root, &path)?);
+        } else {
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|error| import_io(error, "resolve an import file"))?;
+            let name = relative.to_string_lossy().replace('\\', "/");
+            files.push(ImportFile {
+                path: name.clone(),
+                destination: None,
+                suggested_destination: None,
+                size: fs::metadata(&path)?.len(),
+                sha256: hash(&path)?,
+                metadata: paths::is_metadata(&name),
+                optional: false,
+                auto_excluded: false,
+                exclusion_reason: None,
+            });
+        }
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
+}
+
+fn loader_destination(path: &str) -> Option<String> {
+    let mut parts = path.split('/').collect::<Vec<_>>();
+    if parts.len() > 1
+        && (parts[0]
+            .to_ascii_lowercase()
+            .starts_with("vise-runner-bundle-")
+            || (parts[0].eq_ignore_ascii_case("bin")
+                && parts.get(1).is_some_and(|part| {
+                    ["profiles", "plugins", "scripts"]
+                        .iter()
+                        .any(|known| part.eq_ignore_ascii_case(known))
+                        || part.to_ascii_lowercase().ends_with(".dll")
+                        || part.to_ascii_lowercase().ends_with(".ini")
+                }))
+            || (parts[0].eq_ignore_ascii_case("vise")
+                && parts.get(1).is_some_and(|part| {
+                    ["profiles", "plugins", "scripts"]
+                        .iter()
+                        .any(|known| part.eq_ignore_ascii_case(known))
+                        || part.to_ascii_lowercase().ends_with(".dll")
+                        || part.to_ascii_lowercase().ends_with(".ini")
+                })))
+    {
+        parts.remove(0);
+    }
+    if parts
+        .first()
+        .is_some_and(|part| part.eq_ignore_ascii_case("scripts"))
+        && parts
+            .get(1)
+            .is_some_and(|part| part.eq_ignore_ascii_case("lib"))
+    {
+        return Some(parts.join("/"));
+    }
+    if parts.iter().any(|part| {
+        [
+            "docs",
+            "examples",
+            "optional",
+            "sdk",
+            "tools",
+            "source",
+            "src",
+            "build",
+            "dist",
+            ".disabled",
+            "disabled",
+            ".git",
+            ".github",
+            "__macosx",
+        ]
+        .iter()
+        .any(|known| part.eq_ignore_ascii_case(known))
+    }) {
+        return None;
+    }
+    if parts.last().is_some_and(|name| {
+        let name = name.to_ascii_lowercase();
+        [
+            ".pdb", ".lib", ".exp", ".map", ".log", ".bak", ".tmp", ".sha256", ".md", ".txt",
+        ]
+        .iter()
+        .any(|extension| name.ends_with(extension))
+            || name.starts_with("readme")
+            || name.starts_with("license")
+            || name.starts_with("changelog")
+            || name == "thumbs.db"
+            || name == ".ds_store"
+    }) {
+        return None;
+    }
+    if parts.len() == 1 {
+        let name = parts[0].to_ascii_lowercase();
+        return (name.ends_with(".dll") || name.ends_with(".ini")).then(|| parts.join("/"));
+    }
+    match parts
+        .first()
+        .map(|part| part.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("profiles") => Some(parts.join("/")),
+        Some("plugins") => Some(parts.join("/")),
+        Some("scripts")
+            if parts
+                .get(1)
+                .is_some_and(|part| part.eq_ignore_ascii_case("lib")) =>
+        {
+            Some(parts.join("/"))
+        }
+        Some("scripts") if parts.len() == 2 && parts[1].to_ascii_lowercase().ends_with(".luau") => {
+            Some(parts.join("/"))
+        }
+        _ => None,
+    }
+}
+
+fn loader_version(filename: &str) -> Option<String> {
+    let name = filename
+        .strip_prefix("VISE-Runner-Bundle-")
+        .or_else(|| filename.strip_prefix("vise-runner-bundle-"))?;
+    name.strip_suffix("-windows-x64.zip")
+        .or_else(|| name.strip_suffix("-windows-x64.vmod"))
+        .map(str::to_owned)
+}
+
+#[derive(Default)]
+struct Identity {
+    id: Option<String>,
+    name: Option<String>,
+    version: Option<String>,
+}
+
+fn generic_folder_name(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "release"
+            | "releases"
+            | "dist"
+            | "mod"
+            | "mods"
+            | "build"
+            | "output"
+            | "out"
+            | "bin"
+            | "src"
+            | "source"
+            | "plugins"
+            | "scripts"
+            | "packages"
+            | "package"
+            | "target"
+            | "temp"
+            | "tmp"
+            | "data"
+            | "game"
+            | "content"
+            | "download"
+            | "downloads"
+    )
+}
+
+fn infer_identity(filename: &str) -> Identity {
+    let stem = Path::new(filename)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(filename);
+    let lower = stem.to_ascii_lowercase();
+    let stem = ["-windows-x64", "-win64", "-x64", "-release"]
+        .iter()
+        .find_map(|suffix| {
+            lower
+                .ends_with(suffix)
+                .then(|| &stem[..stem.len() - suffix.len()])
+        })
+        .unwrap_or(stem);
+    let pattern =
+        regex::Regex::new(r"(?i)(?:^|[-_ ])v?(\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?|\d+)$")
+            .ok();
+    let capture = pattern.as_ref().and_then(|pattern| pattern.captures(stem));
+    let version = capture
+        .as_ref()
+        .and_then(|capture| capture.get(1))
+        .map(|value| value.as_str().to_owned());
+    let base = capture
+        .as_ref()
+        .and_then(|capture| capture.get(0))
+        .map(|value| stem[..value.start()].trim_end_matches(['-', '_', ' ']))
+        .filter(|base| !base.is_empty())
+        .unwrap_or(stem);
+    let mut words = String::new();
+    let chars = base.chars().collect::<Vec<_>>();
+    for (index, character) in chars.iter().enumerate() {
+        if character.is_alphanumeric() {
+            if index > 0
+                && character.is_uppercase()
+                && (chars[index - 1].is_lowercase()
+                    || chars[index - 1].is_ascii_digit()
+                    || (chars[index - 1].is_uppercase()
+                        && chars
+                            .get(index + 1)
+                            .is_some_and(|value| value.is_lowercase())))
+            {
+                words.push(' ');
+            }
+
+            words.push(*character);
+        } else if !words.ends_with(' ') {
+            words.push(' ');
+        }
+    }
+    let words = words.split_whitespace().collect::<Vec<_>>();
+    let id = words.join("-").to_lowercase();
+    let name = words
+        .iter()
+        .map(|word| {
+            if word.chars().all(char::is_uppercase) && word.len() <= 4 {
+                word.to_string()
+            } else {
+                let mut chars = word.chars();
+                chars
+                    .next()
+                    .map(|first| first.to_uppercase().to_string() + chars.as_str())
+                    .unwrap_or_default()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    Identity {
+        id: paths::id(&id).is_ok().then_some(id),
+        name: (!name.is_empty()).then_some(name),
+        version,
+    }
+}
+
+pub(super) fn hash(path: &Path) -> Result<String, CoreError> {
+    let mut file = File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&buffer[..read]);
+    }
+
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+pub(super) fn managed_dir(root: &Path, parts: &[&str]) -> Result<(), CoreError> {
+    let mut current = root.to_path_buf();
+    for part in parts {
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(invalid(format!(
+                    "manager folders cannot be symbolic links: {}",
+                    current.display()
+                )));
+            }
+            Ok(metadata) if !metadata.is_dir() => {
+                return Err(invalid(format!(
+                    "manager path is not a folder: {}",
+                    current.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => fs::create_dir(&current)?,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn remove_managed(path: &Path) -> Result<(), CoreError> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() {
+        return Err(invalid(format!(
+            "managed path contains a symbolic link: {}",
+            path.display()
+        )));
+    }
+    if metadata.is_dir() {
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            remove_managed(&entry.path())?;
+        }
+        fs::remove_dir(path)?;
+    } else if path.exists() {
+        set_readonly(path, false)?;
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+#[derive(Default, Deserialize)]
+struct Metadata {
+    id: Option<String>,
+    name: Option<String>,
+    version: Option<String>,
+    #[serde(skip)]
+    dependencies: Vec<Dependency>,
+    #[serde(rename = "dependencies")]
+    raw_dependencies: Option<serde_json::Value>,
+    depends: Option<serde_json::Value>,
+    #[serde(skip)]
+    package: Option<(String, String)>,
+}
+
+fn read_metadata(root: &Path, files: &[ImportFile]) -> Result<Metadata, CoreError> {
+    let mut found = files
+        .iter()
+        .filter(|file| file.metadata)
+        .collect::<Vec<_>>();
+    found.sort_by_key(|file| file.path.matches('/').count());
+    let Some(first) = found.first() else {
+        return Ok(Metadata::default());
+    };
+    let depth = first.path.matches('/').count();
+    if found
+        .iter()
+        .filter(|file| file.path.matches('/').count() == depth)
+        .count()
+        > 1
+    {
+        return Err(invalid(
+            "multiple metadata files found at the same level; keep only the intended manifest",
+        ));
+    }
+    let contents = fs::read(root.join(paths::relative(&first.path)?))?;
+    let mut metadata: Metadata = serde_json::from_slice(&contents)
+        .map_err(|error| invalid(format!("invalid {}: {error}", first.path)))?;
+    if let Some(value) = metadata
+        .raw_dependencies
+        .as_ref()
+        .or(metadata.depends.as_ref())
+    {
+        metadata.dependencies = dependencies::parse_metadata(value)?;
+    }
+    if Path::new(&first.path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        == Some("vise.mod.json")
+        && let Some(id) = &metadata.id
+    {
+        paths::id(id)?;
+        if matches!(id.as_str(), "lib" | "examples") {
+            return Err(invalid("VISE package IDs cannot be lib or examples"));
+        }
+        let parent = Path::new(&first.path)
+            .parent()
+            .and_then(|parent| parent.to_str())
+            .unwrap_or_default()
+            .replace('\\', "/");
+        let prefix = if parent.is_empty() {
+            String::new()
+        } else {
+            format!("{parent}/")
+        };
+        metadata.package = Some((prefix, id.clone()));
+    }
+    Ok(metadata)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use zip::write::SimpleFileOptions;
+
+    use super::*;
+    use crate::core::catalog::catalog_path;
+    use crate::core::settings::Settings;
+
+    fn setup() -> (tempfile::TempDir, Catalog, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let staging = root.path().join("staging");
+        let game = root.path().join("game");
+        fs::create_dir(&staging).unwrap();
+        fs::create_dir(&game).unwrap();
+        let catalog = Catalog::new(catalog_path(&root.path().join("data")));
+        catalog
+            .save_settings(Settings {
+                staging_path: Some(staging.to_str().unwrap().into()),
+                game_path: Some(game.to_str().unwrap().into()),
+            })
+            .unwrap();
+        (root, catalog, staging, game)
+    }
+
+    fn archive(path: &Path, entries: &[(&str, &[u8])]) {
+        let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
+        for (name, contents) in entries {
+            zip.start_file(
+                *name,
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+            )
+            .unwrap();
+            zip.write_all(contents).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    fn seven_archive(path: &Path, name: &str) {
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+        let mut writer = ArchiveWriter::new(File::create(path).unwrap()).unwrap();
+        let data = b"mod";
+        writer
+            .push_archive_entry(ArchiveEntry::new_file(name), Some(data.as_slice()))
+            .unwrap();
+        writer.finish().unwrap();
+    }
+
+    fn rar_archive(path: &Path, name: &str, content: &[u8]) {
+        fn crc(data: &[u8]) -> u32 {
+            let mut crc = !0u32;
+            for byte in data {
+                crc ^= u32::from(*byte);
+                for _ in 0..8 {
+                    crc = (crc >> 1) ^ (0xedb88320 & 0u32.wrapping_sub(crc & 1));
+                }
+            }
+            !crc
+        }
+        fn header(kind: u8, flags: u16, body: &[u8]) -> Vec<u8> {
+            let mut data = vec![kind];
+            data.extend(flags.to_le_bytes());
+            data.extend(((7 + body.len()) as u16).to_le_bytes());
+            data.extend(body);
+            let mut result = (crc(&data) as u16).to_le_bytes().to_vec();
+            result.extend(data);
+            result
+        }
+        let mut data = b"Rar!\x1a\x07\x00".to_vec();
+        data.extend(header(0x73, 0, &[0; 6]));
+        let mut body = Vec::new();
+        body.extend((content.len() as u32).to_le_bytes());
+        body.extend((content.len() as u32).to_le_bytes());
+        body.push(3);
+        body.extend(crc(content).to_le_bytes());
+        body.extend([0; 4]);
+        body.push(20);
+        body.push(0x30);
+        body.extend((name.len() as u16).to_le_bytes());
+        body.extend(0x20u32.to_le_bytes());
+        body.extend(name.as_bytes());
+        data.extend(header(0x74, 0x8000, &body));
+        data.extend(content);
+        data.extend(header(0x7b, 0, &[]));
+        fs::write(path, data).unwrap();
+    }
+
+    #[test]
+    fn imports_rar_and_rejects_traversal() {
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("sample.rar");
+        rar_archive(&source, "plugins/a.asi", b"mod");
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Archive)
+            .unwrap();
+        assert!(
+            inspection
+                .files
+                .iter()
+                .any(|file| file.path == "plugins/a.asi")
+        );
+        let bad = root.path().join("bad.rar");
+        rar_archive(&bad, "../escape.asi", b"mod");
+        assert!(
+            catalog
+                .inspect_import(bad.to_str().unwrap().into(), SourceKind::Archive)
+                .unwrap_err()
+                .to_string()
+                .contains("unsafe")
+        );
+    }
+
+    #[test]
+    fn imports_seven_zip_and_rejects_unsafe_entries() {
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("sample.7z");
+        seven_archive(&source, "plugins/a.asi");
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Archive)
+            .unwrap();
+        assert!(
+            inspection
+                .files
+                .iter()
+                .any(|file| file.path == "plugins/a.asi")
+        );
+        let bad = root.path().join("bad.7z");
+        seven_archive(&bad, "../escape.asi");
+        assert!(
+            catalog
+                .inspect_import(bad.to_str().unwrap().into(), SourceKind::Archive)
+                .unwrap_err()
+                .to_string()
+                .contains("unsafe")
+        );
+    }
+
+    fn request(inspection: &Inspection, id: &str, name: &str, version: &str) -> StageRequest {
+        StageRequest {
+            token: inspection.token.clone(),
+            id: id.into(),
+            name: name.into(),
+            version: version.into(),
+            dependencies: inspection.dependencies.clone(),
+            destinations: inspection
+                .files
+                .iter()
+                .map(|file| Destination {
+                    path: file.path.clone(),
+                    destination: file.destination.clone(),
+                    exclude: false,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn inspects_and_stages_a_wrapped_archive_with_metadata_and_retains_the_original() {
+        let (root, catalog, staging, game) = setup();
+        let source = root.path().join("sample.zip");
+        archive(
+            &source,
+            &[
+                (
+                    "wrapper/vmod.json",
+                    br#"{"id":"sample","name":"Sample","version":"1.0.0"}"#,
+                ),
+                ("wrapper/plugins/sample.asi", b"binary"),
+            ],
+        );
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Archive)
+            .unwrap();
+        assert_eq!(inspection.id.as_deref(), Some("sample"));
+        assert_eq!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path.ends_with("sample.asi"))
+                .unwrap()
+                .destination
+                .as_deref(),
+            Some("plugins/sample.asi")
+        );
+        let staged = catalog
+            .stage_import(request(&inspection, "sample", "Sample", "1.0.0"))
+            .unwrap();
+        assert_eq!(staged.id, "sample");
+        assert_eq!(catalog.list_mods().unwrap().len(), 1);
+        assert!(!staged.added_at.is_empty());
+        assert_eq!(catalog.list_mods().unwrap()[0].added_at, staged.added_at);
+        assert_eq!(
+            fs::read(staging.join("sample/1.0.0/source/sample.zip")).unwrap(),
+            fs::read(source).unwrap()
+        );
+        assert_eq!(
+            fs::read(staging.join("sample/1.0.0/payload/wrapper/plugins/sample.asi")).unwrap(),
+            b"binary"
+        );
+        assert!(
+            fs::metadata(staging.join("sample/1.0.0/payload/wrapper/plugins/sample.asi"))
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
+        assert_eq!(fs::read_dir(game).unwrap().count(), 0);
+        assert!(
+            catalog
+                .stage_import(request(&inspection, "sample", "Sample", "1.0.0"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn standalone_requires_a_destination_and_can_be_discarded() {
+        let (root, catalog, staging, _) = setup();
+        let source = root.path().join("sample.dll");
+        fs::write(&source, b"binary").unwrap();
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Standalone)
+            .unwrap();
+        assert_eq!(inspection.files[0].destination, None);
+        assert_eq!(
+            inspection.files[0].suggested_destination.as_deref(),
+            Some("plugins/sample.dll")
+        );
+        assert!(matches!(
+            catalog.stage_import(request(&inspection, "sample", "Sample", "1")),
+            Err(CoreError::InvalidImport(_))
+        ));
+        let mut request = request(&inspection, "sample", "Sample", "1");
+        request.destinations[0].destination = Some("plugins/sample.dll".into());
+        catalog.stage_import(request).unwrap();
+        assert!(staging.join("sample/1/payload/sample.dll").exists());
+        assert!(
+            catalog
+                .list_mods()
+                .unwrap()
+                .iter()
+                .any(|item| item.id == "sample")
+        );
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Standalone)
+            .unwrap();
+        catalog.discard_import(&inspection.token).unwrap();
+        assert!(
+            !staging
+                .join(".modmanager/imports")
+                .join(&inspection.token)
+                .exists()
+        );
+    }
+
+    #[test]
+    fn manual_source_links_are_saved_without_linking_a_git_repository() {
+        let (_root, catalog, _, _) = setup();
+        let connection = catalog.connect().unwrap();
+        connection
+            .execute(
+                "INSERT INTO mods (id,name,source_type) VALUES ('sample','Sample','archive')",
+                [],
+            )
+            .unwrap();
+        connection.execute("INSERT INTO mod_versions (mod_id,version,payload_path) VALUES ('sample','1','sample/1/payload')", []).unwrap();
+        drop(connection);
+        assert_eq!(
+            catalog
+                .set_mod_source_url("sample".into(), Some("https://example.com/mod".into()))
+                .unwrap()
+                .as_deref(),
+            Some("https://example.com/mod")
+        );
+        let item = catalog.list_mods().unwrap().remove(0);
+        assert_eq!(item.source_url.as_deref(), Some("https://example.com/mod"));
+        assert!(item.repository.is_none());
+        assert!(
+            catalog
+                .set_mod_source_url("sample".into(), Some("javascript:alert(1)".into()))
+                .is_err()
+        );
+        assert!(
+            catalog
+                .set_repository("sample".into(), Some("owner/repo".into()))
+                .is_err()
+        );
+        catalog.set_mod_source_url("sample".into(), None).unwrap();
+        catalog
+            .set_repository("sample".into(), Some("owner/repo".into()))
+            .unwrap();
+        assert!(
+            catalog
+                .set_mod_source_url("sample".into(), Some("https://example.com/mod".into()))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn reuses_explicit_destinations_and_exclusions_for_updated_archives() {
+        let (_root, catalog, _, _) = setup();
+        let connection = catalog.connect().unwrap();
+        connection
+            .execute(
+                "INSERT INTO mods (id,name,source_type) VALUES ('sample','Sample','archive')",
+                [],
+            )
+            .unwrap();
+        connection.execute("INSERT INTO mod_versions (id,mod_id,version,payload_path) VALUES (1,'sample','1','sample/1/payload')", []).unwrap();
+        connection.execute("INSERT INTO version_files (version_id,relative_path,destination,sha256,size_bytes,explicit_destination,explicit_exclusion) VALUES (1,'old/plugins/a.asi','custom/a.asi',?1,1,1,0), (1,'old/plugins/b.asi',NULL,?1,1,0,1)", [format!("{:0<64}", "a")]).unwrap();
+        drop(connection);
+        let decisions = catalog
+            .import_decisions(
+                "sample".into(),
+                vec!["new/plugins/a.asi".into(), "new/plugins/b.asi".into()],
+            )
+            .unwrap();
+        assert_eq!(
+            decisions["new/plugins/a.asi"].destination.as_deref(),
+            Some("custom/a.asi")
+        );
+        assert!(decisions["new/plugins/b.asi"].exclude);
+    }
+
+    #[test]
+    fn refuses_an_unowned_staging_destination() {
+        let (root, catalog, staging, _) = setup();
+        let source = root.path().join("sample.dll");
+        fs::write(&source, b"binary").unwrap();
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Standalone)
+            .unwrap();
+        fs::create_dir(staging.join("sample")).unwrap();
+        fs::write(staging.join("sample/keep"), b"keep").unwrap();
+        let mut request = request(&inspection, "sample", "Sample", "1");
+        request.destinations[0].destination = Some("plugins/sample.dll".into());
+        assert!(
+            catalog
+                .stage_import(request)
+                .unwrap_err()
+                .to_string()
+                .contains("not owned")
+        );
+        assert_eq!(fs::read(staging.join("sample/keep")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn rejects_traversal_and_duplicate_case_insensitive_archive_paths() {
+        let (root, catalog, staging, _) = setup();
+        let source = root.path().join("bad.zip");
+        archive(&source, &[("../escape.asi", b"bad")]);
+        assert!(matches!(
+            catalog.inspect_import(source.to_str().unwrap().into(), SourceKind::Archive),
+            Err(CoreError::InvalidImport(_))
+        ));
+        archive(&source, &[("plugins/A.asi", b"a"), ("plugins/a.asi", b"b")]);
+        assert!(matches!(
+            catalog.inspect_import(source.to_str().unwrap().into(), SourceKind::Archive),
+            Err(CoreError::InvalidImport(_))
+        ));
+        assert_eq!(
+            fs::read_dir(staging.join(".modmanager/imports"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn handles_vise_package_layout_and_unknown_roots_explicitly() {
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("package");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("vise.mod.json"), br#"{"schema":"vise.mod.v1","id":"sample","name":"Sample","version":"1","entry":"scripts/main.luau"}"#).unwrap();
+        fs::create_dir(source.join("scripts")).unwrap();
+        fs::write(source.join("scripts/main.luau"), b"script").unwrap();
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Folder)
+            .unwrap();
+        assert!(inspection.files.iter().all(|file| {
+            file.destination
+                .as_deref()
+                .is_some_and(|destination| destination.starts_with("packages/sample/"))
+        }));
+        let unknown = root.path().join("unknown");
+        fs::create_dir(&unknown).unwrap();
+        fs::write(unknown.join("file.txt"), b"text").unwrap();
+        let inspection = catalog
+            .inspect_import(unknown.to_str().unwrap().into(), SourceKind::Folder)
+            .unwrap();
+        assert!(
+            inspection
+                .files
+                .iter()
+                .all(|file| file.destination.is_none())
+        );
+    }
+
+    #[test]
+    fn detects_changed_inspected_files_and_duplicate_destinations() {
+        let (root, catalog, staging, _) = setup();
+        let source = root.path().join("source");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(source.join("plugins")).unwrap();
+        fs::write(source.join("plugins/a.asi"), b"a").unwrap();
+        fs::write(source.join("plugins/b.asi"), b"b").unwrap();
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Folder)
+            .unwrap();
+        let mut duplicate = request(&inspection, "sample", "Sample", "1");
+        duplicate.destinations[1].destination = duplicate.destinations[0].destination.clone();
+        assert!(matches!(
+            catalog.stage_import(duplicate),
+            Err(CoreError::InvalidImport(_))
+        ));
+        fs::write(
+            staging
+                .join(".modmanager/imports")
+                .join(&inspection.token)
+                .join("payload/plugins/a.asi"),
+            b"changed",
+        )
+        .unwrap();
+        assert!(matches!(
+            catalog.stage_import(request(&inspection, "sample", "Sample", "1")),
+            Err(CoreError::InvalidImport(_))
+        ));
+        assert!(catalog.list_mods().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_archive_symbolic_links() {
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("link.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&source).unwrap());
+        zip.add_symlink("plugins/link.asi", "outside", SimpleFileOptions::default())
+            .unwrap();
+        zip.finish().unwrap();
+        assert!(
+            matches!(catalog.inspect_import(source.to_str().unwrap().into(), SourceKind::Archive), Err(CoreError::InvalidImport(message)) if message.contains("links"))
+        );
+    }
+
+    #[test]
+    fn honors_exact_archive_limits() {
+        let mut entries = Limits {
+            entries: MAX_ENTRIES - 1,
+            bytes: 0,
+        };
+        entries.add(0).unwrap();
+        assert!(entries.add(0).is_err());
+        let mut bytes = Limits {
+            entries: 0,
+            bytes: MAX_BYTES - 1,
+        };
+        bytes.add(1).unwrap();
+        assert!(bytes.add(1).is_err());
+    }
+
+    #[test]
+    fn loader_bundle_keeps_runtime_and_marks_nonessential_files_optional() {
+        let (root, catalog, staging, _) = setup();
+        let source = root.path().join("VISE-Runner-Bundle-1.0.1-windows-x64.zip");
+        archive(
+            &source,
+            &[
+                (
+                    "VISE-Runner-Bundle-1.0.1-windows-x64/xinput1_4.dll",
+                    b"core",
+                ),
+                ("VISE-Runner-Bundle-1.0.1-windows-x64/vise.ini", b"ini"),
+                (
+                    "VISE-Runner-Bundle-1.0.1-windows-x64/profiles/1.0.2.1.json",
+                    b"profile",
+                ),
+                (
+                    "VISE-Runner-Bundle-1.0.1-windows-x64/plugins/vise-menu.asi",
+                    b"menu",
+                ),
+                (
+                    "VISE-Runner-Bundle-1.0.1-windows-x64/scripts/lib/runtime.luau",
+                    b"lib",
+                ),
+                (
+                    "VISE-Runner-Bundle-1.0.1-windows-x64/scripts/examples/demo.luau",
+                    b"demo",
+                ),
+                (
+                    "VISE-Runner-Bundle-1.0.1-windows-x64/docs/readme.md",
+                    b"docs",
+                ),
+                (
+                    "VISE-Runner-Bundle-1.0.1-windows-x64/optional/extra.zip",
+                    b"optional",
+                ),
+            ],
+        );
+        let inspection = catalog
+            .inspect_loader(source.to_str().unwrap().into())
+            .unwrap();
+        assert_eq!(inspection.id.as_deref(), Some("vise"));
+        assert_eq!(inspection.version.as_deref(), Some("1.0.1"));
+        assert!(
+            inspection
+                .files
+                .iter()
+                .filter(|file| file.path.ends_with("xinput1_4.dll")
+                    || file.path.ends_with("vise.ini")
+                    || file.path.contains("profiles/")
+                    || file.path.contains("plugins/")
+                    || file.path.contains("scripts/lib/"))
+                .all(|file| file.destination.is_some())
+        );
+        assert!(
+            inspection
+                .files
+                .iter()
+                .filter(|file| file.path.contains("docs/")
+                    || file.path.contains("examples/")
+                    || file.path.contains("optional/"))
+                .all(|file| file.optional && file.destination.is_none())
+        );
+        assert!(
+            inspection
+                .files
+                .iter()
+                .filter(|file| file.path.contains("docs/")
+                    || file.path.contains("examples/")
+                    || file.path.contains("optional/"))
+                .all(|file| file.auto_excluded)
+        );
+        let request = request(&inspection, "vise", "VISE", "1.0.1");
+        catalog.stage_import(request).unwrap();
+        assert!(staging.join("vise/1.0.1/payload/scripts/lib").is_dir());
+        assert!(
+            catalog
+                .list_mods()
+                .unwrap()
+                .iter()
+                .any(|mod_item| mod_item.id == "vise")
+        );
+    }
+
+    #[test]
+    fn vise_creates_scripts_lib_even_when_the_archive_has_no_library_files() {
+        let (root, catalog, staging, game) = setup();
+        let source = root.path().join("VISE-Runner-Bundle-1.0.1-windows-x64.zip");
+        archive(
+            &source,
+            &[(
+                "VISE-Runner-Bundle-1.0.1-windows-x64/xinput1_4.dll",
+                b"core",
+            )],
+        );
+        let inspection = catalog
+            .inspect_loader(source.to_str().unwrap().into())
+            .unwrap();
+        catalog
+            .stage_import(request(&inspection, "vise", "VISE", "1.0.1"))
+            .unwrap();
+        assert!(staging.join("vise/1.0.1/payload/scripts/lib").is_dir());
+        assert!(
+            catalog
+                .plan_deployment("vise".into(), "1.0.1".into())
+                .unwrap()
+                .directories
+                .iter()
+                .any(|directory| directory == "scripts/lib")
+        );
+        catalog
+            .apply_deployment(crate::core::deployment::ApplyRequest {
+                mod_id: "vise".into(),
+                version: "1.0.1".into(),
+                resolutions: vec![],
+            })
+            .unwrap();
+        assert!(game.join("scripts/lib").is_dir());
+    }
+
+    #[test]
+    fn infers_identity_from_filenames_and_allows_explicit_file_exclusion() {
+        let inferred = infer_identity("CustomRadio-2.0.4.zip");
+        assert_eq!(inferred.id.as_deref(), Some("custom-radio"));
+        assert_eq!(inferred.name.as_deref(), Some("Custom Radio"));
+        assert_eq!(inferred.version.as_deref(), Some("2.0.4"));
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("sample");
+        fs::create_dir_all(source.join("plugins")).unwrap();
+        fs::write(source.join("plugins/a.asi"), b"a").unwrap();
+        fs::write(source.join("plugins/b.asi"), b"b").unwrap();
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Folder)
+            .unwrap();
+        let mut request = request(&inspection, "sample", "Sample", "1");
+        request.destinations[0].destination = None;
+        request.destinations[0].exclude = true;
+        catalog.stage_import(request).unwrap();
+        assert_eq!(catalog.list_mods().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn generic_local_folder_names_require_identity_review() {
+        let (root, catalog, _, _) = setup();
+        for name in ["release", "dist", "mod", "build", "output"] {
+            let folder = root.path().join(name);
+            fs::create_dir_all(folder.join("plugins")).unwrap();
+            fs::write(folder.join("plugins/a.asi"), b"mod").unwrap();
+            let inspection = catalog
+                .inspect_import(folder.to_string_lossy().into(), SourceKind::Folder)
+                .unwrap();
+            assert!(inspection.id.is_none(), "{name}");
+            assert!(inspection.name.is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn automatic_exclusions_can_be_explicitly_overridden() {
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("sample");
+        fs::create_dir_all(source.join("plugins")).unwrap();
+        fs::write(source.join("plugins/a.asi"), b"a").unwrap();
+        fs::write(source.join("README.md"), b"docs").unwrap();
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Folder)
+            .unwrap();
+        assert!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path == "README.md")
+                .unwrap()
+                .auto_excluded
+        );
+        let mut request = request(&inspection, "sample", "Sample", "1");
+        request
+            .destinations
+            .iter_mut()
+            .find(|file| file.path == "README.md")
+            .unwrap()
+            .destination = Some("plugins/README.md".into());
+        catalog.stage_import(request).unwrap();
+        let connection = catalog.connect().unwrap();
+        let explicit: bool = connection
+            .query_row(
+                "SELECT explicit_destination FROM version_files WHERE relative_path='README.md'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(explicit);
+    }
+
+    #[test]
+    fn global_exclusions_are_marked_and_can_be_overridden_per_file() {
+        let (root, catalog, _, _) = setup();
+        catalog
+            .set_exclusions(None, vec!["plugins/*.asi".into()])
+            .unwrap();
+        let source = root.path().join("sample");
+        fs::create_dir_all(source.join("plugins")).unwrap();
+        fs::write(source.join("plugins/a.asi"), b"a").unwrap();
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Folder)
+            .unwrap();
+        let file = inspection
+            .files
+            .iter()
+            .find(|file| file.path == "plugins/a.asi")
+            .unwrap();
+        assert!(file.auto_excluded);
+        assert_eq!(file.suggested_destination.as_deref(), Some("plugins/a.asi"));
+        let mut request = request(&inspection, "sample", "Sample", "1");
+        request.destinations[0].destination = Some("plugins/a.asi".into());
+        catalog.stage_import(request).unwrap();
+        let connection = catalog.connect().unwrap();
+        let overridden: bool = connection
+            .query_row(
+                "SELECT exclusion_override FROM version_files WHERE relative_path='plugins/a.asi'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(overridden);
+    }
+
+    #[test]
+    fn pairs_ini_with_native_and_suggests_loader_dependency() {
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("sample");
+        fs::create_dir_all(source.join("plugins")).unwrap();
+        fs::write(source.join("plugins/foo.asi"), b"native").unwrap();
+        fs::write(source.join("foo.ini"), b"config").unwrap();
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Folder)
+            .unwrap();
+        assert_eq!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path == "foo.ini")
+                .unwrap()
+                .destination
+                .as_deref(),
+            Some("plugins/foo.ini")
+        );
+        assert!(
+            inspection
+                .dependencies
+                .iter()
+                .any(|dependency| dependency.id == "vise")
+        );
+    }
+
+    #[test]
+    fn loader_excludes_disabled_and_development_artifacts() {
+        assert_eq!(loader_destination("plugins/.disabled/foo.asi"), None);
+        assert_eq!(loader_destination("plugins/foo.pdb"), None);
+        assert_eq!(
+            loader_destination("scripts/lib/runtime.luau"),
+            Some("scripts/lib/runtime.luau".into())
+        );
+        assert_eq!(
+            loader_destination("scripts/lib/src/runtime.luau"),
+            Some("scripts/lib/src/runtime.luau".into())
+        );
+        assert_eq!(
+            loader_destination("bin/profiles/1.0.2.1.json"),
+            Some("profiles/1.0.2.1.json".into())
+        );
+    }
+
+    #[test]
+    fn cleans_staged_downloads_and_only_expired_managed_temporary_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let staging = root.path().join("staging");
+        fs::create_dir(&staging).unwrap();
+        let catalog = Catalog::new(catalog_path(&root.path().join("data")));
+        catalog
+            .save_settings(Settings {
+                staging_path: Some(staging.to_str().unwrap().into()),
+                game_path: None,
+            })
+            .unwrap();
+        let staging = PathBuf::from(catalog.settings().unwrap().staging_path.unwrap());
+        let downloads = staging.join(".modmanager/downloads");
+        let folder = downloads.join(Uuid::new_v4().to_string());
+        fs::create_dir_all(&folder).unwrap();
+        let archive = folder.join("sample-1.0.0.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&archive).unwrap());
+        zip.start_file("plugins/a.asi", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"mod").unwrap();
+        zip.finish().unwrap();
+        let inspection = catalog
+            .inspect_import(archive.to_str().unwrap().into(), SourceKind::Archive)
+            .unwrap();
+        catalog
+            .stage_import(StageRequest {
+                token: inspection.token,
+                id: "sample".into(),
+                name: "Sample".into(),
+                version: "1.0.0".into(),
+                dependencies: vec![],
+                destinations: inspection
+                    .files
+                    .iter()
+                    .map(|file| Destination {
+                        path: file.path.clone(),
+                        destination: file.destination.clone(),
+                        exclude: false,
+                    })
+                    .collect(),
+            })
+            .unwrap();
+        assert!(!folder.exists());
+        assert!(
+            staging
+                .join("sample/1.0.0/source/sample-1.0.0.zip")
+                .is_file()
+        );
+
+        let abandoned = downloads.join(Uuid::new_v4().to_string());
+        let unknown = downloads.join("keep-me");
+        fs::create_dir_all(&abandoned).unwrap();
+        fs::create_dir_all(&unknown).unwrap();
+        assert_eq!(
+            catalog.clean_temporary(Duration::from_secs(3600)).unwrap(),
+            0
+        );
+        assert!(abandoned.exists());
+        assert_eq!(catalog.clean_temporary(Duration::ZERO).unwrap(), 1);
+        assert!(!abandoned.exists() && unknown.exists());
+    }
+}

@@ -1,0 +1,80 @@
+name: Release
+
+# Pushing a version tag builds the Windows files and creates a draft release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  windows:
+    name: Windows
+    needs: checks
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Set up Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+
+      - run: npm ci
+
+      - name: Check versions and read release notes
+        run: node scripts/release-notes.mjs $env:TAG release-notes.md
+
+      - name: Build
+        run: npm run tauri -- build --bundles nsis
+
+      - name: Check that the app starts without extra runtimes
+        run: |
+          $app = "src-tauri/target/release/modmanager.exe"
+          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($app))
+          if ($text -match '(?i)(msvcp|vcruntime)\d+\.dll') { throw "The app needs $($Matches[0])" }
+          $process = Start-Process $app -PassThru
+          if ($process.WaitForExit(15000)) { throw "The app closed with exit code $($process.ExitCode)" }
+          Stop-Process -Id $process.Id
+
+      - name: Collect files
+        run: |
+          $version = $env:TAG.TrimStart('v')
+          New-Item -ItemType Directory release | Out-Null
+          Copy-Item src-tauri/target/release/bundle/nsis/*-setup.exe "release/Moonpool_${version}_x64-setup.exe"
+          Copy-Item src-tauri/target/release/modmanager.exe "release/Moonpool_${version}_x64-portable.exe"
+          Get-ChildItem release/*.exe | ForEach-Object {
+            "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content release/SHA256SUMS.txt
+
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: release/*.exe
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = (Get-ChildItem release).FullName
+          gh release create $env:TAG $files --repo $env:GITHUB_REPOSITORY --draft --verify-tag --title "Moonpool $($env:TAG.TrimStart('v'))" --notes-file release-notes.md
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

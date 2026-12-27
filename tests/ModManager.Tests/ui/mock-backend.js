@@ -1,0 +1,106 @@
+// Stateful stand-in for the Rust commands. Load it before the application starts.
+// Tests reach it through window.__MOCK__; no real catalog or files are touched.
+(() => {
+  const clone = (value) => JSON.parse(JSON.stringify(value))
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const file = (destination, extra = {}) => ({ destination, status: "ready", owner: null, mode: "hard_link", existingHash: null, detail: "Destination is clear.", remove: false, excluded: false, changed: true, ...extra })
+  const mod = (id, name, status, extra = {}) => ({ id, name, version: "1.0.0", source: "archive", status, repository: null, sourceUrl: null, addedAt: "2026-01-01T00:00:00.000Z", loader: false, ...extra })
+  const release = { tag: "v1.1.0", name: "1.1.0", url: "https://github.com/owner/active/releases/v1.1.0", prerelease: false, assets: [{ id: 7, name: "active-1.1.0.zip", url: "https://github.com/owner/active/a.zip", size: 1024, supported: true, reason: null }] }
+
+  const state = {
+    settings: { stagingPath: "D:\\stage", gamePath: "D:\\game" },
+    strategy: "auto",
+    exclusions: ["**/*.bak"],
+    mods: [
+      mod("active", "Active Mod", "enabled", { repository: "owner/active" }),
+      mod("addon", "Addon Mod", "staged"),
+      mod("base", "Base Mod", "staged"),
+      mod("conflict", "Conflict Mod", "staged"),
+      mod("folder", "Folder Mod", "enabled", { source: "folder" }),
+      mod("off", "Off Mod", "disabled"),
+    ],
+    plans: {
+      addon: { files: [file("plugins/addon.asi")], warnings: [{ id: "base", range: null, status: "unavailable", detail: "The dependency is installed but has not been deployed." }] },
+      conflict: { files: [
+        file("plugins/conflict.asi", { status: "unowned", existingHash: "abc", detail: "An unowned file already exists." }),
+        file("docs/readme.txt", { status: "excluded", excluded: true, changed: false, detail: "Automatically excluded: documentation." }),
+      ], warnings: [] },
+    },
+    verification: { active: [], folder: ["plugins/folder.asi: managed file is missing"] },
+    issues: { addon: [{ id: "base", range: null, status: "unavailable", detail: "The dependency is installed but has not been deployed." }] },
+    folders: { folder: { path: "D:\\mods\\folder", changed: ["folder.asi"], added: [], removed: [], suggestedVersion: "1.0.1", error: null } },
+    staging: { folder: [{ relative: "folder.asi", destination: "plugins/folder.asi", status: "changed", expectedHash: "aaa", currentHash: "bbb" }] },
+    updates: { active: { repository: "owner/active", release, comparison: "newer" } },
+    history: [
+      { id: 2, modId: "active", action: "mod_enabled", detail: "Enabled active 1.0.0", createdAt: "2026-01-02T00:00:00.000Z" },
+      { id: 1, modId: null, action: "settings_saved", detail: "Updated staging and game folders", createdAt: "2026-01-01T00:00:00.000Z" },
+    ],
+    delays: {},
+    failures: {},
+    confirm: true,
+    picked: null,
+    calls: [],
+  }
+  const find = (id) => state.mods.find((item) => item.id === id)
+  const versions = (id) => [{ version: find(id).version, status: find(id).status, importedAt: "2026-01-01T00:00:00.000Z" }, ...(id === "active" ? [{ version: "0.9.0", status: "disabled", importedAt: "2025-12-01T00:00:00.000Z" }] : [])]
+
+  const commands = {
+    get_settings: () => state.settings,
+    save_settings: ({ settings }) => (state.settings = settings),
+    get_setup_attention: () => false,
+    get_strategy: () => state.strategy,
+    set_strategy: ({ strategy }) => (state.strategy = strategy),
+    get_exclusions: () => ({ global: state.exclusions, modPatterns: [] }),
+    set_exclusions: ({ patterns }) => { state.exclusions = patterns },
+    get_game_launch: () => ({ target: "D:\\game\\larp-launcher.exe", configuredTarget: null, arguments: "", detected: true, available: true, running: false, error: null }),
+    github_auth_status: () => ({ available: true, authenticated: false, login: null, source: null }),
+    get_dashboard: () => ({ mods: state.mods.length, enabled: state.mods.filter((item) => item.status === "enabled").length, recent: state.history }),
+    get_history: ({ modId }) => state.history.filter((item) => !modId || item.modId === modId),
+    list_mods: () => state.mods,
+    get_versions: ({ modId }) => versions(modId),
+    get_dependency_issues: () => state.issues,
+    verify_deployments: () => state.verification,
+    folder_updates: () => state.folders,
+    get_cached_updates: () => state.updates,
+    check_mod_updates: ({ modId }) => state.updates[modId] ?? { repository: "", release: null, comparison: "none" },
+    list_mod_releases: () => [release],
+    check_repository: () => null,
+    staging_issues: ({ modId }) => state.staging[modId] ?? [],
+    reset_staging: ({ modId }) => { const count = state.staging[modId].length; state.staging[modId] = []; return count },
+    plan_deployment: ({ modId, version }) => ({ modId, version, files: [file(`plugins/${modId}.asi`)], warnings: [], ...state.plans[modId] }),
+    apply_deployment: ({ request }) => { find(request.modId).status = "enabled"; state.verification[request.modId] = []; return { hardLinks: 1, copies: 0, symlinks: 0, removed: 0 } },
+    disable_mod: ({ modId }) => { find(modId).status = "disabled" },
+    remove_mod: ({ modId }) => { state.mods = state.mods.filter((item) => item.id !== modId) },
+    mod_edit_data: ({ modId }) => ({ versions: versions(modId), dependencies: Object.fromEntries(versions(modId).map((item) => [item.version, []])), exclusions: [], strategy: null, destinations: { "1.0.0": [{ path: `${modId}.asi`, destination: `plugins/${modId}.asi` }] }, folderPath: find(modId).source === "folder" ? "D:\\mods\\folder" : null }),
+    save_mod_edit: ({ edit }) => { Object.assign(find(edit.modId), { id: edit.id, name: edit.name, repository: edit.repository, sourceUrl: edit.sourceUrl }) },
+    inspect_import: ({ path, source }) => ({ token: "token", source, originalName: path.split("\\").pop(), sourcePath: path, id: "new-mod", name: "New Mod", version: "2.0.0", loader: false, dependencies: [], files: [
+      { path: "plugins/new.asi", destination: "plugins/new.asi", suggestedDestination: null, size: 10, sha256: "a", metadata: false, optional: false, autoExcluded: false, exclusionReason: null },
+      { path: "docs/readme.txt", destination: null, suggestedDestination: null, size: 5, sha256: "b", metadata: false, optional: true, autoExcluded: true, exclusionReason: "documentation" },
+    ] }),
+    get_import_decisions: () => ({}),
+    download_git: ({ filename }) => `D:\\stage\\.modmanager\\downloads\\id\\${filename}`,
+    discard_import: () => null,
+    set_repository: ({ repository }) => repository,
+    stage_import: ({ request }) => { const existing = find(request.id); const next = mod(request.id, request.name, "staged", { version: request.version }); if (existing) Object.assign(existing, next); else state.mods.push(next); delete state.updates[request.id]; return next },
+    "plugin:dialog|message": ({ buttons }) => (state.confirm ? buttons?.OkCancelCustom?.[0] ?? "Yes" : "Cancel"),
+    "plugin:dialog|open": () => state.picked,
+    "plugin:opener|open_url": () => null,
+  }
+
+  localStorage.setItem("modmanager.setup-complete", "1")
+  localStorage.removeItem("modmanager.library-sort")
+  sessionStorage.clear()
+  window.__MOCK__ = state
+  window.__TAURI_INTERNALS__ = {
+    transformCallback: () => 0,
+    invoke: async (name, args = {}) => {
+      state.calls.push({ name, args: clone(args) })
+      if (state.delays[name]) await wait(state.delays[name])
+      const failure = state.failures[name]
+      const message = typeof failure === "object" ? failure[args.modId ?? args.request?.modId] : failure
+      if (message) throw { code: "mock", message }
+      if (!commands[name]) throw { code: "mock", message: `Unmocked command: ${name}` }
+      return clone(commands[name](args) ?? null)
+    },
+  }
+})()

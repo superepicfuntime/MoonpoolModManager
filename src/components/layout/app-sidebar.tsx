@@ -1,0 +1,109 @@
+import {
+  Activity,
+  Boxes,
+  Gauge,
+  Play,
+  Plus,
+  Settings as SettingsIcon,
+} from "lucide-react"
+
+import { Button } from "@/components/ui/button"
+import { Separator } from "@/components/ui/separator"
+import { cn } from "@/lib/utils"
+import type { Settings } from "@/lib/settings"
+import type { ViewId } from "@/types"
+
+const navigation = [
+  { id: "dashboard", label: "Dashboard", icon: Gauge },
+  { id: "library", label: "Library", icon: Boxes },
+  { id: "add-mod", label: "Add Mod", icon: Plus },
+  { id: "activity", label: "Activity", icon: Activity },
+  { id: "settings", label: "Settings", icon: SettingsIcon },
+] satisfies Array<{
+  id: ViewId
+  label: string
+  icon: typeof Gauge
+}>
+
+type AppSidebarProps = {
+  activeView: ViewId
+  onNavigate: (view: ViewId) => void
+  settings: Settings
+  updateCount: number
+  checkingUpdates: boolean
+  pendingDeployments: number
+  gameAvailable: boolean
+  gameRunning: boolean
+  launching: boolean
+  onLaunch: () => void
+}
+
+export function AppSidebar({
+  activeView,
+  onNavigate,
+  settings,
+  updateCount,
+  checkingUpdates,
+  pendingDeployments,
+  gameAvailable,
+  gameRunning,
+  launching,
+  onLaunch,
+}: AppSidebarProps) {
+  const ready = settings.stagingPath && settings.gamePath
+  return (
+    <aside className="sticky top-0 flex h-screen flex-col border-r border-white/6 bg-sidebar/95 px-3 py-4">
+      <div className="flex items-center gap-3 px-3 py-2">
+        <img src="/moonpool.svg" alt="" width={48} height={48} className="size-12 shrink-0" />
+        <div className="min-w-0">
+          <p className="font-semibold tracking-tight">Moonpool</p>
+          <p className="text-xs text-muted-foreground">Mod Manager</p>
+        </div>
+      </div>
+
+      <nav className="mt-7 space-y-1" aria-label="Primary navigation">
+        {navigation.map(({ id, label, icon: Icon }) => {
+          const isActive = activeView === id
+
+          return (
+            <Button
+              key={id}
+              variant="ghost"
+              size="lg"
+              aria-current={isActive ? "page" : undefined}
+              className={cn(
+                "h-10 w-full justify-start gap-3 px-3 text-muted-foreground",
+                isActive &&
+                  "bg-theme-accent/10 text-theme-accent-soft hover:bg-theme-accent/12 hover:text-theme-accent-soft",
+              )}
+              onClick={() => onNavigate(id)}
+            >
+              <Icon className={cn("size-4", isActive && "text-theme-accent")} />
+              {label}
+            </Button>
+          )
+        })}
+      </nav>
+
+      <div className="mt-auto px-2">
+        <Button variant="outline" className="mb-4 h-16 w-full justify-start gap-3 rounded-xl border-white/7 bg-white/[0.025] px-3 text-sm hover:bg-white/[0.045]" disabled={!gameAvailable || launching || gameRunning} title={gameRunning ? "The game is already running" : gameAvailable ? "Launch GTA VI" : "Configure a game executable in Settings"} onClick={onLaunch}><Play className="size-6 text-theme-accent" />{gameRunning ? "Game Running" : launching ? "Launching..." : "Launch Game"}</Button>
+        <Separator className="mb-4 bg-white/6" />
+        <button
+          className="w-full rounded-xl border border-white/7 bg-white/[0.025] p-3 text-left transition-colors hover:bg-white/[0.045]"
+          onClick={() => onNavigate(ready ? "library" : "settings")}
+        >
+          <div className="mb-2 flex items-center gap-2 text-xs font-medium">
+            <span className={cn("size-2 rounded-full", ready ? "bg-theme-accent" : "bg-muted-foreground")} />
+            {ready ? checkingUpdates ? "Checking Updates..." : updateCount ? `${updateCount} Update${updateCount === 1 ? "" : "s"} Available` : pendingDeployments ? `${pendingDeployments} mod${pendingDeployments === 1 ? "" : "s"} ready to deploy` : "No Pending Actions" : "Setup Required"}
+          </div>
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            {ready ? checkingUpdates ? "Checking linked repositories." : updateCount || pendingDeployments ? "Review in Library." : "Open Library to manage mods." : "Choose both folders to begin."}
+          </p>
+        </button>
+        <p className="mt-3 px-1 text-[10px] text-muted-foreground/60">
+          Moonpool Mod Manager 1.0.0
+        </p>
+      </div>
+    </aside>
+  )
+}
