@@ -7,19 +7,21 @@ interface.
 It never replaces a file it does not own, or a managed file you edited, without
 asking. Originals are backed up and restored when you disable a mod.
 
-## Install
+## Download
 
-Download the setup or portable file from
-[Releases](https://github.com/superepicfuntime/MoonpoolModManager/releases).
-Moonpool needs 64-bit Windows 10 or 11. The files are not code-signed, so Windows
-SmartScreen may warn you when you open them.
+Download the portable app from
+[Releases](https://github.com/superepicfuntime/MoonpoolModManager/releases) and
+run it. There is nothing to install. It is not code-signed, so Windows SmartScreen
+may warn you when you open it.
 
-The portable file needs the
+Moonpool needs 64-bit Windows 10 or 11 and the
 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/),
-which Windows 11 includes. The setup file installs it if it is missing.
+which Windows 11 includes.
 
-Uninstalling Moonpool leaves deployed mods in the game folder. Use **Disable
-All** in the Library first to remove them and restore your original files.
+- **Update:** close Moonpool and replace the file. Your settings are kept.
+- **Remove:** use **Disable All** in the Library to remove deployed mods and
+  restore your original files. Then delete the app and its
+  [data folders](#data-and-logs).
 
 ## Run from source
 
@@ -105,7 +107,7 @@ name, such as `GITLAB_TOKEN_GIT_EXAMPLE_COM`.
 
 ## Data and logs
 
-On Windows:
+Moonpool always stores its data in AppData, wherever you keep the app:
 
 - Catalog: `%APPDATA%\moonpoolmodmanager\catalog.sqlite3`. A copy is saved
   in `backups\` before each schema upgrade.
