@@ -14,6 +14,13 @@ Download the setup or portable file from
 Moonpool needs 64-bit Windows 10 or 11. The files are not code-signed, so Windows
 SmartScreen may warn you when you open them.
 
+The portable file needs the
+[WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/),
+which Windows 11 includes. The setup file installs it if it is missing.
+
+Uninstalling Moonpool leaves deployed mods in the game folder. Use **Disable
+All** in the Library first to remove them and restore your original files.
+
 ## Run from source
 
 Install Node.js 24 or later, Rust, and the
@@ -72,7 +79,7 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for tests and architecture.
 
 - Deployed files are checked against their recorded hashes when the Library
   opens or regains focus, and with **Verify Files**.
-- **Review files** can restore changed staged files, but only from a copy whose
+- **Review deployed changes** can restore changed staged files, but only from a copy whose
   hash matches. It never overwrites game files.
 - Linked repositories are checked at startup and on request. Folder mods are
   compared with their source folder. Nothing is staged without your review.

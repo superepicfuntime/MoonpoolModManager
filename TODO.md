@@ -2,9 +2,6 @@
 
 ## Active milestones
 
-- [ ] Change "Review folder changes" to "Review source changes"
-- [ ] Change "Review deployment changes" to "Review deployed changes"
-- [ ] Add multiple rows when many status indicators are present (like 2 per row)
 - [ ] Test the files in the `1.0.0` draft release, then publish it.
 
 ## Later milestones
@@ -30,3 +27,4 @@
 - [x] Added visible, keyboard-accessible Library scroll controls when columns and mod actions exceed the available width.
 - [x] Moved settings, logs, and preferences from `app.modmanager.desktop` to `moonpoolmodmanager`, with automatic migration of existing data.
 - [x] Created the GitHub repository with an MIT license, protected `main`, issue and pull request templates, automated checks, and a release workflow.
+- [x] Clarified the Library review labels and wrapped status indicators two per row.
