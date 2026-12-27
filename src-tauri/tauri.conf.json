@@ -34,18 +34,9 @@
     }
   },
   "bundle": {
-    "active": true,
-    "targets": "all",
+    "active": false,
     "publisher": "SuperEpicFuntime",
     "copyright": "Copyright (c) 2026 SuperEpicFuntime",
-    "license": "MIT",
-    "homepage": "https://github.com/superepicfuntime/MoonpoolModManager",
-    "category": "Utility",
-    "shortDescription": "Stage, deploy, and roll back GTA VI mods",
-    "resources": {
-      "../LICENSE": "LICENSE.txt",
-      "../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md"
-    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

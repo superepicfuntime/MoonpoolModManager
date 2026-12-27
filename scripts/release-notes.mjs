@@ -19,12 +19,11 @@ if (!notes) throw new Error(`CHANGELOG.md has no notes for ${version}`)
 
 const text = `${notes}
 
-## Downloads
+## Download
 
-- **\`x64-setup.exe\`** installs Moonpool for your Windows account.
-- **\`x64-portable.exe\`** runs without installing. Settings are still stored in \`%APPDATA%\\moonpoolmodmanager\`.
+Download **\`Moonpool_${version}_x64-portable.exe\`** and run it; there is nothing to install. Settings are stored in \`%APPDATA%\\moonpoolmodmanager\`, so you can move or replace the file without losing them. It needs 64-bit Windows 10 or 11 with the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), which Windows 11 includes.
 
-These files are not code-signed, so Windows SmartScreen may warn you when you open them. You can check that a file was built by this repository with \`gh attestation verify <file> --repo superepicfuntime/MoonpoolModManager\`, or compare it with \`SHA256SUMS.txt\`.
+The app is not code-signed, so Windows SmartScreen may warn you when you open it. You can check that it was built by this repository with \`gh attestation verify <file> --repo superepicfuntime/MoonpoolModManager\`, or compare it with \`SHA256SUMS.txt\`.
 `
 if (output) writeFileSync(output, text)
 else console.log(text)
