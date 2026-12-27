@@ -1538,7 +1538,8 @@ pub(super) fn hash(path: &Path) -> Result<String, CoreError> {
         hash.update(&buffer[..read]);
     }
 
-    Ok(format!("{:x}", hash.finalize()))
+    let digest = hash.finalize();
+    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 pub(super) fn managed_dir(root: &Path, parts: &[&str]) -> Result<(), CoreError> {
