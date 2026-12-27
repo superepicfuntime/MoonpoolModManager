@@ -27,7 +27,7 @@
       ], warnings: [] },
     },
     verification: { active: [], folder: ["plugins/folder.asi: managed file is missing"] },
-    issues: { addon: [{ id: "base", range: null, status: "unavailable", detail: "The dependency is installed but has not been deployed." }] },
+    issues: { addon: [{ id: "base", range: null, status: "unavailable", detail: "The dependency is installed but has not been deployed." }], folder: [{ id: "missing", range: null, status: "missing", detail: "The dependency is not installed." }] },
     folders: { folder: { path: "D:\\mods\\folder", changed: ["folder.asi"], added: [], removed: [], suggestedVersion: "1.0.1", error: null } },
     staging: { folder: [{ relative: "folder.asi", destination: "plugins/folder.asi", status: "changed", expectedHash: "aaa", currentHash: "bbb" }] },
     updates: { active: { repository: "owner/active", release, comparison: "newer" } },
