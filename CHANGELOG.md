@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1
+
+Dependency maintenance release; no user-facing behavior changes.
+
+- Update TypeScript to 7.1.2, `@types/node` to 26.6.12, and `lucide-react` to 1.96.0.
+- Update `sevenz-rust2` to 0.30.0, `sysinfo` to 0.38.4, `rusqlite` to 0.44.0, and `sha2` to 0.11.3.
+
 ## 1.0.0
 
 First public release.
