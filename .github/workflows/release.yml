@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a version tag builds the Windows files and creates a draft release.
+# Pushing a version tag builds the portable app and creates a draft release.
 on:
   push:
     tags: ["v*"]
@@ -46,23 +46,18 @@ jobs:
         run: node scripts/release-notes.mjs $env:TAG release-notes.md
 
       - name: Build
-        run: npm run tauri -- build --bundles nsis
+        run: npm run tauri -- build --no-bundle
 
-      - name: Check that the app starts without extra runtimes
-        run: |
-          $app = "src-tauri/target/release/modmanager.exe"
-          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($app))
-          if ($text -match '(?i)(msvcp|vcruntime)\d+\.dll') { throw "The app needs $($Matches[0])" }
-          $process = Start-Process $app -PassThru
-          if ($process.WaitForExit(15000)) { throw "The app closed with exit code $($process.ExitCode)" }
-          Stop-Process -Id $process.Id
+      - name: Check that the app is portable and stores data only in AppData
+        run: ./scripts/check-portable.ps1 src-tauri/target/release/modmanager.exe
 
       - name: Collect files
         run: |
           $version = $env:TAG.TrimStart('v')
           New-Item -ItemType Directory release | Out-Null
-          Copy-Item src-tauri/target/release/bundle/nsis/*-setup.exe "release/Moonpool_${version}_x64-setup.exe"
           Copy-Item src-tauri/target/release/modmanager.exe "release/Moonpool_${version}_x64-portable.exe"
+          Copy-Item LICENSE release/LICENSE.txt
+          Copy-Item THIRD-PARTY-NOTICES.md release
           Get-ChildItem release/*.exe | ForEach-Object {
             "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
           } | Set-Content release/SHA256SUMS.txt

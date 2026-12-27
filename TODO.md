@@ -2,7 +2,7 @@
 
 ## Active milestones
 
-- [ ] Test the files in the `1.0.0` draft release, then publish it.
+- [ ] Merge dependabot pull requests
 
 ## Later milestones
 
@@ -28,3 +28,4 @@
 - [x] Moved settings, logs, and preferences from `app.modmanager.desktop` to `moonpoolmodmanager`, with automatic migration of existing data.
 - [x] Created the GitHub repository with an MIT license, protected `main`, issue and pull request templates, automated checks, and a release workflow.
 - [x] Clarified the Library review labels and wrapped status indicators two per row.
+- [x] Released version `1.0.0` as a portable app.
