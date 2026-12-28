@@ -18,7 +18,7 @@ const viewTitles: Record<ViewId, { title: string; subtitle: string }> = {
   },
   activity: {
     title: "Activity",
-    subtitle: "Review deployments and changes",
+    subtitle: "Manage deployments and changes",
   },
   settings: {
     title: "Settings",

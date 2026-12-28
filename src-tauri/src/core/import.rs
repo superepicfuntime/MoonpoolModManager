@@ -1474,7 +1474,7 @@ fn infer_identity(name: &str, folder: bool) -> Identity {
     let version = capture
         .as_ref()
         .and_then(|capture| capture.get(1))
-        .map(|value| value.as_str().to_owned());
+        .map(|value| paths::without_package_suffix(value.as_str()).to_owned());
     let base = capture
         .as_ref()
         .and_then(|capture| capture.get(0))
@@ -2238,6 +2238,24 @@ mod tests {
     #[test]
     fn infers_identity_from_filenames_and_allows_explicit_file_exclusion() {
         let inferred = infer_identity("CustomRadio-2.0.4.zip", false);
+        assert_eq!(
+            infer_identity("AirPods-Max-VI-v4.0.0-VISE.zip", false)
+                .version
+                .as_deref(),
+            Some("4.0.0")
+        );
+        assert_eq!(
+            infer_identity("Example-v4.0.0-rc2-VISE.zip", false)
+                .version
+                .as_deref(),
+            Some("4.0.0-rc2")
+        );
+        assert_eq!(
+            infer_identity("Example-v4.0.0-rc2.zip", false)
+                .version
+                .as_deref(),
+            Some("4.0.0-rc2")
+        );
         assert_eq!(inferred.id.as_deref(), Some("custom-radio"));
         assert_eq!(inferred.name.as_deref(), Some("Custom Radio"));
         assert_eq!(inferred.version.as_deref(), Some("2.0.4"));

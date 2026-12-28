@@ -2,6 +2,7 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 use tauri::State;
+use tauri_plugin_opener::OpenerExt;
 
 use crate::core::catalog::Catalog;
 use crate::core::configuration::ImportConfigurationResult;
@@ -12,6 +13,7 @@ use crate::core::error::CoreError;
 use crate::core::exclusions::Exclusions;
 use crate::core::folder_updates::FolderUpdate;
 use crate::core::git_sources::GitClient;
+use crate::core::github::GithubClient;
 use crate::core::github::{GitProvider, Release, UpdateResult};
 use crate::core::github_auth::{self, GithubAuthStatus};
 use crate::core::history::{DashboardSummary, HistoryItem, VersionInfo};
@@ -21,6 +23,58 @@ use crate::core::settings::Settings;
 use crate::core::staging_repair::StagingIssue;
 
 pub struct CatalogState(pub Mutex<Catalog>);
+
+#[tauri::command]
+pub async fn check_app_update(
+    state: State<'_, crate::core::app_update::Updater>,
+) -> Result<Option<crate::core::app_update::AppUpdate>, CommandError> {
+    let directory = state.directory.clone();
+    background(move || {
+        crate::core::app_update::Updater::new(directory).check(&GithubClient::new()?)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn download_app_update(
+    state: State<'_, crate::core::app_update::Updater>,
+    update: crate::core::app_update::AppUpdate,
+) -> Result<(), CommandError> {
+    let directory = state.directory.clone();
+    let client = GithubClient::new().map_err(report)?;
+    let prepared = background(move || {
+        let updater = crate::core::app_update::Updater::new(directory);
+        updater.prepare(&client, update)?;
+        updater
+            .prepared
+            .into_inner()
+            .map_err(|_| CoreError::Update("the updater is unavailable".into()))?
+            .ok_or_else(|| CoreError::Update("the update was not prepared".into()))
+    })
+    .await?;
+    state.store(prepared).map_err(report)
+}
+
+#[tauri::command]
+pub async fn install_app_update(
+    app: tauri::AppHandle,
+    state: State<'_, crate::core::app_update::Updater>,
+    version: String,
+) -> Result<(), CommandError> {
+    state.install(&version).map_err(report)?;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        app.exit(0);
+    });
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn get_app_update_error(
+    state: State<'_, crate::core::app_update::Updater>,
+) -> Result<Option<String>, CommandError> {
+    state.take_error().map_err(report)
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +96,7 @@ impl From<CoreError> for CommandError {
                 CoreError::Io(_) => "io",
                 CoreError::Deployment(_) => "deployment",
                 CoreError::Github(_) => "github",
+                CoreError::Update(_) => "update",
             }
             .into(),
             message: error.to_string(),
@@ -63,6 +118,27 @@ fn with_catalog<T>(
 #[tauri::command(async)]
 pub fn get_settings(state: State<'_, CatalogState>) -> Result<Settings, CommandError> {
     with_catalog(&state, Catalog::settings)
+}
+
+#[tauri::command(async)]
+pub fn open_mod_folder(
+    app: tauri::AppHandle,
+    state: State<'_, CatalogState>,
+    mod_id: String,
+    version: String,
+    source: bool,
+) -> Result<(), CommandError> {
+    let path = with_catalog(&state, |catalog| {
+        catalog.mod_folder(&mod_id, &version, source)
+    })?;
+    let path = path.to_str().ok_or_else(|| {
+        report(CoreError::InvalidImport(
+            "the folder path is not valid Unicode".into(),
+        ))
+    })?;
+    app.opener()
+        .open_path(path, None::<&str>)
+        .map_err(|error| report(CoreError::Io(error.to_string())))
 }
 
 #[tauri::command(async)]

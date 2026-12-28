@@ -84,6 +84,12 @@ entry checks.
 VISE bundles use a separate filter that keeps only runtime files. The loader is
 identified by a catalog flag, so its mod ID can change.
 
+`vmod.json`, `mod.json`, `mods.json`, and `vise.mod.json` are recognized.
+The shallowest metadata file wins; multiple files at the same depth are rejected.
+`vise.mod.json` also defines the `packages/<id>/` deployment layout. Linked
+semantic Git tags take precedence over an archive's packaging suffix; the
+comparison strips `-VISE` but preserves genuine prereleases such as `-rc2`.
+
 ## Deployment
 
 Planning is read-only. Applying or disabling then:
@@ -98,9 +104,19 @@ A failure rolls back from the journal. Every connection also recovers pending
 journals, but only if it can take the operation lock. Otherwise the operation is
 still running, possibly in another thread or process, and must be left alone.
 
+Configurations (`paths::is_config`) are always copied, never linked, and have no
+ownership record, so they are skipped when they exist, not verified, and left
+behind. `release_configs` separates the ones that earlier versions linked.
+
 Ownership records tie each game file to a staged file, its hash, and any backup.
 Removing a mod moves its folder to trash before deleting its catalog entries, so
 a failure can be undone.
+
+Disabling a staged version with no deployed files records it as disabled without
+requiring a game folder. `mod_folders` opens a staged version's `payload/` or a
+configured folder-mod source; it validates paths and refuses symbolic-link
+directories. The frontend deploys safe plans directly and opens the review only
+for conflicts or explicit file review.
 
 ## Commands and threads
 
@@ -114,6 +130,13 @@ crate.
 
 ## Git sources
 
+Moonpool checks its own public GitHub release at startup through the Rust
+backend. The portable updater verifies `SHA256SUMS.txt` against the named
+Windows x64 executable, stages it in AppData, and copies it beside the running
+EXE before replacement (so different volumes work). A copy of the current EXE
+finishes the update after the parent exits and rolls back on replacement failure.
+The helper is never launched from a development build.
+
 - GitHub credentials are sent only to `api.github.com`; other tokens go only to
   the repository's own server.
 - Redirects must stay on the provider's hosts. The one exception is GTAHub
@@ -121,6 +144,8 @@ crate.
 - Unrecognized servers are identified through their version APIs. Prefix a URL
   with `gitlab+`, `gitea+`, or `forgejo+` to choose the provider.
 - Versions are compared as SemVer. Anything else needs manual review.
+- GitHub repository URLs are reduced to `owner/repo`: tracking queries and
+  repository subpages such as `/releases` are removed.
 
 ## Security settings
 

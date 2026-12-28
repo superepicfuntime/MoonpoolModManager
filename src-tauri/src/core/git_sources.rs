@@ -528,11 +528,9 @@ fn parse(value: &str) -> Result<Repository, CoreError> {
         && !(url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))))
         || url.username() != ""
         || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
     {
         return Err(source_error(
-            "enter an HTTPS Git repository URL without credentials, query, or fragment",
+            "enter an HTTPS Git repository URL without credentials",
         ));
     }
     let host = url
@@ -563,6 +561,25 @@ fn parse(value: &str) -> Result<Repository, CoreError> {
     let mut project = url.path().trim_matches('/').to_owned();
     if (provider == Provider::GitLab || provider == Provider::Unknown)
         && let Some(index) = project.find("/-/")
+    {
+        project.truncate(index);
+    }
+    if matches!(provider, Provider::Gitea | Provider::Forgejo)
+        && let Some(index) = project.match_indices('/').nth(1).map(|(index, _)| index)
+        && matches!(
+            project[index + 1..].split('/').next(),
+            Some(
+                "releases"
+                    | "issues"
+                    | "pulls"
+                    | "actions"
+                    | "wiki"
+                    | "src"
+                    | "commits"
+                    | "tags"
+                    | "compare"
+            )
+        )
     {
         project.truncate(index);
     }

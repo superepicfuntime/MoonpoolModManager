@@ -28,6 +28,20 @@ pub struct GameLaunch {
     pub error: Option<String>,
 }
 
+const LAUNCHERS: [&str; 3] = [
+    "larp-launcher.exe",
+    "vodka-launcher.exe",
+    "tequila-launcher.exe",
+];
+const GAMES: [&str; 6] = [
+    "gta6.exe",
+    "gta vi.exe",
+    "gta_vi.exe",
+    "vodka.exe",
+    "larp.exe",
+    "tequila.exe",
+];
+
 impl Catalog {
     pub fn game_launch(&self) -> Result<GameLaunch, CoreError> {
         let connection = self.connect()?;
@@ -70,12 +84,14 @@ impl Catalog {
     }
 
     pub fn save_game_launch(&self, settings: GameLaunchSettings) -> Result<GameLaunch, CoreError> {
+        let (target, extra) = settings
+            .target
+            .as_deref()
+            .map(split_target)
+            .unwrap_or_default();
         let settings = GameLaunchSettings {
-            target: settings
-                .target
-                .filter(|target| !target.trim().is_empty())
-                .map(|target| target.trim().to_owned()),
-            arguments: settings.arguments.trim().to_owned(),
+            target,
+            arguments: format!("{extra} {}", settings.arguments).trim().to_owned(),
         };
         parse_arguments(&settings.arguments)?;
         if let Some(target) = &settings.target {
@@ -96,12 +112,7 @@ impl Catalog {
     pub fn launch_game(&self) -> Result<(), CoreError> {
         let launch = self.game_launch()?;
         let target = launch.target.ok_or_else(|| CoreError::InvalidPath { field: "game executable", message: "configure a game executable in Settings or select a game folder containing a launcher".into() })?;
-        if let Some(error) = launch.error {
-            return Err(CoreError::InvalidPath {
-                field: "game executable",
-                message: error,
-            });
-        }
+        validate_target(&target)?;
         if launch.running {
             return Err(CoreError::InvalidPath {
                 field: "game executable",
@@ -184,17 +195,10 @@ fn game_running(target: &str) -> bool {
         }
         known
             && process.name().to_str().is_some_and(|name| {
-                [
-                    "gta6.exe",
-                    "gta vi.exe",
-                    "gta_vi.exe",
-                    "vodka.exe",
-                    "larp.exe",
-                    "larp-launcher.exe",
-                    "vodka-launcher.exe",
-                ]
-                .iter()
-                .any(|known| name.eq_ignore_ascii_case(known))
+                GAMES
+                    .iter()
+                    .chain(&LAUNCHERS)
+                    .any(|known| name.eq_ignore_ascii_case(known))
             })
     })
 }
@@ -214,6 +218,33 @@ fn same_executable(left: &Path, right: &Path) -> bool {
         .ok()
         .zip(std::fs::canonicalize(right).ok())
         .is_some_and(|(left, right)| left == right)
+}
+
+/// Accepts what people paste: quoted paths, as copied by Windows Explorer, and
+/// a command line with arguments after the executable.
+fn split_target(value: &str) -> (Option<String>, String) {
+    let value = value.trim();
+    let (path, arguments) = if let Some(rest) = value.strip_prefix('"') {
+        rest.split_once('"').unwrap_or((rest, ""))
+    } else {
+        value
+            .to_ascii_lowercase()
+            .find(".exe ")
+            .filter(|_| !Path::new(value).is_file())
+            .map_or((value, ""), |index| value.split_at(index + 4))
+    };
+    let path = path.trim();
+    let path = if is_steam(path) {
+        path.to_owned()
+    } else {
+        // Rebuilding the path gives it the separators of this platform.
+        let path = Path::new(path).components().collect::<PathBuf>();
+        path.to_string_lossy().into_owned()
+    };
+    (
+        (!path.is_empty()).then_some(path),
+        arguments.trim().to_owned(),
+    )
 }
 
 fn validate_target(target: &str) -> Result<(), CoreError> {
@@ -268,7 +299,7 @@ fn is_known_launcher(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| {
-            ["larp-launcher.exe", "vodka-launcher.exe"]
+            LAUNCHERS
                 .iter()
                 .any(|known| name.eq_ignore_ascii_case(known))
         })
@@ -292,7 +323,7 @@ fn detect_launcher(game: &str) -> Option<PathBuf> {
             .map(|entry| entry.path())
             .filter(|path| path.is_file())
             .collect::<Vec<_>>();
-        for name in ["larp-launcher.exe", "vodka-launcher.exe"] {
+        for name in LAUNCHERS {
             if let Some(path) = entries.iter().find(|path| {
                 path.file_name()
                     .and_then(|value| value.to_str())
@@ -386,6 +417,44 @@ mod tests {
         assert!(validate_target("steam://rungameid/not-a-number").is_err());
         assert!(validate_target("https://example.com/game.exe").is_err());
         assert!(validate_target("game.exe").is_err());
+    }
+
+    #[test]
+    fn accepts_pasted_paths_and_known_launchers() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("My Games.exe files");
+        std::fs::create_dir(&folder).unwrap();
+        let launcher = folder.join("Tequila-Launcher.exe");
+        std::fs::write(&launcher, []).unwrap();
+        let path = launcher.to_str().unwrap();
+        let catalog = Catalog::new(catalog_path(&root.path().join("data")));
+        let save = |target: String, arguments: &str| {
+            let saved = catalog
+                .save_game_launch(GameLaunchSettings {
+                    target: Some(target),
+                    arguments: arguments.into(),
+                })
+                .unwrap();
+            assert!(saved.available);
+            assert_eq!(saved.target.as_deref(), Some(path));
+            saved.arguments
+        };
+        assert_eq!(save(format!("\"{path}\""), "--play"), "--play");
+        assert_eq!(
+            save(format!(" \"{path}\" --play "), "--log"),
+            "--play --log"
+        );
+        assert_eq!(save(path.replace('\\', "/"), ""), "");
+        assert_eq!(
+            split_target("C:\\Games\\game.exe --play"),
+            (Some("C:\\Games\\game.exe".into()), "--play".into())
+        );
+        assert_eq!(split_target("  "), (None, String::new()));
+        assert!(is_known_launcher(&launcher));
+        assert_eq!(
+            detect_launcher(folder.to_str().unwrap()).as_deref(),
+            Some(launcher.as_path())
+        );
     }
 
     #[test]

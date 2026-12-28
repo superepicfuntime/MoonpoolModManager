@@ -120,7 +120,7 @@ impl GithubClient {
         Self::with_base(API, super::github_auth::token())
     }
 
-    fn with_base(base: &str, token: Option<String>) -> Result<Self, CoreError> {
+    pub(super) fn with_base(base: &str, token: Option<String>) -> Result<Self, CoreError> {
         let client = Client::builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(30))
@@ -233,6 +233,36 @@ impl GithubClient {
                 "only .zip, .vmod, .7z and .rar assets can be staged".into(),
             ));
         }
+        self.download_file(&repo, asset_id, filename, directory, MAX_DOWNLOAD)
+    }
+
+    pub fn download_app_asset(
+        &self,
+        repository: &str,
+        asset_id: u64,
+        filename: &str,
+        directory: &Path,
+    ) -> Result<PathBuf, CoreError> {
+        let repo = normalize_repository(repository)?;
+        paths::component(filename)?;
+        if filename != "SHA256SUMS.txt"
+            && !(filename.starts_with("Moonpool_") && filename.ends_with("_x64-portable.exe"))
+        {
+            return Err(CoreError::Github(
+                "unsupported Moonpool release asset".into(),
+            ));
+        }
+        self.download_file(&repo, asset_id, filename, directory, 256 * 1024 * 1024)
+    }
+
+    fn download_file(
+        &self,
+        repo: &str,
+        asset_id: u64,
+        filename: &str,
+        directory: &Path,
+        limit: u64,
+    ) -> Result<PathBuf, CoreError> {
         let url = self
             .base
             .join(&format!("repos/{repo}/releases/assets/{asset_id}"))
@@ -243,8 +273,12 @@ impl GithubClient {
             .get(CONTENT_LENGTH)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse::<u64>().ok());
-        if expected.is_some_and(|size| size > MAX_DOWNLOAD) {
-            return Err(CoreError::Github("download exceeds the 2 GB limit".into()));
+        if expected.is_some_and(|size| size > limit) {
+            return Err(CoreError::Github(if limit == MAX_DOWNLOAD {
+                "download exceeds the 2 GB limit".into()
+            } else {
+                "download exceeds the size limit".into()
+            }));
         }
         fs::create_dir_all(directory)?;
         let target = directory.join(Uuid::new_v4().to_string()).join(filename);
@@ -254,12 +288,16 @@ impl GithubClient {
                 .ok_or_else(|| CoreError::Github("invalid download folder".into()))?,
         )?;
         let mut file = File::create_new(&target)?;
-        let mut reader = response.take(MAX_DOWNLOAD + 1);
+        let mut reader = response.take(limit + 1);
         let result = std::io::copy(&mut reader, &mut file)
             .map_err(CoreError::from)
             .and_then(|size| {
-                if size > MAX_DOWNLOAD {
-                    Err(CoreError::Github("download exceeds the 2 GB limit".into()))
+                if size > limit {
+                    Err(CoreError::Github(if limit == MAX_DOWNLOAD {
+                        "download exceeds the 2 GB limit".into()
+                    } else {
+                        "download exceeds the size limit".into()
+                    }))
                 } else if expected.is_some_and(|expected| expected != size) {
                     Err(CoreError::Github(
                         "download size did not match the response length".into(),
@@ -541,21 +579,45 @@ pub fn normalize_repository(value: &str) -> Result<String, CoreError> {
             || url.username() != ""
             || url.password().is_some()
             || url.port().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
         {
             return Err(CoreError::Github(
                 "enter owner/repo or a GitHub repository URL".into(),
             ));
         }
-        url.path()
-            .trim_matches('/')
-            .split('/')
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
+        let parts = url.path().trim_matches('/').split('/').collect::<Vec<_>>();
+        if parts.len() > 2
+            && matches!(
+                parts[2],
+                "releases"
+                    | "issues"
+                    | "pulls"
+                    | "actions"
+                    | "wiki"
+                    | "tree"
+                    | "blob"
+                    | "commit"
+                    | "commits"
+                    | "compare"
+                    | "tags"
+                    | "discussions"
+                    | "projects"
+                    | "security"
+            )
+        {
+            parts[..2]
+                .iter()
+                .map(|part| (*part).to_owned())
+                .collect::<Vec<_>>()
+        } else {
+            parts.into_iter().map(str::to_owned).collect::<Vec<_>>()
+        }
     } else {
         value.split('/').map(str::to_owned).collect::<Vec<_>>()
     };
+    let mut parts = parts;
+    if parts.len() == 2 && parts[1].ends_with(".git") {
+        parts[1] = parts[1][..parts[1].len() - 4].to_owned();
+    }
     if parts.len() != 2
         || parts.iter().any(|part| {
             part.is_empty()
@@ -580,7 +642,7 @@ pub fn normalize_repository(value: &str) -> Result<String, CoreError> {
 pub fn compare(current: &str, tag: &str) -> &'static str {
     fn normalize(value: &str) -> &str {
         let value = value.trim();
-        value.strip_prefix(['v', 'V']).unwrap_or(value)
+        paths::without_package_suffix(value.strip_prefix(['v', 'V']).unwrap_or(value))
     }
 
     match (
@@ -671,6 +733,26 @@ mod tests {
         assert_eq!(compare("2.0.0", "v1.0.0"), "older");
         assert_eq!(compare("release-one", "release-two"), "manual");
         assert_eq!(compare("release-one", "vrelease-one"), "same");
+        assert_eq!(compare("4.0.0-VISE", "v4.0.0"), "same");
+        assert_eq!(compare("4.0.0-rc2-VISE", "v4.0.0-rc2"), "same");
+        assert_eq!(compare("4.0.0-rc2", "v4.0.0"), "newer");
+        assert_eq!(compare("4.0.0-VISE", "v4.0.1"), "newer");
+        assert_eq!(compare("4.0.0-VISE", "v4.0.0-rc2"), "older");
+        assert_eq!(
+            normalize_repository("https://github.com/ILemonsU/AirPods-Max-VI/releases").unwrap(),
+            "ILemonsU/AirPods-Max-VI"
+        );
+        assert_eq!(
+            normalize_repository("https://github.com/ILemonsU/AirPods-Max-VI?ref=gtamods").unwrap(),
+            "ILemonsU/AirPods-Max-VI"
+        );
+        assert_eq!(
+            normalize_repository(
+                "https://github.com/ILemonsU/AirPods-Max-VI/releases/tag/v4.0.0?ref=gtamods#assets"
+            )
+            .unwrap(),
+            "ILemonsU/AirPods-Max-VI"
+        );
     }
 
     #[test]

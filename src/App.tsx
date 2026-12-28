@@ -5,7 +5,7 @@ import { AppTopbar } from "@/components/layout/app-topbar"
 import { ActivityView } from "@/views/activity-view"
 import { AddModView } from "@/views/add-mod-view"
 import { DashboardView } from "@/views/dashboard-view"
-import { LibraryView } from "@/views/library-view"
+import { LibraryView, type DeployTarget } from "@/views/library-view"
 import { SettingsView } from "@/views/settings-view"
 import { getGameLaunch, getSettings, getSetupAttention, launchGame, saveGameLaunch, saveSettings, type GameLaunch, type GameLaunchSettings, type Settings } from "@/lib/settings"
 import type { PendingImport, ViewId } from "@/types"
@@ -16,8 +16,10 @@ import { checkVise } from "@/lib/vise"
 import { OverlayScrollbars } from "@/components/overlay-scrollbars"
 import { coalesce } from "@/lib/coalesce"
 import { errorMessage } from "@/lib/errors"
+import { AppUpdateCard, useAppUpdate } from "@/components/app-update"
 
 function App() {
+  const appUpdate = useAppUpdate()
   const [activeView, setActiveView] = useState<ViewId>("dashboard")
   const [visited, setVisited] = useState<Set<ViewId>>(() => new Set(["dashboard"]))
   const [catalogRevision, setCatalogRevision] = useState(0)
@@ -39,7 +41,9 @@ function App() {
   const [setupAttention, setSetupAttention] = useState(false)
   const [gameLaunch, setGameLaunch] = useState<GameLaunch | null>(null)
   const [launching, setLaunching] = useState(false)
+  const [deployTarget, setDeployTarget] = useState<DeployTarget | null>(null)
   const startupChecked = useRef(false)
+  const checkedMods = useRef(new Map<string, string>())
   const consumePending = useCallback(() => setPendingImport(null), [])
   const navigate = useCallback((view: ViewId) => {
     setActiveView(view)
@@ -100,6 +104,7 @@ function App() {
       const linked = mods.filter((mod) => mod.repository && mod.status !== "disabled")
       const result: Record<string, UpdateResult> = {}
       for (const mod of linked) {
+        checkedMods.current.set(mod.id, `${mod.repository}@${mod.version}`)
         try { result[mod.id] = await checkModUpdates(mod.id) } catch (error) { setUpdateError(errorMessage(error)) }
       }
       if (loader && !linked.some((mod) => mod.id === loader.id)) {
@@ -129,6 +134,14 @@ function App() {
       void refreshFolders()
       setLoaderId(mods.find((mod) => mod.loader || mod.id === "vise")?.id ?? "vise")
       setPendingDeployments(mods.filter((mod) => mod.status === "staged").length)
+      // Newly linked, enabled, or switched mods have no result for their current state.
+      for (const mod of mods.filter((mod) => mod.repository && mod.status !== "disabled")) {
+        const state = `${mod.repository}@${mod.version}`
+        if (!startupChecked.current || checkedMods.current.get(mod.id) === state) continue
+        checkedMods.current.set(mod.id, state)
+        const update = await checkModUpdates(mod.id)
+        setUpdates((current) => ({ ...current, [mod.id]: update }))
+      }
     } catch (error) { setUpdateError(errorMessage(error)) }
   }
 
@@ -138,6 +151,7 @@ function App() {
     try {
       setSettings(await saveSettings(next))
       setSetupAttention(false)
+      void refreshCatalogUpdates()
       return true
     } catch (error) {
       setError(errorMessage(error))
@@ -165,6 +179,7 @@ function App() {
         <div className="min-w-0 bg-[radial-gradient(circle_at_top_right,color-mix(in_oklch,var(--theme-accent)_4%,transparent),transparent_28rem)]">
           <AppTopbar activeView={activeView} onNavigate={navigate} onSearch={() => { navigate("library"); setLibrarySearchRequest((current) => current + 1) }} />
           <main className="mx-auto max-w-[1500px] px-8 pb-10 pt-7">
+            {activeView !== "settings" && <div className="mb-6 empty:hidden"><AppUpdateCard state={appUpdate} /></div>}
             {error && (
               <div role="alert" className="mb-6 rounded-xl border border-destructive/25 bg-destructive/10 px-4 py-3 text-sm text-destructive">
                 {error}
@@ -173,11 +188,11 @@ function App() {
             {visited.has("dashboard") && (
               <div hidden={activeView !== "dashboard"}><DashboardView onNavigate={navigate} settings={settings} setupAttention={setupAttention} viseUpdate={["newer","manual"].includes(updates[loaderId]?.comparison ?? "")} viseVersion={updates[loaderId]?.release?.tag ?? null} updateCount={Object.values(updates).filter((update) => update.comparison === "newer" || update.comparison === "manual").length + folderUpdateCount} checkingUpdates={checkingUpdates} updateError={updateError} onCheckUpdates={() => void refreshUpdates()} loading={loading} onOpenImport={(pending) => { setPendingImport(pending); navigate("add-mod") }} revision={catalogRevision} /></div>
             )}
-            {visited.has("library") && <div hidden={activeView !== "library"}><LibraryView onOpenImport={(pending) => { setPendingImport(pending); navigate("add-mod") }} updates={updates} folderChanges={folderChanges} onFolderChanges={setFolderChanges} onUpdatesChecked={(results) => setUpdates((current) => ({ ...current, ...results }))} onCatalogChange={() => void refreshCatalogUpdates("library")} revision={libraryRevision} searchRequest={librarySearchRequest} /></div>}
-            {activeView === "add-mod" && <AddModView stagingConfigured={Boolean(settings.stagingPath)} onSettings={() => navigate("settings")} onStaged={() => navigate("library")} onCatalogChange={() => void refreshCatalogUpdates("external")} pendingImport={pendingImport} onPendingConsumed={consumePending} />}
+            {visited.has("library") && <div hidden={activeView !== "library"}><LibraryView onOpenImport={(pending) => { setPendingImport(pending); navigate("add-mod") }} updates={updates} folderChanges={folderChanges} onFolderChanges={setFolderChanges} onUpdatesChecked={(results) => setUpdates((current) => ({ ...current, ...results }))} onCatalogChange={() => void refreshCatalogUpdates("library")} revision={libraryRevision} searchRequest={librarySearchRequest} deployTarget={deployTarget} /></div>}
+            {activeView === "add-mod" && <AddModView stagingConfigured={Boolean(settings.stagingPath)} onSettings={() => navigate("settings")} onStaged={() => navigate("library")} onDeploy={(modId, version) => { navigate("library"); setDeployTarget((current) => ({ modId, version, request: (current?.request ?? 0) + 1 })) }} onCatalogChange={() => void refreshCatalogUpdates("external")} pendingImport={pendingImport} onPendingConsumed={consumePending} />}
             {visited.has("activity") && <div hidden={activeView !== "activity"}><ActivityView revision={catalogRevision} /></div>}
             {visited.has("settings") && (
-              <div hidden={activeView !== "settings"}><SettingsView settings={settings} onSave={persistSettings} saving={saving} loading={loading} onOpenImport={(pending) => { setPendingImport(pending); navigate("add-mod") }} onOpenWizard={() => setWizard(true)} gameLaunch={gameLaunch} onSaveGameLaunch={persistGameLaunch} revision={catalogRevision} /></div>
+              <div hidden={activeView !== "settings"}><SettingsView settings={settings} onSave={persistSettings} saving={saving} loading={loading} onOpenImport={(pending) => { setPendingImport(pending); navigate("add-mod") }} onOpenWizard={() => setWizard(true)} gameLaunch={gameLaunch} onSaveGameLaunch={persistGameLaunch} onCatalogChange={() => void refreshCatalogUpdates()} revision={catalogRevision} appUpdate={appUpdate} /></div>
             )}
           </main>
         </div>

@@ -38,6 +38,23 @@ export async function runDisableAll(ids: string[], disable: (id: string) => Prom
   return failures
 }
 
+/** Enables mods in dependency order; a blocked or failed mod never stops the others. */
+export async function enablePlanned<T extends Deployment>(items: T[], enable: (item: T) => Promise<void>, blocked: (item: T) => string | null, progress: (done: number, total: number) => void): Promise<{ applied: number; failures: Array<{ id: string; error: string }> }> {
+  const failures: Array<{ id: string; error: string }> = []
+  const ready = items.filter((item) => {
+    const error = blocked(item)
+    if (error) failures.push({ id: item.mod.id, error })
+    return !error
+  })
+  const ordered = orderDeployments(ready, Object.fromEntries(ready.map((item) => [item.mod.id, true])))
+  let applied = 0
+  for (const [index, item] of ordered.entries()) {
+    try { await enable(item); applied += 1 } catch (error) { failures.push({ id: item.mod.id, error: errorMessage(error) }) }
+    progress(index + 1, ordered.length)
+  }
+  return { applied, failures }
+}
+
 export async function deploySelectedMods<T extends { mod: { id: string } }>(items: T[], applied: Record<string, boolean>, deploy: (item: T) => Promise<void>, onApplied: (id: string) => void): Promise<{ id: string; error: string } | null> {
   for (const item of items) {
     if (applied[item.mod.id]) continue

@@ -204,6 +204,21 @@ impl Catalog {
             .map(|record| paths::key(&PathBuf::from(&record.destination)))
             .collect::<std::collections::HashSet<_>>();
         for record in records {
+            let config = paths::is_config(&record.destination);
+            if config && config_exists(&game, &record.destination)? {
+                plan.push(PlanFile {
+                    destination: record.destination,
+                    status: PlanStatus::Preserved,
+                    owner: None,
+                    mode: Mode::Copy,
+                    existing_hash: None,
+                    detail: "Existing configuration preserved; it will not be overwritten.".into(),
+                    remove: false,
+                    excluded: true,
+                    changed: false,
+                });
+                continue;
+            }
             let staged = staging
                 .join(&payload)
                 .join(paths::relative(&record.relative)?);
@@ -213,7 +228,9 @@ impl Catalog {
                     record.relative
                 )));
             }
-            if hash(&staged)? != record.sha256 {
+            // Earlier versions hard linked configurations, so mods saved settings
+            // into the staged copy. Those are still the user's settings.
+            if !config && hash(&staged)? != record.sha256 {
                 return Err(deployment(format!(
                     "staged file changed: {}; re-import a known-good version before deploying",
                     record.relative
@@ -228,22 +245,15 @@ impl Catalog {
             } else {
                 true
             };
-            let preserve = super::paths::is_config(&record.destination) && existing_hash.is_some();
             let automatic = if !record.explicit {
                 super::exclusions::automatic(&record.destination)
             } else {
                 None
             };
-            let excluded = preserve
-                || (!record.exclusion_override && exclusions.is_match(&record.destination))
+            let excluded = (!record.exclusion_override && exclusions.is_match(&record.destination))
                 || automatic.is_some();
             let remove = excluded && owner_id.as_deref() == Some(mod_id.as_str());
-            let (status, detail) = if preserve {
-                (
-                    PlanStatus::Preserved,
-                    "Existing configuration preserved; it will not be overwritten.".into(),
-                )
-            } else if excluded {
+            let (status, detail) = if excluded {
                 (
                     if status == PlanStatus::Edited {
                         PlanStatus::Edited
@@ -265,6 +275,7 @@ impl Catalog {
                 (status, detail)
             };
             let (mode, status, detail) = match strategy.as_str() {
+                _ if config => (Mode::Copy, status, detail),
                 "copy" => (Mode::Copy, status, detail),
                 "symlink" => (Mode::Symlink, status, detail),
                 "hard_link" if !same && !excluded => (
@@ -284,17 +295,15 @@ impl Catalog {
                 mode,
                 existing_hash,
                 detail,
-                remove: remove && !preserve,
+                remove,
                 excluded,
-                changed: if excluded {
-                    remove && !preserve
-                } else {
-                    changed
-                },
+                changed: if excluded { remove } else { changed },
             });
         }
         for stale in stale_owned(&connection, &mod_id)? {
-            if destinations.contains(&paths::key(&PathBuf::from(&stale.destination))) {
+            if paths::is_config(&stale.destination)
+                || destinations.contains(&paths::key(&PathBuf::from(&stale.destination)))
+            {
                 continue;
             }
             let current = match existing(&game, &stale.destination) {
@@ -359,6 +368,7 @@ impl Catalog {
 
     pub fn apply_deployment(&self, request: ApplyRequest) -> Result<DeploymentResult, CoreError> {
         let _operation = self.begin_operation()?;
+        release_configs(&self.connect()?)?;
         let plan = self.plan_deployment(request.mod_id.clone(), request.version.clone())?;
         if plan.files.is_empty() {
             return Err(deployment("this version has no deployable files"));
@@ -449,6 +459,12 @@ impl Catalog {
         }
         let mut entries = Vec::new();
         for (record, item, backup_choice) in &selected {
+            let staged = format!("{}/{}", payload, record.relative);
+            let staged_hash = if paths::is_config(&record.destination) {
+                hash(&staging.join(paths::relative(&staged)?))?
+            } else {
+                record.sha256.clone()
+            };
             let existing_owner = owner(&connection, &record.destination)?;
             let backup = if *backup_choice && item.existing_hash.is_some() {
                 let path = format!(
@@ -499,8 +515,8 @@ impl Catalog {
             };
             entries.push(RecoveryEntry {
                 destination: record.destination.clone(),
-                staged: format!("{}/{}", payload, record.relative),
-                staged_hash: record.sha256.clone(),
+                staged,
+                staged_hash,
                 previous_hash: item.existing_hash.clone(),
                 backup,
                 rollback_backup,
@@ -597,6 +613,14 @@ impl Catalog {
                 remove: true,
             });
         }
+        // A mod can consist only of configurations that already exist.
+        let preserved_only = selected.is_empty()
+            && entries.is_empty()
+            && plan
+                .files
+                .iter()
+                .any(|file| file.status == PlanStatus::Preserved)
+            && plan.files.iter().all(|file| file.excluded);
         if selected.is_empty() && entries.is_empty() {
             if plan.files.iter().any(|file| {
                 file.status == PlanStatus::Edited
@@ -611,23 +635,9 @@ impl Catalog {
                     removed: 0,
                 });
             }
-            if plan
-                .files
-                .iter()
-                .any(|file| file.status == PlanStatus::Preserved)
-                && plan
-                    .files
-                    .iter()
-                    .all(|file| file.status == PlanStatus::Preserved || file.excluded)
-            {
-                return Ok(DeploymentResult {
-                    hard_links: 0,
-                    copies: 0,
-                    symlinks: 0,
-                    removed: 0,
-                });
+            if !preserved_only {
+                return Err(deployment("no files remain to deploy"));
             }
-            return Err(deployment("no files remain to deploy"));
         }
         for directory in &plan.directories {
             create_parents(&game, &format!("{directory}/.modmanager-dir"))?;
@@ -645,6 +655,11 @@ impl Catalog {
                 let (record, item, _) = &selected[index];
                 let entry = journal.entries[index].clone();
                 let destination = game.join(paths::relative(&record.destination)?);
+                if paths::is_config(&record.destination)
+                    && config_exists(&game, &record.destination)?
+                {
+                    continue;
+                }
                 if destination.exists()
                     && item.existing_hash == Some(record.sha256.clone())
                     && !matches!(item.status, PlanStatus::Unowned | PlanStatus::Edited)
@@ -682,7 +697,7 @@ impl Catalog {
                 let mode = place(&staged, &destination, &item.mode)?;
                 journal.entries[index].mode = Some(mode);
                 update_journal(&connection, journal_id, index, &journal.entries[index])?;
-                if hash(&destination)? != record.sha256 {
+                if hash(&destination)? != entry.staged_hash {
                     return Err(deployment(format!(
                         "{} does not match the staged file after deployment",
                         record.destination
@@ -735,6 +750,10 @@ impl Catalog {
             }
             let transaction = connection.unchecked_transaction()?;
             for ((record, item, _), entry) in selected.iter().zip(journal.entries.iter()) {
+                // Configurations belong to the user once they are deployed.
+                if paths::is_config(&record.destination) {
+                    continue;
+                }
                 if !entry.changed {
                     if item.status == PlanStatus::Ready
                         && item.existing_hash.as_deref() == Some(record.sha256.as_str())
@@ -790,7 +809,7 @@ impl Catalog {
             let prior = transaction.query_row("SELECT d.version_id FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=1 AND v.mod_id=?1 AND d.status='enabled' AND d.version_id<>?2 LIMIT 1", params![request.mod_id, version_id], |row| row.get::<_, i64>(0)).optional()?;
             transaction.execute("UPDATE deployments SET status='disabled', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE profile_id=1 AND version_id IN (SELECT id FROM mod_versions WHERE mod_id=?1 AND id<>?2)", params![request.mod_id, version_id])?;
             let owns_files: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id WHERE o.profile_id=1 AND v.mod_id=?1)", [&request.mod_id], |row| row.get(0))?;
-            let enabled = !selected.is_empty() || owns_files;
+            let enabled = !selected.is_empty() || owns_files || preserved_only;
             let status = if enabled { "enabled" } else { "disabled" };
             transaction.execute("INSERT INTO deployments (profile_id, version_id, status) VALUES (1, ?1, ?2) ON CONFLICT(profile_id, version_id) DO UPDATE SET status=excluded.status, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')", params![version_id, status])?;
             let action = if prior.is_some_and(|id| id > version_id) {
@@ -860,6 +879,18 @@ impl Catalog {
         paths::id(&mod_id)?;
         let _operation = self.begin_operation()?;
         let connection = self.connect()?;
+        let latest: Option<(i64, bool)> = connection.query_row("SELECT v.id, EXISTS(SELECT 1 FROM deployments d WHERE d.profile_id=1 AND d.version_id=v.id AND d.status='disabled') FROM mod_versions v WHERE v.mod_id=?1 ORDER BY v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+        let (latest, already_disabled) =
+            latest.ok_or_else(|| deployment("this mod has no staged versions"))?;
+        let deployed: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=1 AND d.status='enabled' AND v.mod_id=?1) OR EXISTS(SELECT 1 FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id WHERE o.profile_id=1 AND v.mod_id=?1)", [&mod_id], |row| row.get(0))?;
+        if !deployed && !already_disabled {
+            let transaction = connection.unchecked_transaction()?;
+            transaction.execute("INSERT INTO deployments (profile_id,version_id,status) VALUES (1,?1,'disabled') ON CONFLICT(profile_id,version_id) DO UPDATE SET status='disabled', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')", [latest])?;
+            transaction.execute("INSERT INTO history (profile_id,mod_id,action,detail) VALUES (1,?1,'mod_disabled','Disabled; staged versions were retained')", [&mod_id])?;
+            transaction.commit()?;
+            return Ok(());
+        }
+        release_configs(&connection)?;
         let (game, staging) = roots(&connection)?;
         let mut query = connection.prepare("SELECT o.destination, o.staged_sha256, v.payload_path, f.relative_path, b.backup_path, b.sha256 FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id JOIN mods m ON m.id=v.mod_id LEFT JOIN backups b ON b.id=o.backup_id WHERE o.profile_id=1 AND m.id=?1")?;
         let rows = query.query_map([&mod_id], |row| {
@@ -875,6 +906,9 @@ impl Catalog {
         let mut entries = Vec::new();
         for row in rows {
             let (destination, sha256, payload, relative, backup_path, backup_hash) = row?;
+            if paths::is_config(&destination) {
+                continue;
+            }
             let current = existing(&game, &destination)?;
             if current.as_ref().is_some_and(|value| value != &sha256) && !keep_edits {
                 return Err(deployment(format!(
@@ -898,7 +932,8 @@ impl Catalog {
                 remove: false,
             });
         }
-        if entries.is_empty() {
+        let enabled: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=1 AND d.status='enabled' AND v.mod_id=?1)", [&mod_id], |row| row.get(0))?;
+        if entries.is_empty() && !enabled {
             return Err(deployment("this mod has no deployed files"));
         }
         let mut journal = Journal {
@@ -1056,6 +1091,9 @@ fn verify_deployment(
     let mut destinations = std::collections::HashSet::new();
     for record in records {
         destinations.insert(paths::key(&PathBuf::from(&record.destination)));
+        if paths::is_config(&record.destination) {
+            continue;
+        }
         let automatic = if !record.explicit {
             super::exclusions::automatic(&record.destination)
         } else {
@@ -1079,9 +1117,6 @@ fn verify_deployment(
                     continue;
                 }
             };
-        if super::paths::is_config(&record.destination) && current.is_some() && owner.is_none() {
-            continue;
-        }
         let staged = staging
             .join(paths::relative(&payload)?)
             .join(paths::relative(&record.relative)?);
@@ -1161,7 +1196,9 @@ fn verify_deployment(
         }
     }
     for stale in stale_owned(connection, mod_id)? {
-        if destinations.contains(&paths::key(&PathBuf::from(&stale.destination))) {
+        if paths::is_config(&stale.destination)
+            || destinations.contains(&paths::key(&PathBuf::from(&stale.destination)))
+        {
             continue;
         }
         if existing(&game, &stale.destination)?.is_some() {
@@ -1196,6 +1233,74 @@ fn verify_deployment(
         }
     }
     Ok(issues)
+}
+
+fn config_exists(game: &Path, destination: &str) -> Result<bool, CoreError> {
+    match fs::symlink_metadata(game.join(paths::relative(destination)?)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Hands configurations deployed by earlier versions over to the user. Those
+/// versions linked them to the read-only staged file, which stopped mods from
+/// saving settings or changed the staged copy.
+fn release_configs(connection: &Connection) -> Result<(), CoreError> {
+    let (game, staging) = roots(connection)?;
+    let mut query = connection.prepare("SELECT o.id, o.destination, o.deployment_mode, v.payload_path || '/' || f.relative_path FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id WHERE o.profile_id=1")?;
+    let owned = query
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, destination, mode, staged) in owned {
+        if !paths::is_config(&destination) {
+            continue;
+        }
+        let target = game.join(paths::relative(&destination)?);
+        let staged = staging.join(paths::relative(&staged)?);
+        if mode != "copy"
+            && let Err(error) = detach_config(&target, &staged)
+        {
+            // It may be open in the game; the next operation tries again.
+            log::warn!("could not separate {destination} from its staged file: {error}");
+            continue;
+        }
+        connection.execute("DELETE FROM file_ownership WHERE id=?1", [id])?;
+    }
+    Ok(())
+}
+
+/// Replaces a linked configuration with a separate, writable copy.
+fn detach_config(target: &Path, staged: &Path) -> std::io::Result<()> {
+    if !target.is_file() {
+        return Ok(());
+    }
+    let mut copy = target.as_os_str().to_owned();
+    copy.push(format!(".{}.tmp", Uuid::new_v4()));
+    let copy = PathBuf::from(copy);
+    let result = (|| {
+        fs::copy(target, &copy)?;
+        set_readonly(&copy, false)?;
+        // A hard link shares this attribute with the staged file.
+        if !fs::symlink_metadata(target)?.file_type().is_symlink() {
+            set_readonly(target, false)?;
+        }
+        fs::rename(&copy, target)
+    })();
+    if staged.is_file() {
+        set_readonly(staged, true)?;
+    }
+    if result.is_err() && copy.exists() {
+        fs::remove_file(&copy)?;
+    }
+    result
 }
 
 fn owner(connection: &Connection, destination: &str) -> Result<Option<Owner>, CoreError> {
@@ -1795,6 +1900,27 @@ mod tests {
     }
 
     #[test]
+    fn disables_an_undeployed_mod_without_requiring_a_game_folder() {
+        let (root, catalog, _, _) = setup();
+        stage(root.path(), &catalog, "sample", "1", b"mod");
+        catalog
+            .save_settings(super::super::settings::Settings {
+                staging_path: catalog.settings().unwrap().staging_path,
+                game_path: None,
+            })
+            .unwrap();
+        catalog.disable_mod("sample".into(), false).unwrap();
+        assert_eq!(catalog.list_mods().unwrap()[0].status, "disabled");
+        assert!(
+            catalog
+                .history(Some("sample".into()))
+                .unwrap()
+                .iter()
+                .any(|item| item.action == "mod_disabled")
+        );
+    }
+
+    #[test]
     fn edited_files_can_be_kept_or_discarded_and_unchanged_files_are_marked() {
         let (root, catalog, _, game) = setup();
         stage(root.path(), &catalog, "sample", "1", b"original");
@@ -2029,6 +2155,108 @@ mod tests {
             fs::read(game.join("plugins/a.ini")).unwrap(),
             b"user config"
         );
+    }
+
+    #[test]
+    fn configurations_are_independent_copies_that_outlive_the_mod() {
+        for strategy in ["auto", "hard_link"] {
+            let (root, catalog, staging, game) = setup();
+            let files: &[(&str, &[u8])] =
+                &[("plugins/a.asi", b"mod"), ("plugins/a.ini", b"default")];
+            stage_files(root.path(), &catalog, "sample", "1", files);
+            stage_files(root.path(), &catalog, "sample", "2", files);
+            catalog.set_strategy(strategy.into()).unwrap();
+            apply(&catalog, "sample", "1", vec![]).unwrap();
+            let config = game.join("plugins/a.ini");
+            fs::write(&config, b"user settings").unwrap();
+            assert_eq!(
+                fs::read(staging.join("sample/1/payload/plugins/a.ini")).unwrap(),
+                b"default"
+            );
+            assert!(catalog.verify_deployments().unwrap()["sample"].is_empty());
+            apply(&catalog, "sample", "2", vec![]).unwrap();
+            catalog.disable_mod("sample".into(), false).unwrap();
+            assert!(!game.join("plugins/a.asi").exists());
+            assert_eq!(fs::read(&config).unwrap(), b"user settings");
+            apply(&catalog, "sample", "2", vec![]).unwrap();
+            catalog.remove_mod("sample".into(), true, false).unwrap();
+            assert_eq!(fs::read(&config).unwrap(), b"user settings");
+        }
+    }
+
+    #[test]
+    fn a_missing_configuration_is_not_an_issue_and_is_deployed_again() {
+        let (root, catalog, staging, game) = setup();
+        stage_files(
+            root.path(),
+            &catalog,
+            "sample",
+            "1",
+            &[("plugins/a.asi", b"mod"), ("plugins/a.ini", b"default")],
+        );
+        apply(&catalog, "sample", "1", vec![]).unwrap();
+        let config = game.join("plugins/a.ini");
+        fs::remove_file(&config).unwrap();
+        assert!(catalog.verify_deployments().unwrap()["sample"].is_empty());
+        let staged = staging.join("sample/1/payload/plugins/a.ini");
+        set_readonly(&staged, false).unwrap();
+        fs::write(&staged, b"settings saved through an old link").unwrap();
+        apply(&catalog, "sample", "1", vec![]).unwrap();
+        assert_eq!(
+            fs::read(&config).unwrap(),
+            b"settings saved through an old link"
+        );
+        fs::write(&config, b"still writable").unwrap();
+    }
+
+    #[test]
+    fn a_mod_with_only_existing_configurations_can_be_toggled() {
+        let (root, catalog, _, game) = setup();
+        stage_files(
+            root.path(),
+            &catalog,
+            "sample",
+            "1",
+            &[("plugins/a.ini", b"default")],
+        );
+        for _ in 0..2 {
+            apply(&catalog, "sample", "1", vec![]).unwrap();
+            assert_eq!(catalog.list_mods().unwrap()[0].status, "enabled");
+            catalog.disable_mod("sample".into(), false).unwrap();
+            assert_eq!(catalog.list_mods().unwrap()[0].status, "disabled");
+            assert!(game.join("plugins/a.ini").is_file());
+        }
+        assert!(catalog.disable_mod("sample".into(), false).is_err());
+    }
+
+    #[test]
+    fn linked_configurations_from_earlier_versions_are_released() {
+        let (root, catalog, staging, game) = setup();
+        for id in ["sample", "other"] {
+            let (native, config) = (format!("plugins/{id}.asi"), format!("plugins/{id}.ini"));
+            stage_files(
+                root.path(),
+                &catalog,
+                id,
+                "1",
+                &[(&native, b"mod"), (&config, b"settings")],
+            );
+            apply(&catalog, id, "1", vec![]).unwrap();
+        }
+        let config = game.join("plugins/other.ini");
+        let staged = staging.join("other/1/payload/plugins/other.ini");
+        fs::remove_file(&config).unwrap();
+        fs::hard_link(&staged, &config).unwrap();
+        catalog.connect().unwrap().execute("INSERT INTO file_ownership (profile_id, version_file_id, destination, staged_sha256, deployment_mode) SELECT 1, id, destination, sha256, 'hard_link' FROM version_files WHERE destination='plugins/other.ini'", []).unwrap();
+        assert!(fs::write(&config, b"blocked").is_err());
+
+        catalog.disable_mod("sample".into(), false).unwrap();
+        fs::write(&config, b"changed").unwrap();
+        assert_eq!(fs::read(&staged).unwrap(), b"settings");
+        assert!(fs::metadata(&staged).unwrap().permissions().readonly());
+        catalog.disable_mod("other".into(), false).unwrap();
+        assert_eq!(fs::read(&config).unwrap(), b"changed");
+        assert_eq!(fs::read_dir(game.join("plugins")).unwrap().count(), 2);
     }
 
     #[test]

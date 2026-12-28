@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { deploySelectedMods, deploymentActionLabel, orderDeployments, runDisableAll } from "../../../src/lib/library-actions.ts"
+import { deploySelectedMods, deploymentActionLabel, enablePlanned, orderDeployments, runDisableAll } from "../../../src/lib/library-actions.ts"
 import { conflictGuidance } from "../../../src/lib/conflict-guidance.ts"
 
 const deployment = (id, warnings = []) => ({ mod: { id }, plan: { warnings: warnings.map((id) => ({ id })) } })
@@ -26,6 +26,19 @@ test("bulk deployment orders selected dependencies first, skips unselected and h
   assert.deepEqual(orderDeployments(items, { addon: true, base: true, "cycle-a": true, "cycle-b": true }).map((item) => item.mod.id), ["base", "addon", "cycle-b", "cycle-a"])
   assert.deepEqual(orderDeployments(items, { addon: true }).map((item) => item.mod.id), ["addon"])
   assert.deepEqual(orderDeployments([...items, { mod: { id: "failed" } }], { failed: true }), [])
+})
+
+test("enable all follows dependencies and continues past conflicts and failures", async () => {
+  const items = [deployment("addon", ["base"]), deployment("base"), deployment("conflict"), deployment("broken"), deployment("last")]
+  const enabled = []
+  const progress = []
+  const result = await enablePlanned(items, async (item) => {
+    if (item.mod.id === "broken") throw new Error("disk full")
+    enabled.push(item.mod.id)
+  }, (item) => item.mod.id === "conflict" ? "needs review" : null, (done, total) => progress.push([done, total]))
+  assert.deepEqual(enabled, ["base", "addon", "last"])
+  assert.deepEqual(result, { applied: 3, failures: [{ id: "conflict", error: "needs review" }, { id: "broken", error: "disk full" }] })
+  assert.deepEqual(progress.at(-1), [4, 4])
 })
 
 test("disable all continues after failures and reports progress for every mod", () => {

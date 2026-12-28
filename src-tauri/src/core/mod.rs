@@ -1,3 +1,4 @@
+pub mod app_update;
 pub mod catalog;
 pub mod configuration;
 pub mod data_folders;
@@ -14,6 +15,7 @@ pub mod github_auth;
 pub mod history;
 pub mod import;
 pub mod launch;
+pub mod mod_folders;
 pub mod paths;
 pub mod removal;
 pub mod settings;

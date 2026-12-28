@@ -25,6 +25,7 @@ import { checkVise, downloadVise } from "@/lib/vise"
 import { listMods, statusLabel, type CatalogMod } from "@/lib/imports"
 import type { PendingImport } from "@/types"
 import { errorMessage } from "@/lib/errors"
+import { AppUpdateCard, type AppUpdateState } from "@/components/app-update"
 
 type SettingsViewProps = {
   settings: Settings
@@ -35,10 +36,12 @@ type SettingsViewProps = {
   onOpenWizard: () => void
   gameLaunch: GameLaunch | null
   onSaveGameLaunch: (settings: GameLaunchSettings) => Promise<void>
+  onCatalogChange: () => void
   revision?: number
+  appUpdate: AppUpdateState
 }
 
-export function SettingsView({ settings, onSave, saving, loading, onOpenImport, onOpenWizard, gameLaunch, onSaveGameLaunch, revision = 0 }: SettingsViewProps) {
+export function SettingsView({ settings, onSave, saving, loading, onOpenImport, onOpenWizard, gameLaunch, onSaveGameLaunch, onCatalogChange, revision = 0, appUpdate }: SettingsViewProps) {
   const [stagingPath, setStagingPath] = useState(settings.stagingPath ?? "")
   const [gamePath, setGamePath] = useState(settings.gamePath ?? "")
   const [pickerError, setPickerError] = useState<string | null>(null)
@@ -93,6 +96,7 @@ export function SettingsView({ settings, onSave, saving, loading, onOpenImport, 
   }
 
   async function save() {
+    setPickerError(null)
     setSaved(false)
     const succeeded = await onSave({
       stagingPath: stagingPath.trim() || null,
@@ -102,18 +106,22 @@ export function SettingsView({ settings, onSave, saving, loading, onOpenImport, 
   }
 
   async function saveGlobalExclusions() {
+    setPickerError(null)
     setExclusionMessage(null)
     try {
       await setExclusions(null, parseExclusions(exclusions))
       setExclusionMessage("Global exclusions saved. Existing files are reviewed before removal.")
+      onCatalogChange()
     } catch (error) { setPickerError(errorMessage(error)) }
   }
 
   async function saveStrategy() {
+    setPickerError(null)
     try { const saved = await setStrategy(strategy); setSavedStrategy(saved); setStrategyMessage("Deployment strategy saved.") } catch (error) { setPickerError(errorMessage(error)) }
   }
 
   async function browseLauncher() {
+    setPickerError(null)
     try {
       const selection = await open({ title: "Choose game executable", multiple: false, filters: [{ name: "Game executable", extensions: ["exe"] }] })
       if (typeof selection === "string") setLaunchTarget(selection)
@@ -121,11 +129,13 @@ export function SettingsView({ settings, onSave, saving, loading, onOpenImport, 
   }
 
   async function saveLaunch() {
+    setPickerError(null)
     setLaunchMessage(null)
     try { await onSaveGameLaunch({ target: launchTarget.trim() || null, arguments: launchArguments }); setLaunchMessage("Game launch settings saved.") } catch (error) { setPickerError(errorMessage(error)) }
   }
 
   async function exportConfig() {
+    setPickerError(null)
     try {
       const path = await saveDialog({ title: "Export mod configuration", defaultPath: "moonpool-config.json", filters: [{ name: "Mod configuration", extensions: ["json"] }] })
       if (path) { await exportConfiguration(path); setConfigurationMessage("Configuration exported.") }
@@ -133,6 +143,7 @@ export function SettingsView({ settings, onSave, saving, loading, onOpenImport, 
   }
 
   async function backupCatalog() {
+    setPickerError(null)
     try {
       const path = await saveDialog({ title: "Export database catalog", defaultPath: "moonpool-catalog.sqlite3", filters: [{ name: "SQLite catalog", extensions: ["sqlite3"] }] })
       if (path) { await exportCatalog(path); setConfigurationMessage("Database catalog exported. Staged files and archives are not included.") }
@@ -140,23 +151,27 @@ export function SettingsView({ settings, onSave, saving, loading, onOpenImport, 
   }
 
   async function restoreCatalog() {
+    setPickerError(null)
     try {
       const path = await open({ title: "Import database catalog", multiple: false, filters: [{ name: "SQLite catalog", extensions: ["sqlite3"] }] })
       if (typeof path !== "string") return
       const confirmed = await ask("Replace the current catalog database? This does not import or move staged payloads or archives. A snapshot of the current catalog is retained. Restart Moonpool Mod Manager after importing.", { title: "Import catalog?", kind: "warning", okLabel: "Import catalog", cancelLabel: "Cancel" })
       if (!confirmed) return
       await importCatalog(path, true)
+      onCatalogChange()
       setConfigurationMessage("Catalog imported. Restart Moonpool Mod Manager before using it.")
     } catch (error) { setPickerError(errorMessage(error)) }
   }
 
   async function importConfig() {
+    setPickerError(null)
     try {
       const path = await open({ title: "Import mod configuration", multiple: false, filters: [{ name: "Mod configuration", extensions: ["json"] }] })
       if (typeof path !== "string") return
       const confirmed = await ask("Replace the current strategy, exclusions, repositories, and dependencies for matching staged mods? Mod files are not imported.", { title: "Import configuration?", kind: "warning", okLabel: "Import", cancelLabel: "Cancel" })
       if (!confirmed) return
       const result = await importConfiguration(path, true)
+      onCatalogChange()
       setConfigurationMessage(`Applied configuration to ${result.applied} mod(s).${result.missing.length ? ` Not found: ${result.missing.join(", ")}.` : ""}`)
       getStrategy().then((value) => { setStrategyValue(value); setSavedStrategy(value) })
       getExclusions().then((result) => setExclusionText(result.global.join("\n")))
@@ -197,6 +212,7 @@ export function SettingsView({ settings, onSave, saving, loading, onOpenImport, 
 
   return (
     <div className="space-y-4">
+      <AppUpdateCard state={appUpdate} settings />
       {pickerError && <div role="alert" className="rounded-xl border border-destructive/25 bg-destructive/10 px-4 py-3 text-sm text-destructive">{pickerError}</div>}
       <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>GitHub Authentication</CardTitle><CardDescription>Use your system GitHub CLI account for private repositories and higher API limits.</CardDescription></CardHeader><CardContent className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-sm font-medium">{githubAuth?.authenticated ? githubAuth.login ? `Signed in as ${githubAuth.login}` : "Signed in through the environment" : !githubAuth ? "Checking GitHub CLI..." : githubAuth.available ? "Not signed in" : "GitHub CLI not detected"}</p><p className="text-xs text-muted-foreground">{!githubAuth || githubAuth.available ? "Sign-in opens your browser; credentials are managed by GitHub CLI." : "Install GitHub CLI (gh) to use system sign-in."}</p></div><div className="flex gap-2">{githubAuth?.authenticated && githubAuth.source !== "environment" ? <Button variant="outline" disabled={authBusy} onClick={() => void signOutGithub()}>Sign Out</Button> : <Button variant="outline" disabled={authBusy || !githubAuth?.available || githubAuth.authenticated} onClick={() => void authenticateGithub()}>{authBusy ? "Waiting for browser..." : "Sign In with GitHub"}</Button>}</div></CardContent></Card>
       <div><h2 className="text-sm font-semibold">Folders</h2><p className="text-xs text-muted-foreground">Choose where mods are staged and deployed.</p></div>
@@ -223,7 +239,7 @@ export function SettingsView({ settings, onSave, saving, loading, onOpenImport, 
         />
       </section>
       <div className="flex items-center justify-end gap-3">{saved && <p role="status" className="text-xs text-theme-accent-soft">Folders saved.</p>}<Button className="bg-theme-accent text-theme-accent-foreground hover:bg-theme-accent-hover" disabled={loading || saving} onClick={() => void save()}>{saving ? "Saving..." : "Save Folders"}</Button></div>
-      <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>Launch Game</CardTitle><CardDescription>Auto-detects LARP or Vodka launchers in the game folder or its parents.</CardDescription></CardHeader><CardContent className="space-y-2"><label className="block space-y-1 text-xs"><span>Executable or Steam URL (leave blank to auto-detect)</span><div className="flex gap-2"><Input aria-label="Game executable or Steam URL" value={launchTarget} onChange={(event) => setLaunchTarget(event.target.value)} placeholder="steam://rungameid/123456" /><Button variant="outline" onClick={() => void browseLauncher()}>Browse</Button></div></label><label className="block space-y-1 text-xs"><span>Arguments</span><Input aria-label="Game launch arguments" value={launchArguments} onChange={(event) => setLaunchArguments(event.target.value)} placeholder="--play (automatic for known launchers)" /></label><p className="text-xs text-muted-foreground">{gameLaunch?.running ? "The game is already running." : gameLaunch?.error ?? (gameLaunch?.target ? `${gameLaunch.detected ? "Detected" : "Configured"}: ${gameLaunch.target}` : "No launcher detected. Choose an executable or enter a Steam URL.")}</p><div className="flex items-center gap-3"><Button variant="outline" onClick={() => void saveLaunch()}>Save Launch Settings</Button>{launchMessage && <p role="status" className="text-xs text-theme-accent-soft">{launchMessage}</p>}</div></CardContent></Card>
+      <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>Launch Game</CardTitle><CardDescription>Auto-detects LARP, Vodka, or Tequila launchers in the game folder or its parents.</CardDescription></CardHeader><CardContent className="space-y-2"><label className="block space-y-1 text-xs"><span>Executable or Steam URL (leave blank to auto-detect)</span><div className="flex gap-2"><Input aria-label="Game executable or Steam URL" value={launchTarget} onChange={(event) => setLaunchTarget(event.target.value)} placeholder="steam://rungameid/123456" /><Button variant="outline" onClick={() => void browseLauncher()}>Browse</Button></div></label><label className="block space-y-1 text-xs"><span>Arguments</span><Input aria-label="Game launch arguments" value={launchArguments} onChange={(event) => setLaunchArguments(event.target.value)} placeholder="--play (automatic for known launchers)" /></label><p className="text-xs text-muted-foreground">{gameLaunch?.running ? "The game is already running." : gameLaunch?.error ?? (gameLaunch?.target ? `${gameLaunch.detected ? "Detected" : "Configured"}: ${gameLaunch.target}` : "No launcher detected. Choose an executable or enter a Steam URL.")}</p><div className="flex items-center gap-3"><Button variant="outline" onClick={() => void saveLaunch()}>Save Launch Settings</Button>{launchMessage && <p role="status" className="text-xs text-theme-accent-soft">{launchMessage}</p>}</div></CardContent></Card>
       <Card size="sm" className="border-white/7 bg-card/70"><CardContent className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-sm font-medium">Native Mod Loader · VISE</p><p className="text-xs text-muted-foreground">{loader ? `${loader.version} · ${statusLabel(loader.status)}` : "Not staged"}</p></div><div className="flex gap-2"><Button size="sm" variant="outline" disabled={loaderBusy} onClick={() => void checkLoader()}>{loaderBusy ? "Checking..." : "Check Release"}</Button>{loaderRelease && <Button size="sm" disabled={loaderBusy || !settings.stagingPath} onClick={() => void downloadLoader()} className="bg-theme-accent text-theme-accent-foreground">Download & Review {loaderRelease.tag}</Button>}</div></CardContent></Card>
       <section className="grid gap-4 xl:grid-cols-[1.25fr_1fr]">
         <Card size="sm" className="border-white/7 bg-card/70">

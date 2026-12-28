@@ -2,6 +2,14 @@ use std::path::{Component, Path, PathBuf};
 
 use super::error::CoreError;
 
+pub fn without_package_suffix(value: &str) -> &str {
+    value
+        .get(value.len().saturating_sub(5)..)
+        .filter(|suffix| suffix.eq_ignore_ascii_case("-VISE"))
+        .map(|_| &value[..value.len() - 5])
+        .unwrap_or(value)
+}
+
 pub fn relative(value: &str) -> Result<PathBuf, CoreError> {
     let value = value.replace('\\', "/");
     if value.is_empty() || value.starts_with('/') || value.contains(':') || value.contains('\0') {
@@ -175,7 +183,8 @@ pub fn is_config(path: &str) -> bool {
         return false;
     }
     let name = parts.last().copied().unwrap_or_default();
-    if matches!(name, "vise-bundle.json") {
+    // Manifests describe the mod and have to match its version.
+    if name == "vise-bundle.json" || name.starts_with("manifest.") {
         return false;
     }
     if [".ini", ".cfg", ".conf", ".config", ".toml", ".yaml", ".yml"]
@@ -242,5 +251,6 @@ mod tests {
         assert!(!is_config("profiles/1.0.2.1.json"));
         assert!(!is_config("plugins/vise-menu/locales/en.json"));
         assert!(!is_config("packages/foo/vise.mod.json"));
+        assert!(!is_config("mods/scripts/foo/manifest.ini"));
     }
 }

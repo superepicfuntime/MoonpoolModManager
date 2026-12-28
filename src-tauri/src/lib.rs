@@ -37,6 +37,13 @@ fn migrate_data_folders(identifier: &str) -> Option<(PathBuf, std::io::Error)> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if core::app_update::helper_requested() {
+        if let Err(error) = core::app_update::finish() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let context = tauri::generate_context!();
     let postponed = migrate_data_folders(&context.config().identifier);
     tauri::Builder::default()
@@ -60,6 +67,11 @@ pub fn run() {
             };
             let catalog = Catalog::new(catalog_path(&directory));
             let cleanup = catalog.clone();
+            let updater = core::app_update::Updater::new(directory.join("updates"));
+            if let Err(error) = updater.clean() {
+                log::warn!("could not clean updater downloads: {error}");
+            }
+            app.manage(updater);
             app.manage(CatalogState(Mutex::new(catalog)));
             std::thread::spawn(move || match cleanup.clean_temporary(TEMPORARY_LIFETIME) {
                 Ok(0) => {}
@@ -70,6 +82,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
+            commands::check_app_update,
+            commands::download_app_update,
+            commands::install_app_update,
+            commands::get_app_update_error,
             commands::export_catalog,
             commands::import_catalog,
             commands::github_auth_status,
@@ -90,6 +106,7 @@ pub fn run() {
             commands::stage_import,
             commands::discard_import,
             commands::list_mods,
+            commands::open_mod_folder,
             commands::folder_updates,
             commands::edit_mod,
             commands::mod_edit_data,

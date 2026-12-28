@@ -18,9 +18,12 @@ Moonpool needs 64-bit Windows 10 or 11 and the
 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/),
 which Windows 11 includes.
 
-- **Update:** close Moonpool and replace the file. Your settings are kept.
+- **Update:** Moonpool checks for new releases at startup. Use **Settings** to
+  check manually, download and verify an update, then restart to install it.
+  Your settings and mods stay in place. You can also replace the EXE manually.
+  Versions before 1.1.0 need one manual update to get the in-app updater.
 - **Remove:** use **Disable All** in the Library to remove deployed mods and
-  restore your original files. Then delete the app and its
+  restore your original files; it also disables staged mods. Then delete the app and its
   [data folders](#data-and-logs).
 
 ## Run from source
@@ -41,7 +44,8 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for tests and architecture.
    in the setup wizard. Neither may contain the other.
 2. Use **Add Mod** to import a mod, then review its ID, name, version, and
    destinations. Staging does not change the game folder.
-3. Use **Deploy** in the Library, review the plan, and apply it.
+3. Use **Deploy** in the Library. It applies immediately unless a conflict
+   needs your decision.
 
 ## Adding mods
 
@@ -59,9 +63,31 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for tests and architecture.
   destination for them.
 - Staged versions are read-only and never change. Updates reuse your earlier
   destinations and exclusions.
+- Git repository links can include a releases page or tracking query; Moonpool
+  cleans them to the repository. A linked semantic release tag takes precedence
+  over packaging suffixes such as `-VISE`; prereleases such as `-rc2` are kept.
 - Repository downloads are deleted once staged, because the version keeps its
   own copy of the archive. Abandoned downloads and import reviews are removed at
   startup after seven days.
+
+### Mod metadata
+
+Use `vmod.json` at the archive root for a standard mod. `mod.json` and
+`mods.json` are also recognized; keep only one metadata file at the same
+directory level.
+
+```json
+{
+  "id": "example-mod",
+  "name": "Example Mod",
+  "version": "1.0.0",
+  "dependencies": { "vise": ">=1.0.0" }
+}
+```
+
+`id`, `name`, and `version` are optional if you confirm them during import.
+Dependencies are optional; ranges use SemVer. For VISE packages, use
+`vise.mod.json` instead: Moonpool maps its files to `packages/<id>/`.
 
 ## Deploying
 
@@ -69,13 +95,31 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for tests and architecture.
   otherwise. You can require hard links, copies, or symbolic links globally or
   per mod. Symbolic links may need Windows Developer Mode.
 - Unowned files, edited files, and files owned by another mod must be resolved
-  before a plan can be applied. Existing configuration files are preserved.
+  before a plan can be applied.
+- Configuration files are only deployed when they do not exist yet. After that
+  they are yours: Moonpool never overwrites, checks, or removes them.
+  Older linked configurations are converted to independent copies the next time
+  a mod is deployed, enabled, or a deployed mod is disabled.
 - If an operation fails or the app closes partway through, its changes are
   rolled back.
 - **Deploy All** deploys dependencies first and retries only what failed.
   Missing or incompatible dependencies warn but do not block.
-- **Versions** switches to or removes a staged version. **Disable** removes a
-  mod's files but keeps its staged versions.
+- **Versions** deploys or removes a staged version. **Disable** removes a
+  mod's files but keeps its staged versions; it can also disable a staged mod
+  that has never been deployed. **Enable** puts them back, and asks only if a
+  file conflicts.
+- Click a mod row or its checkbox to select it, then deploy, enable, disable,
+  update, or remove only those mods. Shift-click a row or checkbox to select
+  the range from your last selection in the current sort order. The header
+  checkbox selects visible results; a search does not clear earlier selections.
+  **Clear selection** returns to actions for all mods.
+- Filter the Library by **Updates**, **Staged**, **Enabled**, **Disabled**, or
+  **Issues**. Filters work with search and preserve selections. **Open staged
+  folder** opens the selected version's payload directory; folder mods also
+  offer **Open source folder**.
+- Deployment status is the primary badge. Updates and other notices appear as
+  compact icons; hover or focus an icon to see its label and details. The
+  default sort puts mods with notices first, except disabled mods.
 
 ## Keeping mods healthy
 
@@ -84,11 +128,13 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for tests and architecture.
 - **Review deployed changes** can restore changed staged files, but only from a copy whose
   hash matches. It never overwrites game files.
 - Linked repositories are checked at startup and on request. Folder mods are
-  compared with their source folder. Nothing is staged without your review.
+  compared with their source folder.
+- **Update All** stages the updates you select, reusing each mod's destinations
+  and exclusions. Updates that need a decision are left for you to review.
 
 ## Settings
 
-- **Launch Game** detects LARP and Vodka launchers near the game folder, or uses
+- **Launch Game** detects LARP, Vodka, and Tequila launchers near the game folder, or uses
   an executable or Steam URL that you choose.
 - **VISE**, the native mod loader, can be installed and updated from the
   Dashboard or Settings.

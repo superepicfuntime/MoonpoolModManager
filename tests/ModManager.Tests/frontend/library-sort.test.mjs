@@ -28,8 +28,9 @@ test("default sorting puts updates, staged mods, deployed mods, then disabled mo
   assert.deepEqual(sortLibraryMods([{ ...mod("y", "Yankee"), status: "disabled" }, items[1]], "default", {}, source).map((mod) => mod.id), ["b", "y"])
 })
 
-test("folder changes share the update priority without changing explicit name sorting", () => {
-  const items = [{ ...mod("a", "Alpha"), status: "enabled" }, { ...mod("z", "Zulu"), status: "staged" }]
+test("any notice shares the update priority without changing explicit name sorting", () => {
+  const items = [{ ...mod("a", "Alpha"), status: "enabled" }, { ...mod("z", "Zulu"), status: "enabled" }]
+  assert.deepEqual(sortLibraryMods([{ ...items[0], status: "disabled" }, items[1]], "default", {}, source, { a: {} }).map((mod) => mod.id), ["z", "a"])
   assert.deepEqual(sortLibraryMods(items, "default", {}, source, { z: {} }).map((mod) => mod.id), ["z", "a"])
   assert.deepEqual(sortLibraryMods(items, "name", {}, source, { z: {} }).map((mod) => mod.id), ["a", "z"])
 })

@@ -39,6 +39,8 @@
     failures: {},
     confirm: true,
     picked: null,
+    appUpdate: null,
+    appUpdateError: null,
     calls: [],
   }
   const find = (id) => state.mods.find((item) => item.id === id)
@@ -46,6 +48,10 @@
 
   const commands = {
     get_settings: () => state.settings,
+    check_app_update: () => state.appUpdate,
+    get_app_update_error: () => state.appUpdateError,
+    download_app_update: () => null,
+    install_app_update: () => null,
     save_settings: ({ settings }) => (state.settings = settings),
     get_setup_attention: () => false,
     get_strategy: () => state.strategy,
@@ -57,6 +63,7 @@
     get_dashboard: () => ({ mods: state.mods.length, enabled: state.mods.filter((item) => item.status === "enabled").length, recent: state.history }),
     get_history: ({ modId }) => state.history.filter((item) => !modId || item.modId === modId),
     list_mods: () => state.mods,
+    open_mod_folder: () => null,
     get_versions: ({ modId }) => versions(modId),
     get_dependency_issues: () => state.issues,
     verify_deployments: () => state.verification,
@@ -81,6 +88,7 @@
     download_git: ({ filename }) => `D:\\stage\\.modmanager\\downloads\\id\\${filename}`,
     discard_import: () => null,
     set_repository: ({ repository }) => repository,
+    save_game_launch: ({ settings }) => settings,
     stage_import: ({ request }) => { const existing = find(request.id); const next = mod(request.id, request.name, "staged", { version: request.version }); if (existing) Object.assign(existing, next); else state.mods.push(next); delete state.updates[request.id]; return next },
     "plugin:dialog|message": ({ buttons }) => (state.confirm ? buttons?.OkCancelCustom?.[0] ?? "Yes" : "Cancel"),
     "plugin:dialog|open": () => state.picked,
@@ -97,7 +105,7 @@
       state.calls.push({ name, args: clone(args) })
       if (state.delays[name]) await wait(state.delays[name])
       const failure = state.failures[name]
-      const message = typeof failure === "object" ? failure[args.modId ?? args.request?.modId] : failure
+      const message = typeof failure === "object" ? failure[args.modId ?? args.request?.modId ?? args.request?.id] : failure
       if (message) throw { code: "mock", message }
       if (!commands[name]) throw { code: "mock", message: `Unmocked command: ${name}` }
       return clone(commands[name](args) ?? null)

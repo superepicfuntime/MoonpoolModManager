@@ -9,6 +9,7 @@ import { formatDependencies, parseDependencies } from "@/lib/dependencies"
 import { errorMessage } from "@/lib/errors"
 import { parseExclusions } from "@/lib/exclusions"
 import { getModEditData, saveModEdit, type CatalogMod, type DeploymentDestination, type ModEditData } from "@/lib/imports"
+import { cleanRepositoryInput } from "@/lib/github"
 
 const selectClass = "h-8 rounded-lg border border-input bg-card px-2 text-xs"
 
@@ -79,7 +80,8 @@ export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError
     onBusy(true)
     onError(null)
     try {
-      const saved = { ...mod, id: id.trim(), name: name.trim(), repository: repository.trim() || null, sourceUrl: manualLink.trim() || null }
+      const saved = { ...mod, id: id.trim(), name: name.trim(), repository: cleanRepositoryInput(repository) || null, sourceUrl: manualLink.trim() || null }
+      setRepository(saved.repository ?? "")
       const nextFolder = folderPath.trim() || null
       const parsedExclusions = parseExclusions(exclusions)
       await saveModEdit({

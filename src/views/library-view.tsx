@@ -7,10 +7,10 @@ import { Tooltip } from "radix-ui"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
-import { folderHasChanges, getFolderUpdates, listMods, removeMod, statusLabel, type CatalogMod, type FolderUpdate, type ModEditData } from "@/lib/imports"
-import { applyDeployment, disableMod, getStagingIssues, planDeployment, resetStaging, verifyDeployments, type DeploymentPlan, type Resolution, type StagingIssue } from "@/lib/deployment"
+import { discardImport, folderHasChanges, getFolderUpdates, getImportDecisions, inspectImport, inspectLoader, listMods, openModFolder, removeMod, stageImport, statusLabel, type CatalogMod, type FolderUpdate, type ModEditData } from "@/lib/imports"
+import { applyDeployment, disableMod, getStagingIssues, planDeployment, resetStaging, verifyDeployments, type DeploymentPlan, type DeploymentResult, type Resolution, type StagingIssue } from "@/lib/deployment"
 import { getVersions, removeVersion, type VersionInfo } from "@/lib/history"
-import { checkModUpdates, listModReleases, sourceLabel, type Release, type UpdateResult } from "@/lib/github"
+import { checkModUpdates, downloadGithub, listModReleases, sourceLabel, type Release, type UpdateResult } from "@/lib/github"
 import { GithubRelease } from "@/components/github-release"
 import type { PendingImport } from "@/types"
 import { dependencyIssueLabel, getDependencyIssues, type DependencyWarning } from "@/lib/dependencies"
@@ -21,19 +21,28 @@ import { DeploymentReviewDialog } from "@/components/library/deployment-review-d
 import { DisableAllDialog } from "@/components/library/disable-all-dialog"
 import { EditModDialog } from "@/components/library/edit-mod-dialog"
 import { FileReviewDialog } from "@/components/library/file-review-dialog"
+import { UpdateAllDialog } from "@/components/library/update-all-dialog"
+import { stageUpdates, type UpdateProgress, type UpdateTarget } from "@/lib/bulk-update"
 import { LibraryTable } from "@/components/library/library-table"
 import { coalesce } from "@/lib/coalesce"
 import { HorizontalScrollHint } from "@/components/horizontal-scroll-hint"
 import { librarySort, librarySorts, sortLibraryMods, type LibrarySort } from "@/lib/library-sort"
-import { deploySelectedMods, orderDeployments, runDisableAll } from "@/lib/library-actions"
+import { libraryFilters, matchesLibraryFilter, type LibraryFilter } from "@/lib/library-filters"
+import { deploySelectedMods, enablePlanned, orderDeployments, runDisableAll } from "@/lib/library-actions"
 import { errorMessage } from "@/lib/errors"
 
-export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChanges, onUpdatesChecked, onCatalogChange, revision = 0, searchRequest = 0 }: { onOpenImport: (pending: PendingImport) => void; updates: Record<string, UpdateResult>; folderChanges: Record<string, FolderUpdate>; onFolderChanges: (updates: Record<string, FolderUpdate>) => void; onUpdatesChecked: (updates: Record<string, UpdateResult>) => void; onCatalogChange: () => void; revision?: number; searchRequest?: number }) {
+export type DeployTarget = { modId: string; version: string; request: number }
+
+export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChanges, onUpdatesChecked, onCatalogChange, revision = 0, searchRequest = 0, deployTarget = null }: { onOpenImport: (pending: PendingImport) => void; updates: Record<string, UpdateResult>; folderChanges: Record<string, FolderUpdate>; onFolderChanges: (updates: Record<string, FolderUpdate>) => void; onUpdatesChecked: (updates: Record<string, UpdateResult>) => void; onCatalogChange: () => void; revision?: number; searchRequest?: number; deployTarget?: DeployTarget | null }) {
   const [query, setQuery] = useState("")
+  const [filter, setFilter] = useState<LibraryFilter>("all")
   const searchInput = useRef<HTMLInputElement>(null)
   const tableScroll = useRef<HTMLDivElement>(null)
   const [sort, setSort] = useState<LibrarySort>(() => librarySort(localStorage.getItem("modmanager.library-sort")))
   const [mods, setMods] = useState<CatalogMod[]>([])
+  const [selection, setSelection] = useState<Record<string, boolean>>({})
+  const selectionAnchor = useRef<string | null>(null)
+  const [bulkScope, setBulkScope] = useState<string[] | null>(null)
   const [dependencyIssues, setDependencyIssues] = useState<Record<string, DependencyWarning[]>>({})
   const [verification, setVerification] = useState<Record<string, string[]>>({})
   const [verifying, setVerifying] = useState(false)
@@ -71,9 +80,22 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
   const [disableProgress, setDisableProgress] = useState({ done: 0, total: 0 })
   const [disabling, setDisabling] = useState(false)
   const [disableFailures, setDisableFailures] = useState<Array<{ id: string; error: string }>>([])
-  const [updateAllOpen, setUpdateAllOpen] = useState(false)
-  const [updateQueue, setUpdateQueue] = useState<string[]>(() => sessionStorage.getItem("modmanager.update-queue")?.split(",").filter(Boolean) ?? [])
+  const [updateTargets, setUpdateTargets] = useState<UpdateTarget[] | null>(null)
+  const [updateSelected, setUpdateSelected] = useState<Record<string, boolean>>({})
+  const [updateProgress, setUpdateProgress] = useState<Record<string, UpdateProgress>>({})
+  const [updating, setUpdating] = useState(false)
+  const [enableProgress, setEnableProgress] = useState<{ done: number; total: number } | null>(null)
+  const handledDeploy = useRef(0)
   const availableUpdates = mods.filter((mod) => mod.status !== "disabled" && ["newer", "manual"].includes(updates[mod.id]?.comparison ?? "") && updates[mod.id]?.release)
+  const selectedMods = mods.filter((mod) => selection[mod.id])
+  const selectedOnly = selectedMods.length > 0
+  const selectedUpdates = availableUpdates.filter((mod) => !selectedOnly || selection[mod.id])
+  const scoped = (items: CatalogMod[]) => bulkScope ? items.filter((mod) => bulkScope.includes(mod.id)) : items
+  useEffect(() => {
+    const current = new Set(mods.map((mod) => mod.id))
+    if (selectionAnchor.current && !current.has(selectionAnchor.current)) selectionAnchor.current = null
+    setSelection((previous) => Object.keys(previous).some((id) => !current.has(id)) ? Object.fromEntries(Object.entries(previous).filter(([id]) => current.has(id))) : previous)
+  }, [mods])
   const verifyFiles = useMemo(() => coalesce(async () => {
     const request = ++verificationRequest.current
     setVerifying(true)
@@ -103,10 +125,29 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
     void verifyFiles()
   }, [revision])
   useEffect(() => { if (searchRequest) searchInput.current?.focus() }, [searchRequest])
+  useEffect(() => {
+    const mod = mods.find((mod) => mod.id === deployTarget?.modId)
+    if (!deployTarget || !mod || handledDeploy.current === deployTarget.request) return
+    handledDeploy.current = deployTarget.request
+    void deploy(mod, deployTarget.version)
+  }, [deployTarget, mods])
   const filtered = useMemo(() => {
     const normalized = query.trim().toLowerCase()
-    return sortLibraryMods(mods.filter((mod) => [mod.name, mod.id, mod.source].join(" ").toLowerCase().includes(normalized)), sort, updates, (mod) => sourceLabel(mod.repository, mod.source), Object.fromEntries(Object.entries(folderChanges).filter(([, change]) => folderHasChanges(change))))
-  }, [mods, query, sort, updates, folderChanges])
+    return sortLibraryMods(mods.filter((mod) => [mod.name, mod.id, mod.source].join(" ").toLowerCase().includes(normalized) && matchesLibraryFilter(mod, filter, updates, folderChanges, dependencyIssues, verification)), sort, updates, (mod) => sourceLabel(mod.repository, mod.source), { ...folderChanges, ...dependencyIssues, ...Object.fromEntries(Object.entries(verification).filter(([, issues]) => issues.length)) })
+  }, [mods, query, filter, sort, updates, folderChanges, dependencyIssues, verification])
+
+  function selectMods(ids: string[], checked: boolean, range = false) {
+    if (range && ids.length === 1) {
+      const index = filtered.findIndex((mod) => mod.id === ids[0])
+      const anchor = filtered.findIndex((mod) => mod.id === selectionAnchor.current)
+      if (index >= 0 && anchor >= 0) ids = filtered.slice(Math.min(index, anchor), Math.max(index, anchor) + 1).map((mod) => mod.id)
+      else selectionAnchor.current = ids[0]
+    } else if (ids.length === 1) {
+      if (checked) selectionAnchor.current = ids[0]
+      else if (selectionAnchor.current === ids[0]) selectionAnchor.current = null
+    } else selectionAnchor.current = null
+    setSelection((current) => ({ ...current, ...Object.fromEntries(ids.map((id) => [id, checked])) }))
+  }
 
   async function refresh() {
     const result = await listMods()
@@ -116,8 +157,31 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
     onCatalogChange()
   }
 
+  async function removeSelected() {
+    if (!selectedMods.length) return
+    setError(null)
+    try {
+      const confirmed = await ask(`Remove ${selectedMods.length} selected mod(s) and all their staged versions? ${selectedMods.map((mod) => mod.name).join(", ")}. Verified managed files will be disabled and restored; backups and configurations are kept. This cannot be undone from the catalog.`, { title: "Remove selected mods?", kind: "warning", okLabel: "Remove permanently", cancelLabel: "Cancel" })
+      if (!confirmed) return
+      setBusy(true)
+      const failures = await runDisableAll(selectedMods.map((mod) => mod.id), (id) => removeMod(id, true, false), () => {})
+      if (failures.length) setError(failures.map(({ id, error }) => `${mods.find((mod) => mod.id === id)?.name ?? id}: ${error}`).join("; "))
+      else setNotice(`Removed ${selectedMods.length} mod(s). Original backups and configurations were kept.`)
+    } catch (error) { setError(errorMessage(error)) }
+    finally { await recheck(); setBusy(false) }
+  }
+
+  /** Runs after every action, including failed ones: a rollback can also change state. */
+  async function recheck() {
+    try { await refresh() } catch (error) { setError((current) => [current, errorMessage(error)].filter(Boolean).join("; ")) }
+  }
+
   async function openSource(repository: string) {
     try { await openUrl(repository) } catch (error) { setError(errorMessage(error)) }
+  }
+
+  async function openFolder(mod: CatalogMod, source = false) {
+    try { await openModFolder(mod.id, mod.version, source) } catch (error) { setError(errorMessage(error)) }
   }
 
   async function review(mod: CatalogMod, version = mod.version) {
@@ -136,6 +200,34 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
       if (message.includes("staged file")) { void openFileReview(mod, version, message) }
       else setError(message)
     } finally { setBusy(false) }
+  }
+
+  async function deploy(mod: CatalogMod, version = mod.version) {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const planned = await planDeployment(mod.id, version)
+      if (deployConflict({ mod, plan: planned })) {
+        setPlan(planned)
+        setChoices({})
+        setKeepEdits(false)
+        setVersionMod(null)
+        setSourceMod(null)
+        setEditingMod(null)
+        setBusy(false)
+        return
+      }
+      const result = await applyDeployment({ modId: mod.id, version, resolutions: [] })
+      applied(mod.name, version, result)
+      setVersionMod(null)
+    } catch (error) {
+      const message = errorMessage(error)
+      if (message.includes("staged file")) void openFileReview(mod, version, message)
+      else setError(message)
+    }
+    await recheck()
+    setBusy(false)
   }
 
   async function openFileReview(mod: CatalogMod, version = mod.version, initialError: string | null = null) {
@@ -160,8 +252,9 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
       const count = await resetStaging(fileReview.mod.id, fileReview.version, true)
       setStagingIssues(await getStagingIssues(fileReview.mod.id, fileReview.version))
       setNotice(`Reset ${count} staging file(s) to their recorded hashes.`)
-      await refresh()
-    } catch (error) { setFileReviewError(errorMessage(error)) } finally { setBusy(false) }
+    } catch (error) { setFileReviewError(errorMessage(error)) }
+    await recheck()
+    setBusy(false)
   }
 
   async function showVersions(mod: CatalogMod) {
@@ -196,6 +289,11 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
     void refresh().catch((error: unknown) => setError(errorMessage(error)))
   }
 
+  function applied(name: string, version: string, result: DeploymentResult) {
+    const { hardLinks, copies, symlinks, removed } = result
+    setNotice(hardLinks + copies + symlinks + removed === 0 ? `${name} ${version} is already applied; no files changed.` : `Applied ${name} ${version}. Hard links: ${hardLinks}; copies: ${copies}; symbolic links: ${symlinks}; removed: ${removed}.`)
+  }
+
   async function apply() {
     if (!plan) return
     setBusy(true)
@@ -205,12 +303,53 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
         modId: plan.modId, version: plan.version,
         resolutions: plan.files.filter((file) => choices[file.destination]).map((file) => ({ destination: file.destination, action: choices[file.destination], observedHash: file.existingHash })),
       })
-      setNotice(result.hardLinks + result.copies + result.symlinks + result.removed === 0 ? `${plan.modId} ${plan.version} is already applied; no files changed.` : `Applied ${plan.modId} ${plan.version}. Hard links: ${result.hardLinks}; copies: ${result.copies}; symbolic links: ${result.symlinks}; removed: ${result.removed}.`)
+      applied(plan.modId, plan.version, result)
       setPlan(null)
-      await refresh()
+    } catch (error) { setError(errorMessage(error)) }
+    await recheck()
+    setBusy(false)
+  }
+
+  /** Enables a mod directly, unless its plan needs a decision. */
+  async function enable(mod: CatalogMod) {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const planned = await planDeployment(mod.id, mod.version)
+      if (deployConflict({ mod, plan: planned })) {
+        setChoices({})
+        setPlan(planned)
+        setBusy(false)
+        return
+      }
+      await applyDeployment({ modId: mod.id, version: mod.version, resolutions: [] })
+      setNotice(`Enabled ${mod.name} ${mod.version}.`)
     } catch (error) {
-      setError(errorMessage(error))
-    } finally { setBusy(false) }
+      const message = errorMessage(error)
+      if (message.includes("staged file")) void openFileReview(mod, mod.version, message)
+      else setError(message)
+    }
+    await recheck()
+    setBusy(false)
+  }
+
+  async function enableAll() {
+    const candidates = mods.filter((mod) => mod.status === "disabled" && (!selectedOnly || selection[mod.id]))
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    setEnableProgress({ done: 0, total: candidates.length })
+    const items: PlannedDeployment[] = []
+    for (const mod of candidates) {
+      try { items.push({ mod, plan: await planDeployment(mod.id, mod.version) }) } catch (error) { items.push({ mod, error: errorMessage(error) }) }
+    }
+    const { applied, failures } = await enablePlanned(items, async ({ mod }) => { await applyDeployment({ modId: mod.id, version: mod.version, resolutions: [] }) }, (item) => item.error ?? (deployConflict(item) ? "has a file conflict; use Enable to review it" : null), (done, total) => setEnableProgress({ done, total }))
+    if (applied) setNotice(`Enabled ${applied} mod(s).`)
+    if (failures.length) setError(failures.map(({ id, error }) => `${mods.find((mod) => mod.id === id)?.name ?? id}: ${error}`).join("; "))
+    await recheck()
+    setEnableProgress(null)
+    setBusy(false)
   }
 
   async function disable(mod: CatalogMod) {
@@ -221,14 +360,13 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
       await disableMod(mod.id, keepEdits)
       setNotice(`Disabled ${mod.name}. Staged versions were retained.`)
       setKeepEdits(false)
-      await refresh()
-    } catch (error) {
-      setError(errorMessage(error))
-    } finally { setBusy(false) }
+    } catch (error) { setError(errorMessage(error)) }
+    await recheck()
+    setBusy(false)
   }
 
   async function disableAll() {
-    const candidates = mods.filter((mod) => mod.status === "enabled")
+    const candidates = scoped(mods.filter((mod) => mod.status !== "disabled"))
     setBusy(true)
     setDisabling(true)
     setDisableFailures([])
@@ -241,7 +379,7 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
       else { setNotice(`Disabled ${candidates.length} mod(s). Staged versions were retained.`); setDisableAllOpen(false) }
       setKeepEdits(false)
     } finally {
-      try { await refresh() } catch (error) { setError((current) => [current, errorMessage(error)].filter(Boolean).join("; ")) }
+      await recheck()
       setBusy(false)
       setDisabling(false)
     }
@@ -259,12 +397,11 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
     setBusy(true)
     try {
       await removeMod(mod.id, true, keepEdits)
-      setNotice(`Removed ${mod.name}. Original backups were retained.`)
+      setNotice(`Removed ${mod.name}. Original backups and its configuration files were kept.`)
       setKeepEdits(false)
-      await refresh()
-    } catch (error) {
-      setError(errorMessage(error))
-    } finally { setBusy(false) }
+    } catch (error) { setError(errorMessage(error)) }
+    await recheck()
+    setBusy(false)
   }
 
   async function selectVersion(version: string) {
@@ -284,8 +421,9 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
       setVersions(remaining)
       setSelectedVersion(remaining[0]?.version ?? "")
       setNotice(`Removed version ${selectedVersion}.`)
-      await refresh()
-    } catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
+    } catch (error) { setError(errorMessage(error)) }
+    await recheck()
+    setBusy(false)
   }
 
   async function checkUpdate(mod: CatalogMod) {
@@ -326,28 +464,41 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
     } catch (error) { setError(errorMessage(error)) } finally { setReleasesBusy(false) }
   }
 
-  function reviewNextUpdate() {
-    const next = updateQueue.find((id) => updates[id]?.release)
-    if (!next) return
-    const remaining = updateQueue.filter((id) => id !== next)
-    setUpdateQueue(remaining)
-    sessionStorage.setItem("modmanager.update-queue", remaining.join(","))
-    const mod = mods.find((mod) => mod.id === next)
-    if (mod) { setUpdateAllOpen(false); openUpdate(mod) }
+  function openUpdateAll() {
+    const targets = selectedUpdates.map((mod) => ({ mod, update: updates[mod.id] }))
+    setError(null)
+    setNotice(null)
+    setUpdateTargets(targets)
+    setUpdateSelected(Object.fromEntries(targets.map(({ mod }) => [mod.id, true])))
+    setUpdateProgress({})
+  }
+
+  async function updateAll() {
+    const targets = (updateTargets ?? []).filter(({ mod }) => updateSelected[mod.id] && updateProgress[mod.id]?.status !== "staged")
+    setUpdating(true)
+    setBusy(true)
+    setError(null)
+    const staged = await stageUpdates(targets, { download: downloadGithub, inspect: (path) => inspectImport(path, "archive"), inspectLoader, decisions: getImportDecisions, stage: stageImport, discard: discardImport }, (id, progress) => setUpdateProgress((current) => ({ ...current, [id]: progress })))
+    if (staged) setNotice(`Staged ${staged} update(s). Use Deploy All to apply them.`)
+    await recheck()
+    setUpdating(false)
+    setBusy(false)
+    if (staged === targets.length) setUpdateTargets(null)
   }
 
   async function checkAll() {
       setBusy(true)
       setError(null)
       try {
-        const linked = mods.filter((mod) => mod.repository && mod.status !== "disabled")
+        const linked = mods.filter((mod) => mod.repository && mod.status !== "disabled" && (!selectedOnly || selection[mod.id]))
         const folders = await getFolderUpdates()
-        onFolderChanges(folders)
+        const relevant = Object.fromEntries(Object.entries(folders).filter(([id]) => !selectedOnly || selection[id]))
+        onFolderChanges(selectedOnly ? { ...Object.fromEntries(Object.entries(folderChanges).filter(([id]) => !selection[id])), ...relevant } : folders)
         const results = await Promise.allSettled(linked.map(async (mod) => [mod.id, await checkModUpdates(mod.id)] as const))
         const successes = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : [])
         const failures = results.flatMap((result) => result.status === "rejected" ? [errorMessage(result.reason)] : [])
         onUpdatesChecked(Object.fromEntries(successes))
-        setNotice(`${successes.filter(([, result]) => result.comparison === "newer" || result.comparison === "manual").length} repository update(s) and ${Object.values(folders).filter(folderHasChanges).length} folder change(s) to review.`)
+        setNotice(`${successes.filter(([, result]) => result.comparison === "newer" || result.comparison === "manual").length} repository update(s) and ${Object.values(relevant).filter(folderHasChanges).length} folder change(s) to review.`)
         if (failures.length) setError(failures.join("; "))
       } catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
   }
@@ -366,11 +517,12 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
 
   async function openDeployAll() {
     const request = ++deployRequest.current
+    setBulkScope(selectedOnly ? selectedMods.map((mod) => mod.id) : null)
     setDeployAllOpen(true)
     setDeployLoading(true)
     setBusy(true)
     setError(null)
-    const candidates = mods.filter((mod) => mod.status === "staged")
+    const candidates = mods.filter((mod) => mod.status === "staged" && (!selectedOnly || selection[mod.id]))
     setDeployPlans(candidates.map((mod) => ({ mod })))
     setDeploySelected({})
     setDeployApplied({})
@@ -416,17 +568,34 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
   }
 
   const enabledMods = mods.filter((mod) => mod.status === "enabled")
+  const disableCandidates = mods.filter((mod) => mod.status !== "disabled")
+  const selectedEnabled = disableCandidates.filter((mod) => selection[mod.id])
+  const selectedStaged = selectedMods.filter((mod) => mod.status === "staged")
+  const selectedDisabled = selectedMods.filter((mod) => mod.status === "disabled")
   const enabling = Boolean(plan && mods.find((mod) => mod.id === plan.modId)?.status === "disabled")
+  const toolbarButton = "h-7 px-1 text-xs min-[1250px]:px-2.5"
 
   return <Tooltip.Provider delayDuration={250}><div className="space-y-6">
-    {error && !plan && !deployAllOpen && !disableAllOpen && !editingMod && !sourceMod && !versionMod && !fileReview && !updateAllOpen && <div role="alert" className="rounded-xl border border-destructive/25 bg-destructive/10 px-4 py-3 text-sm text-destructive">{error}</div>}
+    {error && !plan && !deployAllOpen && !disableAllOpen && !editingMod && !sourceMod && !versionMod && !fileReview && !updateTargets && <div role="alert" className="rounded-xl border border-destructive/25 bg-destructive/10 px-4 py-3 text-sm text-destructive">{error}</div>}
     {notice && <div role="status" className="rounded-xl border border-theme-accent/20 bg-theme-accent/8 px-4 py-3 text-sm text-theme-accent-soft">{notice}</div>}
     {Object.keys(dependencyIssues).length > 0 && <div role="status" className="space-y-1 rounded-xl border border-amber-300/20 bg-amber-300/8 px-4 py-3 text-sm text-amber-100"><p className="font-medium">Deployment issues: missing or unavailable dependencies</p>{mods.filter((mod) => dependencyIssues[mod.id]?.length).map((mod) => <p key={mod.id} className="text-xs text-amber-100/80">{mod.name}: {dependencyIssues[mod.id].map((warning) => `${dependencyIssueLabel(warning)}: ${warning.id}`).join("; ")}. Open {mod.status === "disabled" ? "Enable" : mod.status === "enabled" ? "Versions" : "Deploy"} to review.</p>)}</div>}
     <Card className="border-white/7 bg-card/70">
-      <CardHeader className="gap-4 border-b border-white/6 sm:flex-row sm:items-center sm:justify-between">
-        <div><CardTitle>Mod Library</CardTitle><CardDescription>{loading ? "Loading..." : `${filtered.length} of ${mods.length} mods`}</CardDescription></div>
-        <div className="flex flex-wrap items-center gap-2"><div className="relative w-56"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input ref={searchInput} aria-label="Search mods" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search mods..." className="pl-9" /></div><select aria-label="Sort mods" value={sort} onChange={(event) => { const next = librarySort(event.target.value); setSort(next); localStorage.setItem("modmanager.library-sort", next) }} className="h-8 rounded-lg border border-input bg-card px-2 text-xs">{librarySorts.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select><Button variant="outline" disabled={busy || !mods.some((mod) => mod.status !== "disabled" && (mod.repository || mod.source === "folder"))} onClick={() => void checkAll()}>Check Updates</Button>{availableUpdates.length > 0 && <Button variant="outline" onClick={() => { const queue = availableUpdates.map((mod) => mod.id); setUpdateQueue(queue); sessionStorage.setItem("modmanager.update-queue", queue.join(",")); setUpdateAllOpen(true) }}>Update All ({availableUpdates.length})</Button>}{updateQueue.some((id) => updates[id]?.release && mods.find((mod) => mod.id === id)?.status !== "disabled") && <Button variant="outline" onClick={() => setUpdateAllOpen(true)}>Continue Updates ({updateQueue.filter((id) => updates[id]?.release && mods.find((mod) => mod.id === id)?.status !== "disabled").length})</Button>}<Button variant="outline" disabled={busy || !mods.some((mod) => mod.status === "staged")} onClick={() => void openDeployAll()}>Deploy All</Button><Button variant="outline" disabled={busy || enabledMods.length === 0} onClick={() => { setKeepEdits(false); setDisableFailures([]); setDisableProgress({ done: 0, total: 0 }); setDisableAllOpen(true) }}>Disable All</Button><Button variant="outline" disabled={busy || verifying || enabledMods.length === 0} onClick={() => void verifyFiles()}>{verifying ? "Verifying..." : "Verify Files"}</Button></div>
+      <CardHeader className="flex gap-2 border-b border-white/6 sm:flex-row sm:items-center sm:justify-between">
+        <div className="shrink-0"><CardTitle>Mod Library</CardTitle><CardDescription>{loading ? "Loading..." : `${filtered.length} of ${mods.length} mods`}</CardDescription></div>
+        <div data-library-toolbar className="flex min-w-0 flex-1 flex-nowrap items-center gap-[3px] overflow-x-auto py-1 min-[1250px]:gap-2">
+          <div className="relative w-20 shrink-0 min-[1250px]:w-44"><Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" /><Input ref={searchInput} aria-label="Search mods" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search..." className="h-7 pl-7 text-xs" /></div>
+          <select aria-label="Sort mods" title={librarySorts.find((option) => option.value === sort)?.label} value={sort} style={{ width: `${Math.max(64, (librarySorts.find((option) => option.value === sort)?.label.length ?? 0) * 6 + 32)}px` }} onChange={(event) => { const next = librarySort(event.target.value); setSort(next); localStorage.setItem("modmanager.library-sort", next) }} className="h-7 shrink-0 rounded-lg border border-input bg-card px-1 text-xs">{librarySorts.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
+          <select aria-label="Filter mods" value={filter} onChange={(event) => setFilter(libraryFilters.find((option) => option.value === event.target.value)?.value ?? "all")} className="h-7 w-[72px] shrink-0 rounded-lg border border-input bg-card px-1 text-xs">{libraryFilters.map((option) => <option key={option.value} value={option.value}>{option.value === "all" ? "All mods" : option.label}</option>)}</select>
+          <Button variant="outline" size="xs" className={`${toolbarButton} ml-auto`} title="Check updates" disabled={busy || !mods.some((mod) => mod.status !== "disabled" && (mod.repository || mod.source === "folder"))} onClick={() => void checkAll()} aria-label="Check Updates">Check</Button>
+          {(selectedOnly ? selectedUpdates.length > 0 : availableUpdates.length > 0) && <Button variant="outline" size="xs" className={toolbarButton} title={selectedOnly ? "Update selected mods" : "Update all mods"} aria-label={selectedOnly ? `Update Selected (${selectedUpdates.length})` : `Update All (${availableUpdates.length})`} disabled={busy} onClick={openUpdateAll}>{selectedOnly ? <>Update<span className="hidden min-[1250px]:inline"> ({selectedUpdates.length})</span></> : `Update All (${availableUpdates.length})`}</Button>}
+          <Button variant="outline" size="xs" className={toolbarButton} title={selectedOnly ? "Deploy selected mods" : "Deploy all staged mods"} aria-label={selectedOnly ? `Deploy Selected (${selectedStaged.length})` : "Deploy All"} disabled={busy || !(selectedOnly ? selectedStaged.length : mods.some((mod) => mod.status === "staged"))} onClick={() => void openDeployAll()}>{selectedOnly ? <>Deploy<span className="hidden min-[1250px]:inline"> ({selectedStaged.length})</span></> : "Deploy All"}</Button>
+          {((selectedOnly ? selectedDisabled.length > 0 : (enabledMods.length === 0 && mods.some((mod) => mod.status === "disabled"))) || enableProgress) && <Button variant="outline" size="xs" className={toolbarButton} title={selectedOnly ? "Enable selected mods" : "Enable all disabled mods"} aria-label={enableProgress ? `Enabling... ${enableProgress.done}/${enableProgress.total}` : selectedOnly ? `Enable Selected (${selectedDisabled.length})` : "Enable All"} disabled={busy} onClick={() => void enableAll()}>{enableProgress ? `Enabling ${enableProgress.done}/${enableProgress.total}` : selectedOnly ? <>Enable<span className="hidden min-[1250px]:inline"> ({selectedDisabled.length})</span></> : "Enable All"}</Button>}
+          {((!selectedOnly && disableCandidates.length > 0) || (selectedOnly && selectedEnabled.length > 0)) && <Button variant="outline" size="xs" className={toolbarButton} title={selectedOnly ? "Disable selected mods" : "Disable all enabled or staged mods"} aria-label={selectedOnly ? `Disable Selected (${selectedEnabled.length})` : "Disable All"} disabled={busy || !(selectedOnly ? selectedEnabled.length : disableCandidates.length)} onClick={() => { setBulkScope(selectedOnly ? selectedMods.map((mod) => mod.id) : null); setKeepEdits(false); setDisableFailures([]); setDisableProgress({ done: 0, total: 0 }); setDisableAllOpen(true) }}>{selectedOnly ? <>Disable<span className="hidden min-[1250px]:inline"> ({selectedEnabled.length})</span></> : "Disable All"}</Button>}
+          {selectedOnly && <Button variant="outline" size="xs" className={toolbarButton} title="Remove selected mods" aria-label={`Remove Selected (${selectedMods.length})`} disabled={busy} onClick={() => void removeSelected()}>Remove<span className="hidden min-[1250px]:inline"> ({selectedMods.length})</span></Button>}
+          <Button variant="outline" size="xs" className={toolbarButton} title="Verify deployed files" aria-label={verifying ? "Verifying..." : "Verify Files"} disabled={busy || verifying || enabledMods.length === 0} onClick={() => void verifyFiles()}>{verifying ? "Verifying" : "Verify"}</Button>
+        </div>
       </CardHeader>
+      {selectedOnly && <div className="flex items-center gap-3 border-b border-white/6 px-4 py-2 text-xs text-muted-foreground"><span role="status">{selectedMods.length} mod(s) selected</span><Button size="sm" variant="ghost" disabled={busy} onClick={() => { selectionAnchor.current = null; setSelection({}) }}>Clear selection</Button></div>}
       <HorizontalScrollHint target={tableScroll} label="Scroll horizontally for more columns and mod actions." />
       <CardContent ref={tableScroll} data-scroll-overlay="library-table" className="overflow-x-auto p-0">
         {filtered.length > 0 && <LibraryTable
@@ -436,23 +605,27 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
           folderChanges={folderChanges}
           verification={verification}
           dependencyIssues={dependencyIssues}
+          selected={selection}
+          onSelect={selectMods}
           onOpenSource={(url) => void openSource(url)}
+          onOpenFolder={(mod, source) => void openFolder(mod, source)}
           onReviewFolder={reviewFolder}
           onUpdate={openUpdate}
-          onDeploy={(mod) => void review(mod)}
+          onDeploy={(mod) => void (mod.status === "disabled" ? enable(mod) : deploy(mod))}
           onReviewFiles={(mod) => void openFileReview(mod)}
           onEdit={openEdit}
           onVersions={(mod) => void showVersions(mod)}
           onDisable={(mod) => void disable(mod)}
           onRemove={(mod) => void remove(mod)}
         />}
-        {!loading && filtered.length === 0 && <div className="py-16 text-center"><Boxes className="mx-auto mb-3 size-7 text-muted-foreground" /><p className="text-sm font-medium">{mods.length ? "No matching mods" : "No mods staged yet"}</p><p className="mt-1 text-xs text-muted-foreground">{mods.length ? "Try another name, ID, or source." : "Use Add Mod to stage your first mod."}</p>{query && <Button className="mt-3" variant="outline" onClick={() => setQuery("")}>Clear Search</Button>}</div>}
+        {!loading && filtered.length === 0 && <div className="py-16 text-center"><Boxes className="mx-auto mb-3 size-7 text-muted-foreground" /><p className="text-sm font-medium">{mods.length ? "No matching mods" : "No mods staged yet"}</p><p className="mt-1 text-xs text-muted-foreground">{mods.length ? "Try another name, ID, source, or filter." : "Use Add Mod to stage your first mod."}</p>{(query || filter !== "all") && <Button className="mt-3" variant="outline" onClick={() => { setQuery(""); setFilter("all") }}>{filter === "all" ? "Clear Search" : "Clear Search and Filters"}</Button>}</div>}
       </CardContent>
     </Card>
     <DisableAllDialog
       open={disableAllOpen}
       mods={mods}
-      enabledCount={enabledMods.length}
+      selectedOnly={Boolean(bulkScope)}
+      enabledCount={scoped(disableCandidates).length}
       error={error}
       disabling={disabling}
       progress={disableProgress}
@@ -462,12 +635,21 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
       onConfirm={() => void disableAll()}
       onClose={() => { setKeepEdits(false); setDisableAllOpen(false) }}
     />
-    <Modal open={updateAllOpen} title="Update All Mods" description="Review each selected update before staging it." onClose={() => setUpdateAllOpen(false)}>
-      <div className="space-y-2">{availableUpdates.map((mod) => <label key={mod.id} className="flex items-center gap-2 rounded-lg border border-white/8 p-2 text-sm"><Checkbox checked={updateQueue.includes(mod.id)} onChange={(event) => { const next = event.target.checked ? [...new Set([...updateQueue, mod.id])] : updateQueue.filter((id) => id !== mod.id); setUpdateQueue(next); sessionStorage.setItem("modmanager.update-queue", next.join(",")) }} />{mod.name} · {updates[mod.id].release?.tag}</label>)}{availableUpdates.length === 0 && <p className="text-sm text-muted-foreground">No updates available.</p>}</div>
-      <div className="mt-4 flex justify-end"><Button disabled={!updateQueue.some((id) => updates[id]?.release)} onClick={reviewNextUpdate}>Review Next Update</Button></div>
-    </Modal>
+    {updateTargets && <UpdateAllDialog
+      targets={updateTargets}
+      selectedOnly={selectedOnly}
+      selected={updateSelected}
+      progress={updateProgress}
+      running={updating}
+      error={error}
+      onSelect={(selection) => setUpdateSelected((current) => ({ ...current, ...selection }))}
+      onReview={(mod) => { setUpdateTargets(null); openUpdate(mod) }}
+      onUpdate={() => void updateAll()}
+      onClose={() => setUpdateTargets(null)}
+    />}
     <DeployAllDialog
       open={deployAllOpen}
+      selectedOnly={Boolean(bulkScope)}
       plans={deployPlans}
       selected={deploySelected}
       applied={deployApplied}
@@ -494,7 +676,7 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
       onClose={() => setEditingMod(null)}
     />}
     {sourceMod && <Modal open title={`Update: ${sourceMod.name}`} description="Review a release before downloading it." onClose={() => setSourceMod(null)}><div className="space-y-3">{update && <p className="text-xs text-muted-foreground">{update.comparison === "manual" ? "The release tag is not semantic; review it manually." : update.comparison === "newer" ? "A newer release is available." : update.comparison === "same" ? "This release matches the current version." : update.comparison === "older" ? "This release is older than the current version." : "No stable release found."}</p>}{update?.release && <><div className="flex flex-wrap items-center gap-3"><label className="flex items-center gap-2 text-xs"><span>Release version</span><select aria-label="Release version" value={update.release.tag} disabled={releasesBusy} onChange={(event) => { const selected = releases.find((release) => release.tag === event.target.value); if (selected) setUpdate((current) => current ? { ...current, release: selected } : current) }} className="h-8 rounded-lg border border-input bg-card px-2 text-xs">{releases.map((release) => <option key={release.tag} value={release.tag}>{release.tag}{release.prerelease ? " (prerelease)" : ""}</option>)}</select></label><label className="flex items-center gap-2 text-xs"><Checkbox checked={includePrereleases} disabled={releasesBusy} onChange={(event) => { setIncludePrereleases(event.target.checked); void loadReleases(sourceMod.id, event.target.checked) }} />Include prereleases</label></div><GithubRelease key={update.release.url} release={update.release} busy={busy} onDownload={(asset) => void downloadUpdate(asset)} /></>}</div></Modal>}
-    {versionMod && <Modal open title={`Versions: ${versionMod.name}`} description="Choose a staged version to review or remove. Versions are immutable." onClose={() => { if (!busy) setVersionMod(null) }}><div className="space-y-3"><div className="flex gap-2"><select aria-label="Staged version" value={selectedVersion} onChange={(event) => void selectVersion(event.target.value)} className="h-8 rounded-lg border border-input bg-card px-2 text-xs">{versions.map((version) => <option key={version.version} value={version.version}>{version.version} · {statusLabel(version.status)}</option>)}</select><Button variant="outline" disabled={busy || !selectedVersion} onClick={() => void review(versionMod, selectedVersion)}>Review selected version</Button><Button variant="outline" disabled={busy || !selectedVersion} onClick={() => void openFileReview(versionMod, selectedVersion)}>Review / reset staging</Button><Button variant="destructive" disabled={busy || versions.length <= 1 || versions.find((version) => version.version === selectedVersion)?.status === "enabled"} title={versions.length <= 1 ? "Keep at least one version; use Remove Mod to remove the entire mod." : "Disable or switch away from this version before removing it."} onClick={() => void deleteVersion()}>Remove Version</Button></div></div></Modal>}
+    {versionMod && <Modal open title={`Versions: ${versionMod.name}`} description="Choose a staged version to deploy or remove. Versions are immutable." onClose={() => { if (!busy) setVersionMod(null) }}><div className="space-y-3"><div className="flex gap-2"><select aria-label="Staged version" value={selectedVersion} onChange={(event) => void selectVersion(event.target.value)} className="h-8 rounded-lg border border-input bg-card px-2 text-xs">{versions.map((version) => <option key={version.version} value={version.version}>{version.version} · {statusLabel(version.status)}</option>)}</select><Button variant="outline" disabled={busy || !selectedVersion} onClick={() => void deploy(versionMod, selectedVersion)}>Deploy selected version</Button><Button variant="outline" disabled={busy || !selectedVersion} onClick={() => void openFileReview(versionMod, selectedVersion)}>Review / reset staging</Button><Button variant="destructive" disabled={busy || versions.length <= 1 || versions.find((version) => version.version === selectedVersion)?.status === "enabled"} title={versions.length <= 1 ? "Keep at least one version; use Remove Mod to remove the entire mod." : "Disable or switch away from this version before removing it."} onClick={() => void deleteVersion()}>Remove Version</Button></div></div></Modal>}
     {fileReview && <FileReviewDialog
       mod={fileReview.mod}
       version={fileReview.version}
@@ -504,7 +686,7 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
       deploymentIssues={verification[fileReview.mod.id] ?? []}
       stagingIssues={stagingIssues}
       onReset={() => void resetFiles()}
-      onReviewDeployment={() => { setFileReview(null); void review(fileReview.mod, fileReview.version) }}
+      onReviewDeployment={() => { setFileReview(null); void deploy(fileReview.mod, fileReview.version) }}
       onClose={() => setFileReview(null)}
     />}
     {plan && <DeploymentReviewDialog
