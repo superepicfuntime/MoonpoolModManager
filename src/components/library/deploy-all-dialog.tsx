@@ -23,13 +23,14 @@ type DeployAllDialogProps = {
   planning: boolean
   progress: { done: number; total: number }
   busy: boolean
+  selectedOnly?: boolean
   onSelect: (selection: Record<string, boolean>) => void
   onReview: (mod: CatalogMod) => void
   onDeploy: () => void
   onClose: () => void
 }
 
-export function DeployAllDialog({ open, plans, selected, applied, errors, error, planning, progress, busy, onSelect, onReview, onDeploy, onClose }: DeployAllDialogProps) {
+export function DeployAllDialog({ open, plans, selected, applied, errors, error, planning, progress, busy, selectedOnly = false, onSelect, onReview, onDeploy, onClose }: DeployAllDialogProps) {
   const ready = plans.filter((item) => !deployConflict(item) && !applied[item.mod.id])
   const selectedCount = ready.filter((item) => selected[item.mod.id]).length
   const allSelected = ready.length > 0 && selectedCount === ready.length
@@ -44,7 +45,7 @@ export function DeployAllDialog({ open, plans, selected, applied, errors, error,
     return <span className="text-xs text-muted-foreground">Ready</span>
   }
 
-  return <Modal open={open} title="Deploy All Mods" description="Select staged mods. Review conflicts individually." onClose={() => { if (!busy || planning) onClose() }}>
+  return <Modal open={open} title={selectedOnly ? "Deploy Selected Mods" : "Deploy All Mods"} description="Select staged mods. Review conflicts individually." onClose={() => { if (!busy || planning) onClose() }}>
     {error && <p role="alert" className="mb-3 text-sm text-destructive">{error}</p>}
     {planning && <div role="status" className="mb-3 flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle className="size-4 animate-spin text-theme-accent" />Planning deployments… {progress.done}/{progress.total}</div>}
     {!planning && ready.length > 0 && <label className="mb-3 flex items-center gap-2 text-sm">

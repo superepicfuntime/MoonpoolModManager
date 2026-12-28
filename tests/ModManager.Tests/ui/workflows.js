@@ -28,24 +28,236 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Clear Search").click()
       await row("Base Mod").waitFor()
     },
+    async "library selection supports filtered select all and scoped bulk actions"() {
+      await library()
+      await row("Active Mod").getByRole("checkbox").check()
+      await seen("1 mod(s) selected")
+      check(await button("Remove Selected (1)").isEnabled(), "selected removal")
+      await button("Disable Selected (1)").click()
+      await button("Disable 1 Mod(s)", dialog()).click()
+      await seen("Disabled 1 mod(s). Staged versions were retained.")
+      equal((await calls("disable_mod")).map((call) => call.modId), ["active"], "only selected mod disabled")
+      await button("Clear selection").click()
+      await page.getByLabel("Search mods").fill("Base")
+      await page.getByRole("checkbox", { name: "Select all visible mods" }).check()
+      await seen("1 mod(s) selected")
+      await page.getByLabel("Search mods").fill("")
+      await row("Addon Mod").getByRole("checkbox").check()
+      check(await page.getByRole("checkbox", { name: "Select all visible mods" }).evaluate((input) => input.indeterminate), "partial selection")
+      await button("Deploy Selected (2)").click()
+      equal(await dialog().getByRole("checkbox").count(), 3, "selection limits the deployment plans")
+      await button("Deploy Selected", dialog()).click()
+      await seen("Selected mods deployed.")
+      equal((await calls("apply_deployment")).map((call) => call.request.modId), ["base", "addon"], "selected dependency order")
+    },
+    async "library action buttons fit one row at the minimum window width"() {
+      await page.setViewportSize({ width: 1040, height: 800 })
+      await library()
+      equal(await button("Update All (1)").innerText(), "Update All (1)", "global update label")
+      equal(await button("Deploy All").innerText(), "Deploy All", "global deploy label")
+      equal(await button("Disable All").innerText(), "Disable All", "global disable label")
+      await page.getByRole("checkbox", { name: "Select all visible mods" }).check()
+      const toolbar = page.locator("[data-library-toolbar]")
+      await toolbar.waitFor()
+      const geometry = await toolbar.evaluate((element) => {
+        const rect = (item) => { const { left, right, top, bottom } = item.getBoundingClientRect(); return { left, right, top, bottom } }
+        return { toolbar: rect(element), items: [...element.children].map(rect), scroll: element.scrollWidth, width: element.clientWidth }
+      })
+      equal(geometry.items.length, 10, "search, sort, filter and all seven actions")
+      check(geometry.items.every((item) => Math.abs(item.top - geometry.items[0].top) <= 3), "controls stay in a single row")
+      check(geometry.items.every((item) => item.left >= geometry.toolbar.left && item.right <= geometry.toolbar.right + 1), `controls fit without clipping: ${JSON.stringify({ width: geometry.toolbar.right - geometry.toolbar.left, overflow: geometry.scroll - geometry.width, last: geometry.items.at(-1).right - geometry.toolbar.right })}`)
+      check(geometry.scroll <= geometry.width + 1, "toolbar has no horizontal overflow")
+      check(await button("Remove Selected (6)").isEnabled(), "compact labels remain accessible")
+    },
+    async "library actions align right after sorting with space on wide windows"() {
+      await page.setViewportSize({ width: 1440, height: 800 })
+      await library()
+      const toolbar = page.locator("[data-library-toolbar]")
+      const geometry = await toolbar.evaluate((element) => {
+        const rect = (item) => { const { left, right } = item.getBoundingClientRect(); return { left, right } }
+        const [search, sort, filter, check, ...actions] = [...element.children]
+        return { toolbar: rect(element), search: rect(search), sort: rect(sort), filter: rect(filter), check: rect(check), last: rect(actions.at(-1)) }
+      })
+      check(geometry.search.left - geometry.toolbar.left < 2, "search starts at the left of the toolbar")
+      check(geometry.check.left - geometry.filter.right > 50, "free space separates sorting and actions")
+      check(geometry.toolbar.right - geometry.last.right < 2, "actions align to the right edge")
+    },
+    async "sort labels expand instead of clipping when space is available"() {
+      await page.setViewportSize({ width: 1150, height: 800 })
+      await library()
+      const sort = page.getByRole("combobox", { name: "Sort mods" })
+      for (const value of ["default", "date-newest", "date-oldest", "updates"]) {
+        await sort.selectOption(value)
+        const width = await sort.evaluate((element) => {
+          const style = getComputedStyle(element)
+          const canvas = document.createElement("canvas")
+          const context = canvas.getContext("2d")
+          context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`
+          return { width: element.clientWidth, text: context.measureText(element.selectedOptions[0].text).width }
+        })
+        check(width.width - width.text > 24, `sort label fits with room for the arrow: ${JSON.stringify(width)}`)
+      }
+    },
+    async "staged mods can be disabled without deploying them"() {
+      await library()
+      await button("Disable", row("Base Mod")).click()
+      await seen("Disabled Base Mod. Staged versions were retained.")
+      equal((await calls("disable_mod"))[0], { modId: "base", keepEdits: false }, "staged mod disabled directly")
+      equal(await calls("apply_deployment"), [], "no deployment was needed")
+      check(await button("Enable", row("Base Mod")).isEnabled(), "disabled mod can be enabled")
+    },
+    async "library filters combine with search and preserve selections"() {
+      await library()
+      const filters = page.getByRole("combobox", { name: "Filter mods" })
+      const choose = (name) => filters.selectOption({ label: name })
+      const visible = () => page.locator("tbody tr").evaluateAll((rows) => rows.map((row) => row.querySelector("td:nth-child(2)").textContent))
+      await choose("Updates")
+      equal(await visible(), ["Active Mod", "Folder Mod"], "repository and folder changes")
+      await choose("Staged")
+      equal(await visible(), ["Addon Mod", "Base Mod", "Conflict Mod"], "staged mods")
+      await row("Base Mod").getByRole("checkbox").check()
+      await choose("Enabled")
+      equal(await visible(), ["Active Mod", "Folder Mod"], "enabled mods")
+      await choose("Disabled")
+      equal(await visible(), ["Off Mod"], "disabled mods")
+      await choose("Issues")
+      equal(await visible(), ["Addon Mod", "Folder Mod"], "dependency and deployed issues")
+      await page.getByLabel("Search mods").fill("missing")
+      await seen("No matching mods")
+      await button("Clear Search and Filters").click()
+      check(await row("Base Mod").getByRole("checkbox").isChecked(), "filters preserve existing selection")
+      equal(await visible(), ["Active Mod", "Addon Mod", "Folder Mod", "Base Mod", "Conflict Mod", "Off Mod"], "clear restores all mods")
+    },
+    async "folder actions open the version and source without selecting a row"() {
+      await library()
+      await button("Open staged folder", row("Active Mod")).click()
+      equal((await calls("open_mod_folder"))[0], { modId: "active", version: "1.0.0", source: false }, "staged folder")
+      await button("Open source folder", row("Folder Mod")).click()
+      equal((await calls("open_mod_folder"))[1], { modId: "folder", version: "1.0.0", source: true }, "source folder")
+      check(!await row("Active Mod").getByRole("checkbox").isChecked() && !await row("Folder Mod").getByRole("checkbox").isChecked(), "opening does not select")
+      await mock({ failures: { open_mod_folder: "folder is unavailable" } })
+      await button("Open staged folder", row("Base Mod")).click()
+      await seen("folder is unavailable")
+    },
+    async "GitHub links clean releases and tracking parameters before checking or saving"() {
+      await button("Add Mod", page.getByRole("navigation")).click()
+      const repository = page.getByRole("textbox", { name: "Git repository" })
+      await repository.fill("https://github.com/ILemonsU/AirPods-Max-VI/releases")
+      await button("Check stable release").click()
+      equal((await calls("check_repository"))[0], { repository: "ILemonsU/AirPods-Max-VI" }, "repository from releases page")
+      equal(await repository.inputValue(), "ILemonsU/AirPods-Max-VI", "cleaned field")
+      await library()
+      await button("Edit", row("Base Mod")).click()
+      await dialog().getByRole("textbox", { name: "Git repository" }).fill("https://github.com/ILemonsU/AirPods-Max-VI?ref=gtamods")
+      await button("Save changes", dialog()).click()
+      equal((await calls("save_mod_edit"))[0].edit.repository, "ILemonsU/AirPods-Max-VI", "cleaned saved repository")
+      equal(await dialog().getByRole("textbox", { name: "Git repository" }).inputValue(), "ILemonsU/AirPods-Max-VI", "cleaned edit field")
+    },
+    async "selected removal confirms once and continues after a failure"() {
+      await library()
+      await row("Off Mod").getByRole("checkbox").check()
+      await row("Base Mod").getByRole("checkbox").check()
+      await mock({ failures: { remove_mod: { off: "file in use" } } })
+      await button("Remove Selected (2)").click()
+      await seen("Off Mod: file in use")
+      equal((await calls("remove_mod")).map((call) => call.modId), ["base", "off"], "all selected mods attempted")
+      equal((await calls("plugin:dialog|message")).length, 1, "one confirmation")
+      await row("Base Mod").waitFor({ state: "detached" })
+    },
+    async "clicking a Library row toggles selection without intercepting buttons or links"() {
+      await library()
+      const active = row("Active Mod")
+      const selection = active.getByRole("checkbox")
+      await active.getByText("Active Mod", { exact: true }).click()
+      check(await selection.isChecked(), "the name selects the row")
+      await active.getByText("1.0.0", { exact: true }).click()
+      check(!await selection.isChecked(), "the version toggles the row off")
+      await active.getByText("Deployed", { exact: true }).click()
+      check(await selection.isChecked(), "the status selects the row")
+      await active.getByRole("link", { name: "GitHub" }).click()
+      check(await selection.isChecked(), "the source link does not toggle selection")
+      equal((await calls("plugin:opener|open_url")).length, 1, "source link still opens")
+      await button("Edit", active).click()
+      await dialog().waitFor()
+      await page.keyboard.press("Escape")
+      check(await selection.isChecked(), "row buttons do not toggle selection")
+      await selection.click()
+      check(!await selection.isChecked(), "the checkbox itself toggles just once")
+      await selection.focus()
+      await page.keyboard.press("Space")
+      check(await selection.isChecked(), "keyboard selection still works")
+      await active.getByText("Active Mod", { exact: true }).click()
+      check(!await selection.isChecked(), "the row toggles off again")
+    },
+    async "shift clicking Library rows and checkboxes selects ranges in visible sort order"() {
+      await library()
+      await page.getByLabel("Sort mods").selectOption("name")
+      const selection = (name) => row(name).getByRole("checkbox")
+      const click = (name, shiftKey = false) => row(name).getByText(name, { exact: true }).click({ modifiers: shiftKey ? ["Shift"] : [] })
+      await click("Active Mod")
+      await click("Base Mod", true)
+      check(await selection("Active Mod").isChecked() && await selection("Addon Mod").isChecked() && await selection("Base Mod").isChecked(), "forward range includes endpoints and intermediate rows")
+      await click("Active Mod", true)
+      check(await selection("Addon Mod").isChecked() && await selection("Base Mod").isChecked(), "moving the range endpoint does not clear prior selections")
+      await button("Clear selection").click()
+      await selection("Folder Mod").click()
+      await selection("Base Mod").click({ modifiers: ["Shift"] })
+      equal(await Promise.all(["Base Mod", "Conflict Mod", "Folder Mod"].map((name) => selection(name).isChecked())), [true, true, true], "checkbox range works in reverse")
+      check(!await selection("Addon Mod").isChecked() && !await selection("Off Mod").isChecked(), "outside reverse range remains unselected")
+      await button("Clear selection").click()
+      await click("Active Mod", true)
+      check(await selection("Active Mod").isChecked(), "shift with no anchor selects just the target")
+      await page.getByLabel("Search mods").fill("Mod")
+      await page.getByLabel("Search mods").fill("Off")
+      await click("Off Mod", true)
+      check(await selection("Off Mod").isChecked(), "an anchor outside filtered results falls back to the target")
+      await page.getByLabel("Search mods").fill("")
+      await button("Clear selection").click()
+      await click("Active Mod")
+      await click("Base Mod", true)
+      check(await selection("Addon Mod").isChecked(), "a new ordinary click establishes a new anchor")
+    },
+    async "Moonpool checks, verifies, and installs an update from Settings"() {
+      await button("Settings").click()
+      await button("Check for Moonpool updates").click()
+      await seen("Moonpool is up to date.")
+      await mock({ appUpdate: { version: "9.0.0", url: "https://github.com/superepicfuntime/MoonpoolModManager/releases/tag/v9.0.0", asset: { id: 1, name: "Moonpool_9.0.0_x64-portable.exe", size: 100 }, checksums: { id: 2, name: "SHA256SUMS.txt", size: 70 } } })
+      await button("Check for Moonpool updates").click()
+      await seen("Moonpool 9.0.0 is available")
+      await mock({ failures: { download_app_update: "checksum mismatch" } })
+      await button("Download update").click()
+      await seen("checksum mismatch")
+      await mock({ failures: {} })
+      await button("Download update").click()
+      await seen("Download verified. Restart to install the update.")
+      await button("Restart and install").click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "install_app_update"))
+      equal((await calls("install_app_update"))[0], { version: "9.0.0" }, "install version")
+    },
     async "rows offer only the actions valid for their status"() {
       await library()
       await button("Review deployed changes", row("Folder Mod")).waitFor()
       const actions = (name) => row(name).getByRole("button").evaluateAll((items) => items.map((item) => item.getAttribute("aria-label")))
-      equal(await actions("Active Mod"), ["Update to v1.1.0", "Edit", "Versions", "Disable", "Remove"], "deployed mod")
-      equal(await actions("Base Mod"), ["Deploy", "Edit", "Versions", "Remove"], "staged mod")
-      equal(await actions("Off Mod"), ["Edit", "Versions", "Enable", "Remove"], "disabled mod")
+      equal(await actions("Active Mod"), ["Update to v1.1.0", "Edit", "Versions", "Open staged folder", "Disable", "Remove"], "deployed mod")
+      equal(await actions("Base Mod"), ["Deploy", "Edit", "Versions", "Open staged folder", "Disable", "Remove"], "staged mod")
+      equal(await actions("Off Mod"), ["Edit", "Versions", "Open staged folder", "Enable", "Remove"], "disabled mod")
       await button("Edit", row("Folder Mod")).hover()
       const tooltip = page.locator("[data-radix-popper-content-wrapper] > div")
       await tooltip.waitFor()
       equal(await tooltip.evaluate((element) => getComputedStyle(element).backgroundColor), "rgb(32, 41, 54)", "tooltip uses the dark theme")
-      equal(await actions("Folder Mod"), ["Review source changes", "Review deployed changes", "Edit", "Versions", "Disable", "Remove"], "folder mod")
+      equal(await actions("Folder Mod"), ["Open source folder", "Review source changes", "Review deployed changes", "Edit", "Versions", "Open staged folder", "Disable", "Remove"], "folder mod")
     },
-    async "status badges wrap after two per row"() {
+    async "status badges use compact indicators without wrapping"() {
       await library()
       const rows = (name) => row(name).locator('[data-slot="badge"]').evaluateAll((badges) => Object.values(Object.groupBy(badges, (badge) => Math.round(badge.getBoundingClientRect().top))).map((group) => group.length))
-      await row("Folder Mod").getByText("Dependency Issue").waitFor()
-      equal(await rows("Folder Mod"), [2, 2], "four badges")
+      await row("Folder Mod").getByRole("img", { name: "Dependency Issue" }).waitFor()
+      equal(await rows("Folder Mod"), [4], "four badges stay in a single row")
+      const update = row("Folder Mod").getByRole("img", { name: "Update Available" })
+      equal(await update.count(), 1, "folder changes use the generic update badge")
+      equal(await row("Folder Mod").getByRole("img", { name: "Source folder changed" }).count(), 0, "old folder badge is gone")
+      await update.focus()
+      await seen("Changed: folder.asi")
+      check(await row("Folder Mod").getByText("Deployed", { exact: true }).isVisible(), "deployment status remains primary")
       equal(await rows("Active Mod"), [2], "two badges")
       equal(await rows("Off Mod"), [1], "one badge")
       const overlaps = await page.locator('td:has([data-slot="badge"])').evaluateAll((cells) => cells.filter((cell) => {
@@ -53,6 +265,27 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
         return items.some((a, index) => items.slice(index + 1).some((b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1))
       }).map((cell) => cell.textContent))
       equal(overlaps, [], "overlapping badges")
+    },
+    async "compact status indicators keep the Library within the minimum window width"() {
+      await page.setViewportSize({ width: 1040, height: 800 })
+      await library()
+      const status = row("Folder Mod").locator("td:nth-child(5)")
+      const statusWidth = (await status.boundingBox()).width
+      check(statusWidth < 180, `status column remains compact: ${statusWidth}`)
+      const table = page.locator('[data-scroll-overlay="library-table"]')
+      const overflow = await table.evaluate((element) => ({ width: element.clientWidth, scroll: element.scrollWidth, cells: [...element.querySelectorAll("thead th")].map((cell) => cell.getBoundingClientRect().width) }))
+      check(overflow.scroll <= overflow.width + 1, `table does not need horizontal scrolling: ${JSON.stringify(overflow)}`)
+    },
+    async "folder updates share a single generic badge and folder errors stay distinct"() {
+      await library()
+      await page.evaluate(() => { const state = window.__MOCK__; state.updates.folder = { ...state.updates.active, repository: "owner/folder" }; state.mods.find((mod) => mod.id === "folder").repository = "owner/folder" })
+      await button("Disable", row("Active Mod")).click()
+      const badge = row("Folder Mod").getByRole("img", { name: "Update Available" })
+      equal(await badge.count(), 1, "a folder and repository update show one badge")
+      await page.evaluate(() => { window.__MOCK__.folders.folder = { ...window.__MOCK__.folders.folder, error: "source path is unavailable" } })
+      await button("Check Updates").click()
+      await row("Folder Mod").getByRole("img", { name: "Source folder unavailable" }).waitFor()
+      equal(await row("Folder Mod").getByRole("img", { name: "Update Available" }).count(), 1, "repository update is still visible")
     },
     async "conflicts must be resolved before a deployment applies"() {
       await library()
@@ -82,15 +315,68 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await seen("Selected mods deployed.")
       equal((await calls("apply_deployment")).map((call) => call.request.modId), ["base", "addon", "addon"], "retry order")
     },
-    async "a failed deployment keeps its review open with the error"() {
+    async "update all stages every selected mod and offers review for failures"() {
+      await library()
+      await page.evaluate(() => {
+        const state = window.__MOCK__
+        for (const id of ["base", "off"]) state.updates[id] = { ...state.updates.active, repository: `owner/${id}` }
+        for (const id of ["base", "conflict"]) state.mods.find((mod) => mod.id === id).repository = `owner/${id}`
+        state.updates.conflict = { ...state.updates.active, repository: "owner/conflict" }
+        state.failures = { stage_import: { base: "that version is already staged" } }
+      })
+      await button("Disable", row("Folder Mod")).click()
+      await button("Update All (3)").click()
+      await button("Update 3 Mod(s)", dialog()).click()
+      await seen("that version is already staged", dialog())
+      equal((await calls("stage_import")).map((call) => call.request.id), ["active", "base", "conflict"], "attempted updates")
+      equal(await dialog().getByText("Staged 1.1.0").count(), 2, "staged updates")
+      await button("Review", dialog()).click()
+      await dialog().getByRole("heading", { name: "Update: Base Mod" }).waitFor()
+    },
+    async "enabling skips the review unless a file conflicts"() {
+      await library()
+      await button("Enable", row("Off Mod")).click()
+      await seen("Enabled Off Mod 1.0.0.")
+      equal(await dialog().count(), 0, "review dialogs")
+      equal((await calls("apply_deployment"))[0].request, { modId: "off", version: "1.0.0", resolutions: [] }, "enabled mod")
+      await page.evaluate(() => { const state = window.__MOCK__; state.plans.off = state.plans.conflict })
+      await button("Disable", row("Off Mod")).click()
+      await button("Enable", row("Off Mod")).click()
+      await dialog().getByLabel("Resolution for plugins/conflict.asi").waitFor()
+      equal((await calls("apply_deployment")).length, 1, "conflicts are not applied")
+    },
+    async "enable all replaces disable all when nothing is enabled"() {
+      await library()
+      check(await button("Disable All").isEnabled(), "disable all should be offered first")
+      await page.evaluate(() => { const state = window.__MOCK__; for (const mod of state.mods) mod.status = "disabled"; state.updates = {} })
+      await button("Remove", row("Conflict Mod")).click()
+      await button("Enable All").click()
+      await seen("Enabled 5 mod(s).")
+      equal((await calls("apply_deployment")).map((call) => call.request.modId), ["active", "base", "addon", "folder", "off"], "dependency order")
+      check(await button("Disable All").isEnabled(), "disable all should return")
+    },
+    async "a failed action still rechecks the library"() {
+      await library()
+      const count = async () => (await Promise.all(["list_mods", "verify_deployments", "get_dependency_issues", "get_cached_updates"].map(calls))).map((items) => items.length)
+      await page.waitForTimeout(200)
+      const before = await count()
+      await mock({ failures: { disable_mod: "the file is in use" } })
+      await button("Disable", row("Active Mod")).click()
+      await seen("the file is in use")
+      await page.waitForTimeout(200)
+      check((await count()).every((value, index) => value > before[index]), "every status should be read again")
+    },
+    async "a failed deployment shows its error without a review"() {
       await library()
       await mock({ failures: { apply_deployment: "the game file is in use" } })
       await button("Deploy", row("Base Mod")).click()
-      await button("Apply deployment", dialog()).click()
-      await dialog().getByRole("alert").filter({ hasText: "in use" }).waitFor()
-      check(await button("Apply deployment", dialog()).isEnabled(), "apply should be retryable")
-      await page.keyboard.press("Escape")
-      await dialog().waitFor({ state: "detached" })
+      await page.getByRole("alert").filter({ hasText: "in use" }).waitFor()
+      equal(await dialog().count(), 0, "safe deployments do not open a review")
+      check(await button("Deploy", row("Base Mod")).isEnabled(), "deploy should be retryable")
+      await mock({ failures: {} })
+      await button("Deploy", row("Base Mod")).click()
+      await seen("Applied Base Mod 1.0.0.")
+      equal((await calls("apply_deployment")).length, 2, "retry applied directly")
     },
     async "disable all reports failures and never carries over the keep-edits choice"() {
       await library()
@@ -102,7 +388,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal((await calls("disable_mod"))[0], { modId: "folder", keepEdits: false }, "single disable")
       await mock({ failures: { disable_mod: { active: "plugins/active.asi was edited" } } })
       await button("Disable All").click()
-      await button("Disable 1 Mod(s)", dialog()).click()
+      await button("Disable 4 Mod(s)", dialog()).click()
       await seen(/Active Mod: plugins\/active\.asi was edited/, dialog())
     },
     async "edit saves identity, dependencies and destinations together"() {
@@ -147,7 +433,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal(await dialog().count(), 0, "open dialogs over the import review")
       equal(await page.getByLabel("Mod ID", { exact: true }).inputValue(), "active", "mod ID")
       await button("Stage mod").click()
-      await seen(/Staged Active Mod 2\.0\.0/)
+      await seen(/Staged Active Mod 1\.1\.0/)
     },
     async "folder import excludes documentation and discards cleanly"() {
       await button("Add Mod", page.getByRole("navigation")).click()
@@ -159,6 +445,9 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Choose folder").click()
       await button("Stage mod").click()
       await seen(/Staged New Mod 2\.0\.0/)
+      await button("Deploy", page.getByRole("status")).click()
+      await seen(/Applied New Mod 2\.0\.0/)
+      equal(await dialog().count(), 0, "safe deployment from the staged message does not open a review")
       equal((await calls("discard_import")).length, 1, "discarded reviews")
       equal((await calls("stage_import"))[0].request.destinations.map((item) => item.destination), ["plugins/new.asi", null], "destinations")
     },
@@ -171,6 +460,13 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Save Folders").click()
       await seen("Folders saved.")
       equal(await page.getByRole("alert").count(), 0, "alerts after a successful save")
+      await mock({ failures: { save_game_launch: "Invalid game executable" } })
+      await button("Save Launch Settings").click()
+      await seen("Invalid game executable")
+      await mock({ failures: {} })
+      await button("Save Launch Settings").click()
+      await seen("Game launch settings saved.")
+      equal(await page.getByRole("alert").count(), 0, "launcher errors after a valid save")
       await page.getByLabel("Deployment strategy", { exact: true }).selectOption("copy")
       await button("Save Strategy").click()
       await seen("Deployment strategy saved.")

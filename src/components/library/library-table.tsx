@@ -1,10 +1,13 @@
-import { Download, Layers3, Pencil, Rocket, ShieldAlert, ShieldCheck, ToggleLeft, ToggleRight, Trash2 } from "lucide-react"
+import { Download, FolderOpen, FolderSync, FolderX, GitBranch, Layers3, Pencil, Rocket, ShieldAlert, ShieldCheck, ToggleLeft, ToggleRight, Trash2, type LucideIcon } from "lucide-react"
+import { useRef, type MouseEvent } from "react"
+import { Tooltip } from "radix-ui"
 
 import { Badge } from "@/components/ui/badge"
+import { Checkbox } from "@/components/ui/checkbox"
 import { IconAction } from "@/components/ui/icon-action"
 import type { DependencyWarning } from "@/lib/dependencies"
 import { manualSourceUrl, sourceLabel, sourceUrl, type UpdateResult } from "@/lib/github"
-import { statusLabel, type CatalogMod, type FolderUpdate } from "@/lib/imports"
+import { folderHasChanges, statusLabel, type CatalogMod, type FolderUpdate } from "@/lib/imports"
 import { deploymentActionLabel } from "@/lib/library-actions"
 
 const warningBadge = "border-amber-300/20 bg-amber-300/8 text-amber-100"
@@ -17,7 +20,10 @@ type LibraryTableProps = {
   folderChanges: Record<string, FolderUpdate>
   verification: Record<string, string[]>
   dependencyIssues: Record<string, DependencyWarning[]>
+  selected: Record<string, boolean>
+  onSelect: (ids: string[], checked: boolean, range?: boolean) => void
   onOpenSource: (url: string) => void
+  onOpenFolder: (mod: CatalogMod, source: boolean) => void
   onReviewFolder: (mod: CatalogMod) => void
   onUpdate: (mod: CatalogMod) => void
   onDeploy: (mod: CatalogMod) => void
@@ -28,49 +34,63 @@ type LibraryTableProps = {
   onRemove: (mod: CatalogMod) => void
 }
 
-export function LibraryTable({ mods, ...props }: LibraryTableProps) {
+export function LibraryTable({ mods, selected, onSelect, ...props }: LibraryTableProps) {
+  const count = mods.filter((mod) => selected[mod.id]).length
   return <table className="w-full table-auto whitespace-nowrap text-left text-sm">
     <thead>
       <tr className="border-b border-white/8 text-[11px] uppercase tracking-[0.1em] text-muted-foreground">
+        <th className="w-px px-3 py-3"><Checkbox aria-label="Select all visible mods" checked={mods.length > 0 && count === mods.length} indeterminate={count > 0 && count < mods.length} disabled={props.busy} onChange={(event) => onSelect(mods.map((mod) => mod.id), event.target.checked)} /></th>
         <th className="w-full px-4 py-3 font-medium">Mod</th>
         <th className="w-px px-3 py-3 text-right font-medium">Version</th>
         <th className="w-px px-3 py-3 text-right font-medium">Source</th>
         <th className="w-px px-3 py-3 text-right font-medium">Status</th>
-        <th className="w-px px-4 py-3 text-right font-medium">Actions</th>
+        <th className="w-px px-3 py-3 text-right font-medium">Actions</th>
       </tr>
     </thead>
-    <tbody>{mods.map((mod) => <LibraryRow key={mod.id} mod={mod} {...props} />)}</tbody>
+    <tbody>{mods.map((mod) => <LibraryRow key={mod.id} mod={mod} selected={selected} onSelect={onSelect} {...props} />)}</tbody>
   </table>
 }
 
-function LibraryRow({ mod, busy, updates, folderChanges, verification, dependencyIssues, ...actions }: Omit<LibraryTableProps, "mods"> & { mod: CatalogMod }) {
+function LibraryRow({ mod, busy, updates, folderChanges, verification, dependencyIssues, selected, onSelect, ...actions }: Omit<LibraryTableProps, "mods"> & { mod: CatalogMod }) {
+  const checkboxShift = useRef(false)
   const enabled = mod.status === "enabled"
   const disabled = mod.status === "disabled"
   const issues = enabled ? verification[mod.id] : undefined
   const filesDiffer = Boolean(issues?.length)
   const dependencies = dependencyIssues[mod.id] ?? []
   const folder = disabled ? undefined : folderChanges[mod.id]
+  const folderChanged = folderHasChanges(folder)
   const update = disabled ? undefined : updates[mod.id]
   const updateAvailable = update?.comparison === "newer" || update?.comparison === "manual"
+  const hasUpdate = updateAvailable || folderChanged
 
-  return <tr className="border-b border-white/5 last:border-0 hover:bg-white/[0.02]">
-    <td className="w-full px-4 py-3 font-medium" title={mod.id}>{mod.name}</td>
+  function selectRow(event: MouseEvent<HTMLTableRowElement>) {
+    if (busy || event.defaultPrevented || (event.target instanceof Element && event.target.closest("button, a, input, label, select, textarea, [role='button'], [role='link'], [contenteditable]"))) return
+    if (event.shiftKey) {
+      event.preventDefault()
+      window.getSelection()?.removeAllRanges()
+      onSelect([mod.id], true, true)
+    } else if (!window.getSelection()?.toString()) onSelect([mod.id], !selected[mod.id])
+  }
+
+  return <tr onClick={selectRow} className={`border-b border-white/5 last:border-0 ${busy ? "" : "cursor-pointer hover:bg-white/[0.02]"} ${selected[mod.id] ? "bg-theme-accent/8" : ""}`}>
+    <td className="w-px px-3 py-3"><Checkbox aria-label={`Select ${mod.name}`} checked={Boolean(selected[mod.id])} disabled={busy} onClick={(event) => { checkboxShift.current = event.shiftKey; if (event.shiftKey) { window.getSelection()?.removeAllRanges(); onSelect([mod.id], true, true) } }} onChange={(event) => { if (!checkboxShift.current) onSelect([mod.id], event.target.checked) }} /></td>
+    <td className="w-full px-3 py-3 font-medium" title={mod.id}><div className="flex items-center gap-1">{mod.name}{mod.source === "folder" && <IconAction label="Open source folder" disabled={busy} onClick={() => actions.onOpenFolder(mod, true)}><FolderSync /></IconAction>}</div></td>
     <td className="w-px px-3 py-3 text-right text-muted-foreground">{mod.version}</td>
     <td className="w-px px-3 py-3 text-right text-muted-foreground"><SourceLink mod={mod} onOpen={actions.onOpenSource} /></td>
-    <td className="w-px px-3 py-3 text-right">
-      <div className="inline-grid grid-cols-[max-content_max-content] items-center justify-items-end gap-1 [&>*:last-child:nth-child(odd)]:col-span-2">
-        <Badge variant="outline" title={issues ? issues.length ? issues.join("\n") : "Deployed files match the staged version." : undefined} className={enabled ? "border-emerald-300/20 bg-emerald-300/8 text-emerald-200" : "border-white/12 bg-white/[0.03] text-muted-foreground"}>
-          {issues && !filesDiffer && <ShieldCheck aria-hidden="true" className="size-3" />}
-          {statusLabel(mod.status)}
+    <td className="w-px px-0.5 py-3 text-right">
+      <div className="inline-flex items-center justify-end gap-0.5">
+        <Badge variant="outline" title={issues ? issues.length ? issues.join("\n") : "Deployed files match the staged version." : undefined} className={`px-1 ${enabled ? "border-emerald-300/20 bg-emerald-300/8 text-emerald-200" : "border-white/12 bg-white/[0.03] text-muted-foreground"}`}>
+          {issues && !filesDiffer && <ShieldCheck aria-hidden="true" className="size-3" />}{statusLabel(mod.status)}
         </Badge>
-        {filesDiffer && <Badge variant="outline" title={issues?.join("\n")} className={warningBadge}>Deployment files differ</Badge>}
-        {dependencies.length > 0 && <Badge variant="outline" title={dependencies.map((warning) => `${warning.id}: ${warning.detail}`).join("\n")} className={warningBadge}>Dependency Issue</Badge>}
-        {updateAvailable && <Badge variant="outline" className={updateBadge}>Update Available</Badge>}
-        {folder && <Badge variant="outline" title={folderSummary(folder)} className={updateBadge}>{folder.error ? "Source folder unavailable" : "Source folder changed"}</Badge>}
+        {filesDiffer && <StatusIndicator icon={ShieldAlert} label="Deployment files differ" detail={issues?.join("\n")} className={warningBadge} />}
+        {dependencies.length > 0 && <StatusIndicator icon={GitBranch} label="Dependency Issue" detail={dependencies.map((warning) => `${warning.id}: ${warning.detail}`).join("\n")} className={warningBadge} />}
+        {hasUpdate && <StatusIndicator icon={Download} label="Update Available" detail={folder && folderChanged ? folderSummary(folder) : undefined} className={updateBadge} />}
+        {folder?.error && <StatusIndicator icon={FolderX} label="Source folder unavailable" detail={folder.error} className={warningBadge} />}
       </div>
     </td>
-    <td className="w-px px-4 py-3">
-      <div className="grid w-[188px] grid-cols-6 gap-1">
+    <td className="w-px px-3 py-3">
+      <div className="grid w-[208px] grid-cols-7 gap-0.5">
         {folder && !folder.error
           ? <IconAction label="Review source changes" disabled={busy} onClick={() => actions.onReviewFolder(mod)}><Download /></IconAction>
           : updateAvailable && update?.release
@@ -83,15 +103,21 @@ function LibraryRow({ mod, busy, updates, folderChanges, verification, dependenc
             : <EmptyAction />}
         <IconAction label="Edit" disabled={busy} onClick={() => actions.onEdit(mod)}><Pencil /></IconAction>
         <IconAction label="Versions" disabled={busy} onClick={() => actions.onVersions(mod)}><Layers3 /></IconAction>
-        {enabled
+        <IconAction label="Open staged folder" disabled={busy} onClick={() => actions.onOpenFolder(mod, false)}><FolderOpen /></IconAction>
+        {!disabled
           ? <IconAction label="Disable" disabled={busy} onClick={() => actions.onDisable(mod)}><ToggleLeft /></IconAction>
-          : disabled
-            ? <IconAction label={deploymentActionLabel(mod.status)} variant="outline" disabled={busy} onClick={() => actions.onDeploy(mod)}><ToggleRight /></IconAction>
-            : <EmptyAction />}
+          : <IconAction label={deploymentActionLabel(mod.status)} variant="outline" disabled={busy} onClick={() => actions.onDeploy(mod)}><ToggleRight /></IconAction>}
         <IconAction label="Remove" disabled={busy} onClick={() => actions.onRemove(mod)}><Trash2 /></IconAction>
       </div>
     </td>
   </tr>
+}
+
+function StatusIndicator({ icon: Icon, label, detail, className }: { icon: LucideIcon; label: string; detail?: string; className: string }) {
+  return <Tooltip.Root>
+    <Tooltip.Trigger asChild><span tabIndex={0} role="img" aria-label={label} className="inline-flex shrink-0 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-theme-accent/60"><Badge variant="outline" className={`size-5 px-0 ${className}`}><Icon aria-hidden="true" /></Badge></span></Tooltip.Trigger>
+    <Tooltip.Portal><Tooltip.Content sideOffset={6} className="dark z-[70] max-w-72 whitespace-pre-line rounded-md border border-white/10 bg-popover px-2 py-1 text-xs text-popover-foreground shadow-md"><p className="font-medium">{label}</p>{detail && <p className="mt-0.5 text-muted-foreground">{detail}</p>}<Tooltip.Arrow className="fill-popover" /></Tooltip.Content></Tooltip.Portal>
+  </Tooltip.Root>
 }
 
 function EmptyAction() {

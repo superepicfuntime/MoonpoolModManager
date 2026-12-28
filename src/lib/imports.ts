@@ -82,6 +82,10 @@ export function listMods(): Promise<CatalogMod[]> {
   return command<CatalogMod[]>("list_mods")
 }
 
+export function openModFolder(modId: string, version: string, source = false): Promise<void> {
+  return command<void>("open_mod_folder", { modId, version, source })
+}
+
 export function editMod(modId: string, id: string, name: string): Promise<void> {
   return command<void>("edit_mod", { modId, id, name })
 }

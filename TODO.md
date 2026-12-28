@@ -1,8 +1,8 @@
 # Roadmap
 
-## Active milestones
+## Active milestones/issues
 
-- [ ] Merge dependabot pull requests
+- [ ] Complete final testing and publish version `1.1.0`; do not create a release before testing is finished.
 
 ## Later milestones
 
@@ -29,3 +29,13 @@
 - [x] Created the GitHub repository with an MIT license, protected `main`, issue and pull request templates, automated checks, and a release workflow.
 - [x] Clarified the Library review labels and wrapped status indicators two per row.
 - [x] Released version `1.0.0` as a portable app.
+- [x] Merged the first Dependabot updates and released `1.0.1`.
+- [x] Made configuration files independent copies that are only deployed when missing and stay after removal.
+- [x] Fixed Update All, launcher path errors, and stale mod status after actions; added Tequila detection.
+- [x] Added Enable All and Deploy after adding a mod, removed the review when enabling, and sorted mods with notices first.
+- [x] Added automatic Moonpool update checks and verified portable upgrades from Settings.
+- [x] Added Library selection checkboxes and scoped bulk actions.
+- [x] Added Library filters and actions to open staged and source folders.
+- [x] Added compact status indicators, row and Shift-click selection, and direct deployment for safe plans.
+- [x] Cleaned GitHub links and fixed `-VISE` packaging suffixes being mistaken for mod updates.
+- [x] Kept deployment status primary, moved filters beside sorting, and allowed disabling staged-but-undeployed mods.

@@ -32,6 +32,18 @@ export function downloadGithub(repository: string, assetId: number, filename: st
   return command<string>("download_git", { repository, assetId, filename })
 }
 
+export function cleanRepositoryInput(value: string): string {
+  const trimmed = value.trim()
+  try {
+    const url = new URL(trimmed.includes("://") ? trimmed : `https://${trimmed}`)
+    if (url.protocol !== "https:" || !["github.com", "www.github.com"].includes(url.hostname) || url.username || url.password) return trimmed
+    const parts = url.pathname.split("/").filter(Boolean)
+    if (parts.length < 2) return trimmed
+    if (parts.length > 2 && !["releases", "issues", "pulls", "actions", "wiki", "tree", "blob", "commit", "commits", "compare", "tags", "discussions", "projects", "security"].includes(parts[2])) return trimmed
+    return `${parts[0]}/${parts[1].replace(/\.git$/, "")}`
+  } catch { return trimmed }
+}
+
 export function sourceLabel(repository: string | null, fallback?: string): string {
   if (!repository) return fallback === "archive" ? "Archive" : fallback === "folder" ? "Folder" : fallback === "standalone" ? "Standalone" : "Local"
   if (repository.startsWith("https://github.com/") || (!repository.includes("://") && !repository.includes("+"))) return "GitHub"

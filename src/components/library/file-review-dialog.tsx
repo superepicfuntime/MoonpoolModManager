@@ -38,7 +38,7 @@ export function FileReviewDialog({ mod, version, loading, busy, error, deploymen
       <div className="flex justify-end gap-2">
         <Button variant="outline" disabled={busy} onClick={onClose}>Close</Button>
         <Button variant="outline" disabled={busy || loading || stagingIssues.length === 0} onClick={onReset}>Reset staging files</Button>
-        <Button disabled={busy || loading} onClick={onReviewDeployment}>Review deployment</Button>
+        <Button disabled={busy || loading} onClick={onReviewDeployment}>Deploy</Button>
       </div>
     </div>
   </Modal>

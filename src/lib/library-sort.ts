@@ -22,18 +22,18 @@ function updateRank(mod: CatalogMod, updates: Record<string, UpdateResult>): num
   return mod.repository ? 2 : 3
 }
 
-function defaultRank(mod: CatalogMod, updates: Record<string, UpdateResult>): number {
+function defaultRank(mod: CatalogMod, updates: Record<string, UpdateResult>, notices: Record<string, unknown>): number {
   if (mod.status === "disabled") return 3
-  if (updateRank(mod, updates) === 0) return 0
+  if (mod.id in notices || updateRank(mod, updates) === 0) return 0
   if (mod.status === "staged") return 1
   return 2
 }
 
-export function sortLibraryMods(mods: CatalogMod[], sort: LibrarySort, updates: Record<string, UpdateResult>, source: (mod: CatalogMod) => string, folderChanges: Record<string, unknown> = {}): CatalogMod[] {
+export function sortLibraryMods(mods: CatalogMod[], sort: LibrarySort, updates: Record<string, UpdateResult>, source: (mod: CatalogMod) => string, notices: Record<string, unknown> = {}): CatalogMod[] {
   const name = (a: CatalogMod, b: CatalogMod) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id)
   return [...mods].sort((a, b) => {
     if (sort === "default") {
-      const rank = (folderChanges[a.id] && a.status !== "disabled" ? 0 : defaultRank(a, updates)) - (folderChanges[b.id] && b.status !== "disabled" ? 0 : defaultRank(b, updates))
+      const rank = defaultRank(a, updates, notices) - defaultRank(b, updates, notices)
       if (rank) return rank
     }
     if (sort === "updates") {

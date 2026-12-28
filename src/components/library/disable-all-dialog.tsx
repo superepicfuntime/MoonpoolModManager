@@ -14,13 +14,14 @@ type DisableAllDialogProps = {
   progress: { done: number; total: number }
   failures: Array<{ id: string; error: string }>
   keepEdits: boolean
+  selectedOnly?: boolean
   onKeepEdits: (keep: boolean) => void
   onConfirm: () => void
   onClose: () => void
 }
 
-export function DisableAllDialog({ open, mods, enabledCount, error, disabling, progress, failures, keepEdits, onKeepEdits, onConfirm, onClose }: DisableAllDialogProps) {
-  return <Modal open={open} title="Disable All Mods" description={`${enabledCount} deployed mod(s) will be disabled. Staged versions and backups are retained.`} onClose={() => { if (!disabling) onClose() }}>
+export function DisableAllDialog({ open, mods, enabledCount, error, disabling, progress, failures, keepEdits, selectedOnly = false, onKeepEdits, onConfirm, onClose }: DisableAllDialogProps) {
+  return <Modal open={open} title={selectedOnly ? "Disable Selected Mods" : "Disable All Mods"} description={`${enabledCount} mod(s) will be disabled. Deployed files are restored; staged versions and backups are retained.`} onClose={() => { if (!disabling) onClose() }}>
     <div className="space-y-3">
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <p className="text-sm text-muted-foreground">Edited game files stop an individual disable unless you explicitly choose to keep them. If a mod fails, the remaining mods will still be processed.</p>

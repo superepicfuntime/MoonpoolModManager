@@ -28,6 +28,8 @@ pub enum CoreError {
     Deployment(String),
     #[error("Git source request failed: {0}")]
     Github(String),
+    #[error("Moonpool update failed: {0}")]
+    Update(String),
 }
 
 impl From<rusqlite::Error> for CoreError {
