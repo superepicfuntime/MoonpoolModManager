@@ -19,7 +19,7 @@ test("update all stages every selected mod with its earlier choices and reports 
     download: async (repository) => { if (repository === "owner/offline") throw new Error("no connection"); return repository.split("/")[1] },
     inspect: async (path) => ({ token: path, version: path === "first" ? "1.1.0-VISE" : null, files: files[path], dependencies: [] }),
     inspectLoader: async () => { throw new Error("not a loader") },
-    decisions: async (id) => id === "first" ? { "b.asi": { destination: "mods/b.asi", exclude: false }, "c.asi": { destination: null, exclude: true } } : {},
+    decisions: async (id) => id === "first" ? { "b.asi": { destination: "mods/b.asi", exclude: false, configOverride: true }, "c.asi": { destination: null, exclude: true } } : {},
     stage: async (request) => { staged.push(request); return { id: request.id, version: request.version } },
     discard: async (token) => { discarded.push(token) },
   }, (id, progress) => { reports[id] = progress })
@@ -28,7 +28,7 @@ test("update all stages every selected mod with its earlier choices and reports 
   assert.deepEqual(staged.map((request) => [request.id, request.version]), [["first", "1.1.0"], ["last", "1.1.0"]])
   assert.deepEqual(staged[0].destinations, [
     { path: "a.asi", destination: "plugins/a.asi", exclude: false },
-    { path: "b.asi", destination: "mods/b.asi", exclude: false },
+    { path: "b.asi", destination: "mods/b.asi", exclude: false, configOverride: true },
     { path: "c.asi", destination: null, exclude: true },
     { path: "readme.txt", destination: null, exclude: false },
   ])

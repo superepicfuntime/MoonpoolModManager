@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { checkAppUpdate, downloadAppUpdate, getAppUpdateError, installAppUpdate, type AppUpdate } from "@/lib/app-update"
 import { errorMessage } from "@/lib/errors"
+import { ErrorNotice } from "@/components/error-notice"
 
 export function useAppUpdate() {
   const [update, setUpdate] = useState<AppUpdate | null>(null)
@@ -60,7 +61,7 @@ export function AppUpdateCard({ state, settings = false }: { state: AppUpdateSta
   return <Card size="sm" className="border-theme-accent/20 bg-card/70">
     <CardHeader><CardTitle>{update ? `Moonpool ${update.version} is available` : "Moonpool updates"}</CardTitle><CardDescription>{update ? "A verified update replaces this portable app and restarts it. Your settings and mods stay in place." : "Check for a new Moonpool release. Your settings and mods are kept."}</CardDescription></CardHeader>
     <CardContent className="space-y-2">
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {error && <ErrorNotice message={error} />}
       {message && <p role="status" className="text-xs text-theme-accent-soft">{message}</p>}
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="outline" disabled={checking || busy} onClick={() => void check()}>{checking ? "Checking..." : "Check for Moonpool updates"}</Button>

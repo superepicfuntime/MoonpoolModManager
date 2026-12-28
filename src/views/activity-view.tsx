@@ -5,6 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { actionLabel, getHistory, historyTime, type HistoryItem } from "@/lib/history"
 import { listMods, type CatalogMod } from "@/lib/imports"
 import { errorMessage } from "@/lib/errors"
+import { ErrorNotice } from "@/components/error-notice"
 
 export function ActivityView({ revision = 0 }: { revision?: number }) {
   const [items, setItems] = useState<HistoryItem[]>([])
@@ -26,7 +27,7 @@ export function ActivityView({ revision = 0 }: { revision?: number }) {
   }, [modId, revision])
 
   return <div className="space-y-6">
-    {error && <div role="alert" className="rounded-xl border border-destructive/25 bg-destructive/10 px-4 py-3 text-sm text-destructive">{error}</div>}
+    {error && <ErrorNotice message={error} />}
     <Card size="sm" className="border-white/7 bg-card/70">
       <CardHeader className="gap-3 border-b border-white/6 pb-2 sm:flex-row sm:items-center sm:justify-between">
         <div><CardTitle className="flex items-center gap-2"><Clock3 className="size-4 text-muted-foreground" />Profile History</CardTitle><CardDescription className="text-xs">Imports, deployments, settings, and rollbacks.</CardDescription></div>

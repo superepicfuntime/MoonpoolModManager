@@ -3,6 +3,7 @@ import { useEffect, useState, type RefObject } from "react"
 
 import { DependencyEditor } from "@/components/dependency-editor"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Modal } from "@/components/ui/modal"
 import { formatDependencies, parseDependencies } from "@/lib/dependencies"
@@ -10,6 +11,8 @@ import { errorMessage } from "@/lib/errors"
 import { parseExclusions } from "@/lib/exclusions"
 import { getModEditData, saveModEdit, type CatalogMod, type DeploymentDestination, type ModEditData } from "@/lib/imports"
 import { cleanRepositoryInput } from "@/lib/github"
+import { ErrorNotice } from "@/components/error-notice"
+import { automaticConfig, configFile, isManifest } from "@/lib/config-files"
 
 const selectClass = "h-8 rounded-lg border border-input bg-card px-2 text-xs"
 
@@ -75,6 +78,11 @@ export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError
     setDirtyDestinations((current) => new Set(current).add(version))
   }
 
+  function changeConfig(path: string, checked: boolean) {
+    setDestinations((current) => ({ ...current, [version]: (current[version] ?? []).map((item) => item.path === path ? { ...item, configOverride: checked === automaticConfig(item.destination ?? item.path) ? null : checked } : item) }))
+    setDirtyDestinations((current) => new Set(current).add(version))
+  }
+
   async function save() {
     if (!data) return
     onBusy(true)
@@ -115,7 +123,7 @@ export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError
 
   return <Modal open title={`Edit: ${mod.name}`} description="Edit mod details and sources. Staged versions are immutable." onClose={() => { if (!busy) onClose() }}>
     <div className="space-y-5">
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {error && <ErrorNotice message={error} />}
       {notice && <p role="status" className="text-sm text-theme-accent-soft">{notice}</p>}
       <section className="space-y-2">
         <p className="text-sm font-medium">Mod details</p>
@@ -166,10 +174,10 @@ export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError
         </select></label>
         <p className="text-xs text-muted-foreground">Changes apply on the next deployment. Staged file contents stay unchanged.</p>
         <div data-scroll-overlay="edit-destinations" className="max-h-48 space-y-2 overflow-y-auto pr-1">
-          {(destinations[version] ?? []).map((item) => <label key={item.path} className="grid gap-2 text-xs sm:grid-cols-[1fr_1fr]">
+          {(destinations[version] ?? []).map((item) => <div key={item.path} className="grid gap-2 text-xs sm:grid-cols-[1fr_1fr]">
             <span className="truncate" title={item.path}>{item.path}</span>
-            <Input aria-label={`Deployment destination for ${item.path}`} value={item.destination ?? ""} placeholder="Not deployed" onChange={(event) => changeDestination(item.path, event.target.value)} />
-          </label>)}
+            <div className="flex gap-2"><Input aria-label={`Deployment destination for ${item.path}`} value={item.destination ?? ""} placeholder="Not deployed" onChange={(event) => changeDestination(item.path, event.target.value)} /><label className="flex items-center gap-1 whitespace-nowrap" title="Configuration files are copied only when missing and are never overwritten or removed."><Checkbox aria-label={`Configuration file: ${item.path}`} checked={configFile(item.destination ?? item.path, item.configOverride)} disabled={!item.destination || isManifest(item.path) || isManifest(item.destination)} onChange={(event) => changeConfig(item.path, event.target.checked)} />Config{item.configOverride != null ? " (manual)" : automaticConfig(item.destination ?? item.path) ? " (auto)" : ""}</label></div>
+          </div>)}
         </div>
       </section>
       <label className="block space-y-1 text-xs"><span>Mod exclusions (one glob per line)</span><textarea data-scroll-overlay="mod-exclusions" value={exclusions} disabled={loading} onChange={(event) => setExclusions(event.target.value)} placeholder="plugins/locales/**" className="min-h-20 w-full rounded-lg border border-input bg-card px-3 py-2 text-sm" /></label>

@@ -2,16 +2,42 @@
 
 ## Active milestones/issues
 
-- [x] Complete final testing and publish version `1.1.0`
+- [ ] Reread mod metadata on update to check for changes in dependencies, exclusions, and other relevant fields.
+- [ ] Change dependency version to have separate minimum and maximum version fields, instead of requiring text-based version ranges.
 
 ## Later milestones
 
-- [ ] Implement mod conflict resolution UI for overlapping file ownership.
-- [ ] Read dependencies from `vmod.json` and `vise.mod.json` to determine mod requirements and conflicts.
-  - Try to match dependencies with available mods and highlight conflicts.
 - [ ] Implement deployment-profile design: allow multiple game instances and profiles for the same instance.
 
 ## Completed
+
+### 1.1.2
+
+Includes the unpublished 1.1.1 changes.
+
+- [x] Added proactive Library diagnostics for overlapping destinations and resolution guidance.
+- [x] Added compatible staged-version suggestions and explicit dependency-ID matching for mod metadata.
+- [x] Added copyable errors, access to logs, per-repository update check status, and drag-and-drop imports.
+- [x] Added automatic configuration detection and manual per-file overrides.
+
+### 1.1.0
+
+- [x] Completed final testing and published version `1.1.0`.
+- [x] Made configuration files independent copies that are only deployed when missing and stay after removal.
+- [x] Fixed Update All, launcher path errors, and stale mod status after actions; added Tequila detection.
+- [x] Added Enable All and Deploy after adding a mod, removed the review when enabling, and sorted mods with notices first.
+- [x] Added automatic Moonpool update checks and verified portable upgrades from Settings.
+- [x] Added Library selection checkboxes and scoped bulk actions.
+- [x] Added Library filters and actions to open staged and source folders.
+- [x] Added compact status indicators, row and Shift-click selection, and direct deployment for safe plans.
+- [x] Cleaned GitHub links and fixed `-VISE` packaging suffixes being mistaken for mod updates.
+- [x] Kept deployment status primary, moved filters beside sorting, and allowed disabling staged-but-undeployed mods.
+
+### 1.0.1
+
+- [x] Merged the first Dependabot updates and released `1.0.1`.
+
+### 1.0.0 and earlier
 
 - [x] Built the Tauri/React/Rust app and approved UI shell; added tests, documentation, and version `1.0.0`.
 - [x] Implemented SQLite-backed imports, staging, deployment, rollback, removal, recovery, and safe migration.
@@ -32,13 +58,3 @@
 - [x] Created the GitHub repository with an MIT license, protected `main`, issue and pull request templates, automated checks, and a release workflow.
 - [x] Clarified the Library review labels and wrapped status indicators two per row.
 - [x] Released version `1.0.0` as a portable app.
-- [x] Merged the first Dependabot updates and released `1.0.1`.
-- [x] Made configuration files independent copies that are only deployed when missing and stay after removal.
-- [x] Fixed Update All, launcher path errors, and stale mod status after actions; added Tequila detection.
-- [x] Added Enable All and Deploy after adding a mod, removed the review when enabling, and sorted mods with notices first.
-- [x] Added automatic Moonpool update checks and verified portable upgrades from Settings.
-- [x] Added Library selection checkboxes and scoped bulk actions.
-- [x] Added Library filters and actions to open staged and source folders.
-- [x] Added compact status indicators, row and Shift-click selection, and direct deployment for safe plans.
-- [x] Cleaned GitHub links and fixed `-VISE` packaging suffixes being mistaken for mod updates.
-- [x] Kept deployment status primary, moved filters beside sorting, and allowed disabling staged-but-undeployed mods.

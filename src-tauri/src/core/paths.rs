@@ -165,9 +165,22 @@ pub fn known_destination(path: &str) -> Option<String> {
 
 pub fn is_metadata(path: &str) -> bool {
     matches!(
-        Path::new(path).file_name().and_then(|name| name.to_str()),
+        Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
         Some("vmod.json" | "mod.json" | "vise.mod.json" | "mods.json")
     )
+}
+
+pub fn is_manifest(path: &str) -> bool {
+    let name = Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    is_metadata(path) || name == "vise-bundle.json" || name.starts_with("manifest.")
 }
 
 pub fn is_config(path: &str) -> bool {
@@ -184,8 +197,26 @@ pub fn is_config(path: &str) -> bool {
     }
     let name = parts.last().copied().unwrap_or_default();
     // Manifests describe the mod and have to match its version.
-    if name == "vise-bundle.json" || name.starts_with("manifest.") {
+    if is_manifest(path) {
         return false;
+    }
+    if name.ends_with(".txt")
+        && (name.contains("config") || name.contains("setting") || name.contains("preference"))
+        && !parts
+            .iter()
+            .any(|part| matches!(*part, "docs" | "examples" | "documentation"))
+        && ![
+            "readme",
+            "changelog",
+            "license",
+            "example",
+            "sample",
+            "template",
+        ]
+        .iter()
+        .any(|word| name.contains(word))
+    {
+        return true;
     }
     if [".ini", ".cfg", ".conf", ".config", ".toml", ".yaml", ".yml"]
         .iter()
@@ -209,6 +240,10 @@ pub fn is_config(path: &str) -> bool {
             || parts
                 .iter()
                 .any(|part| matches!(*part, "config" | "settings")))
+}
+
+pub fn config_for(destination: &str, override_value: Option<bool>) -> bool {
+    override_value.unwrap_or_else(|| is_config(destination))
 }
 
 #[cfg(test)]
@@ -248,9 +283,17 @@ mod tests {
     fn identifies_configuration_without_treating_profiles_or_locales_as_config() {
         assert!(is_config("plugins/foo.ini"));
         assert!(is_config("plugins/foo/settings.json"));
+        assert!(is_config("scripts/rv_config.txt"));
+        assert!(is_config("plugins/mod-settings.txt"));
+        assert!(!is_config("docs/configuration.txt"));
+        assert!(!is_config("plugins/config-example.txt"));
+        assert!(!is_config("plugins/rv_config.lua"));
         assert!(!is_config("profiles/1.0.2.1.json"));
         assert!(!is_config("plugins/vise-menu/locales/en.json"));
         assert!(!is_config("packages/foo/vise.mod.json"));
         assert!(!is_config("mods/scripts/foo/manifest.ini"));
+        assert!(config_for("plugins/data.bin", Some(true)));
+        assert!(!config_for("plugins/foo.ini", Some(false)));
+        assert!(config_for("plugins/foo.ini", None));
     }
 }

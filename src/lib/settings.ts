@@ -25,6 +25,8 @@ export function getSettings(): Promise<Settings> {
   return command<Settings>("get_settings")
 }
 
+export function openLogs(): Promise<void> { return command<void>("open_logs") }
+
 export function getSetupAttention(): Promise<boolean> { return command<boolean>("get_setup_attention") }
 
 export function saveSettings(settings: Settings): Promise<Settings> {

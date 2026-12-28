@@ -11,9 +11,11 @@
 | `src-tauri/src/core/` | Filesystem, archive, catalog, and source operations, independent of Tauri |
 | `src-tauri/src/commands/` | Thin Tauri adapters that return typed errors |
 | `tests/ModManager.Tests/` | Frontend unit tests and browser workflows |
+| `scripts/` | Release-note and portable-build checks |
 
 The interface is not a source of truth. Views call commands and show their
-results or errors.
+results or errors. See [AGENTS.md](AGENTS.md) for contributor rules and
+[TODO.md](TODO.md) for the roadmap.
 
 ## Commands
 
@@ -22,8 +24,9 @@ npm run tauri dev
 npm run build
 npm run test:frontend
 npm run test:ui
-cargo test --manifest-path src-tauri/Cargo.toml
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml --locked
 ```
 
 ## Testing
@@ -34,8 +37,13 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 - Browser workflows drive the interface against a fake backend, so they never
   touch a real catalog.
 
+Native drag-and-drop paths are handled by the Tauri webview event. The React
+fallback handles browser file drops when a path is exposed; unsupported browser
+drops direct users to the picker. Both paths go through the normal import review.
+
 `npm run test:ui` runs the browser workflows in Microsoft Edge. Add
-`-- "part of a name"` to run only matching workflows.
+`-- "part of a name"` to run only matching workflows. Run `npm ci` first to
+install the versions pinned by `package-lock.json`.
 
 To run them in an MCP browser instead, start `npm run dev`, open
 `http://localhost:1420/` with Playwright access, and run:
@@ -49,7 +57,8 @@ return await new Function(`${workflows}\nreturn runWorkflows`)()(page)
 ```
 
 Every result should be `ok`. Do not edit source files during a run, because
-the development server reloads the page.
+the development server reloads the page. The standalone `npm run test:ui`
+command starts its own Vite server on port 1430.
 
 To test the native app without touching your catalog, build it with another
 identifier:
@@ -72,7 +81,8 @@ folder contains:
 
 `Catalog::connect` applies migrations in a transaction, after backing up the
 database. To add one, create the SQL file in `core/migrations/`, apply it in
-`Catalog::migrate`, and raise `SCHEMA_VERSION`.
+`Catalog::migrate`, and raise `SCHEMA_VERSION`. These database backups live
+beside the catalog; `backups/` in the staging folder contains game originals.
 
 ## Imports
 
@@ -90,9 +100,15 @@ The shallowest metadata file wins; multiple files at the same depth are rejected
 semantic Git tags take precedence over an archive's packaging suffix; the
 comparison strips `-VISE` but preserves genuine prereleases such as `-rc2`.
 
+`version_files.config_override` stores explicit configuration decisions per
+version. `paths::config_for` applies overrides before automatic detection;
+manual choices are reused by import decisions. Configuration detection includes
+common config extensions and likely text names such as `rv_config.txt`, but
+excludes manifests and documentation examples. This behavior ships in 1.1.2.
+
 ## Deployment
 
-Planning is read-only. Applying or disabling then:
+Planning is read-only. Applying or disabling deployed files then:
 
 1. Takes the operation lock, an OS file lock beside the catalog.
 2. Writes a journal of every intended change.
@@ -115,8 +131,14 @@ a failure can be undone.
 Disabling a staged version with no deployed files records it as disabled without
 requiring a game folder. `mod_folders` opens a staged version's `payload/` or a
 configured folder-mod source; it validates paths and refuses symbolic-link
-directories. The frontend deploys safe plans directly and opens the review only
-for conflicts or explicit file review.
+directories. The frontend deploys safe plans directly and opens a review for
+conflicts. File review remains available separately for verification and reset.
+
+`ownership::ownership_conflicts` compares current non-disabled versions and
+recorded ownership by case-insensitive game-relative path; configurations are
+excluded. `dependencies::warnings` includes compatible staged or disabled
+versions and explicit ID/name matches. The Library diagnostics view is read-only
+until the user chooses an edit, deployment, or dependency-ID replacement.
 
 ## Commands and threads
 
@@ -130,13 +152,6 @@ crate.
 
 ## Git sources
 
-Moonpool checks its own public GitHub release at startup through the Rust
-backend. The portable updater verifies `SHA256SUMS.txt` against the named
-Windows x64 executable, stages it in AppData, and copies it beside the running
-EXE before replacement (so different volumes work). A copy of the current EXE
-finishes the update after the parent exits and rolls back on replacement failure.
-The helper is never launched from a development build.
-
 - GitHub credentials are sent only to `api.github.com`; other tokens go only to
   the repository's own server.
 - Redirects must stay on the provider's hosts. The one exception is GTAHub
@@ -146,6 +161,18 @@ The helper is never launched from a development build.
 - Versions are compared as SemVer. Anything else needs manual review.
 - GitHub repository URLs are reduced to `owner/repo`: tracking queries and
   repository subpages such as `/releases` are removed.
+- Update attempts are recorded in `update_checks` (including failures), so the
+  interface can show the latest attempt and per-repository errors.
+
+## Moonpool updates
+
+Moonpool checks its own public GitHub release at startup through the Rust
+backend. The portable updater verifies `SHA256SUMS.txt` against the named
+Windows x64 executable, stages it in AppData, and copies it beside the running
+EXE before replacement (so different volumes work). A copy of the current EXE
+finishes the update after the parent exits and rolls back on replacement failure.
+The helper is never launched from a development build. The updater checks stable
+releases only; it does not offer prereleases.
 
 ## Security settings
 
@@ -166,8 +193,9 @@ format check, and lint on Windows. Dependabot proposes updates monthly.
 ### Releasing
 
 1. Set the same version in `package.json`, `src-tauri/tauri.conf.json`, and
-   `src-tauri/Cargo.toml`, then run `npm install` and `cargo check` to update the
-   lock files.
+   `src-tauri/Cargo.toml`. Use `npm version <version> --no-git-tag-version` to
+   update the npm manifest and lockfile, and `cargo check --manifest-path
+   src-tauri/Cargo.toml` to update the Cargo lockfile.
 2. Add a `## <version>` section to `CHANGELOG.md`. It becomes the release notes.
    Preview them with `node scripts/release-notes.mjs v<version>`.
 3. Merge to `main`, then push a `v<version>` tag.
@@ -175,9 +203,10 @@ format check, and lint on Windows. Dependabot proposes updates monthly.
    portable app, and creates a draft release.
 5. Test the app from the draft, then publish it.
 
-Releases contain only the portable app; `bundle.active` is off, so no installer is
-built. `scripts/check-portable.ps1` confirms that it needs no extra runtime and
-writes only to AppData.
+The portable EXE is the only application artifact; releases also include the
+license, third-party notices, and SHA-256 checksum. `bundle.active` is off, so
+no installer is built. `scripts/check-portable.ps1` confirms that the app needs
+no extra runtime and writes only to AppData.
 
 ## Branding
 

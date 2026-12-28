@@ -1,4 +1,4 @@
-import { Download, FolderOpen, FolderSync, FolderX, GitBranch, Layers3, Pencil, Rocket, ShieldAlert, ShieldCheck, ToggleLeft, ToggleRight, Trash2, type LucideIcon } from "lucide-react"
+import { CircleAlert, Download, Files, FolderOpen, FolderSync, FolderX, GitBranch, Layers3, Pencil, Rocket, ShieldAlert, ShieldCheck, ToggleLeft, ToggleRight, Trash2, type LucideIcon } from "lucide-react"
 import { useRef, type MouseEvent } from "react"
 import { Tooltip } from "radix-ui"
 
@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
 import { IconAction } from "@/components/ui/icon-action"
 import type { DependencyWarning } from "@/lib/dependencies"
-import { manualSourceUrl, sourceLabel, sourceUrl, type UpdateResult } from "@/lib/github"
+import { manualSourceUrl, sourceLabel, sourceUrl, updateCheckLabel, type UpdateCheck, type UpdateResult } from "@/lib/github"
 import { folderHasChanges, statusLabel, type CatalogMod, type FolderUpdate } from "@/lib/imports"
 import { deploymentActionLabel } from "@/lib/library-actions"
 
@@ -17,9 +17,11 @@ type LibraryTableProps = {
   mods: CatalogMod[]
   busy: boolean
   updates: Record<string, UpdateResult>
+  updateChecks: Record<string, UpdateCheck>
   folderChanges: Record<string, FolderUpdate>
   verification: Record<string, string[]>
   dependencyIssues: Record<string, DependencyWarning[]>
+  conflicts: Record<string, boolean>
   selected: Record<string, boolean>
   onSelect: (ids: string[], checked: boolean, range?: boolean) => void
   onOpenSource: (url: string) => void
@@ -51,7 +53,7 @@ export function LibraryTable({ mods, selected, onSelect, ...props }: LibraryTabl
   </table>
 }
 
-function LibraryRow({ mod, busy, updates, folderChanges, verification, dependencyIssues, selected, onSelect, ...actions }: Omit<LibraryTableProps, "mods"> & { mod: CatalogMod }) {
+function LibraryRow({ mod, busy, updates, updateChecks, folderChanges, verification, dependencyIssues, conflicts, selected, onSelect, ...actions }: Omit<LibraryTableProps, "mods"> & { mod: CatalogMod }) {
   const checkboxShift = useRef(false)
   const enabled = mod.status === "enabled"
   const disabled = mod.status === "disabled"
@@ -63,6 +65,7 @@ function LibraryRow({ mod, busy, updates, folderChanges, verification, dependenc
   const update = disabled ? undefined : updates[mod.id]
   const updateAvailable = update?.comparison === "newer" || update?.comparison === "manual"
   const hasUpdate = updateAvailable || folderChanged
+  const check = mod.repository ? updateChecks[mod.id] : undefined
 
   function selectRow(event: MouseEvent<HTMLTableRowElement>) {
     if (busy || event.defaultPrevented || (event.target instanceof Element && event.target.closest("button, a, input, label, select, textarea, [role='button'], [role='link'], [contenteditable]"))) return
@@ -77,7 +80,7 @@ function LibraryRow({ mod, busy, updates, folderChanges, verification, dependenc
     <td className="w-px px-3 py-3"><Checkbox aria-label={`Select ${mod.name}`} checked={Boolean(selected[mod.id])} disabled={busy} onClick={(event) => { checkboxShift.current = event.shiftKey; if (event.shiftKey) { window.getSelection()?.removeAllRanges(); onSelect([mod.id], true, true) } }} onChange={(event) => { if (!checkboxShift.current) onSelect([mod.id], event.target.checked) }} /></td>
     <td className="w-full px-3 py-3 font-medium" title={mod.id}><div className="flex items-center gap-1">{mod.name}{mod.source === "folder" && <IconAction label="Open source folder" disabled={busy} onClick={() => actions.onOpenFolder(mod, true)}><FolderSync /></IconAction>}</div></td>
     <td className="w-px px-3 py-3 text-right text-muted-foreground">{mod.version}</td>
-    <td className="w-px px-3 py-3 text-right text-muted-foreground"><SourceLink mod={mod} onOpen={actions.onOpenSource} /></td>
+    <td className="w-px px-3 py-3 text-right text-muted-foreground" title={mod.repository ? check?.error ? `${updateCheckLabel(check)}\n${check.error}` : updateCheckLabel(check) : undefined}><SourceLink mod={mod} detail={mod.repository ? check?.error ? `${updateCheckLabel(check)}\n${check.error}` : updateCheckLabel(check) : undefined} onOpen={actions.onOpenSource} /></td>
     <td className="w-px px-0.5 py-3 text-right">
       <div className="inline-flex items-center justify-end gap-0.5">
         <Badge variant="outline" title={issues ? issues.length ? issues.join("\n") : "Deployed files match the staged version." : undefined} className={`px-1 ${enabled ? "border-emerald-300/20 bg-emerald-300/8 text-emerald-200" : "border-white/12 bg-white/[0.03] text-muted-foreground"}`}>
@@ -85,7 +88,9 @@ function LibraryRow({ mod, busy, updates, folderChanges, verification, dependenc
         </Badge>
         {filesDiffer && <StatusIndicator icon={ShieldAlert} label="Deployment files differ" detail={issues?.join("\n")} className={warningBadge} />}
         {dependencies.length > 0 && <StatusIndicator icon={GitBranch} label="Dependency Issue" detail={dependencies.map((warning) => `${warning.id}: ${warning.detail}`).join("\n")} className={warningBadge} />}
+        {conflicts[mod.id] && <StatusIndicator icon={Files} label="Overlapping file ownership" detail="Another mod claims a destination. Open Conflicts & Dependencies to review it." className={warningBadge} />}
         {hasUpdate && <StatusIndicator icon={Download} label="Update Available" detail={folder && folderChanged ? folderSummary(folder) : undefined} className={updateBadge} />}
+        {check?.error && <StatusIndicator icon={CircleAlert} label="Update check failed" detail={`${updateCheckLabel(check)}\n${check.error}`} className={warningBadge} />}
         {folder?.error && <StatusIndicator icon={FolderX} label="Source folder unavailable" detail={folder.error} className={warningBadge} />}
       </div>
     </td>
@@ -132,9 +137,9 @@ function folderSummary(update: FolderUpdate): string {
   ].join("\n")
 }
 
-function SourceLink({ mod, onOpen }: { mod: CatalogMod; onOpen: (url: string) => void }) {
+function SourceLink({ mod, detail, onOpen }: { mod: CatalogMod; detail?: string; onOpen: (url: string) => void }) {
   const url = sourceUrl(mod.repository) ?? manualSourceUrl(mod.sourceUrl)
   const label = sourceLabel(mod.repository, mod.source)
   if (!url) return <>{label}</>
-  return <a href={url} onClick={(event) => { event.preventDefault(); onOpen(url) }} className="text-theme-accent-soft underline-offset-4 hover:underline" title={url}>{label}</a>
+  return <a href={url} onClick={(event) => { event.preventDefault(); onOpen(url) }} className="text-theme-accent-soft underline-offset-4 hover:underline" title={detail ? `${url}\n${detail}` : url}>{label}</a>
 }

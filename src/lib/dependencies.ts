@@ -1,7 +1,8 @@
 import { command } from "@/lib/settings"
 
 export type Dependency = { id: string; range: string | null }
-export type DependencyWarning = { id: string; range: string | null; status: "missing" | "disabled" | "unavailable" | "incompatible" | "manual"; detail: string }
+export type DependencySuggestion = { modId: string; name: string; version: string; status: string }
+export type DependencyWarning = { id: string; range: string | null; status: "missing" | "disabled" | "unavailable" | "incompatible" | "manual"; detail: string; suggestions?: DependencySuggestion[] }
 
 export function getDependencyIssues(): Promise<Record<string, DependencyWarning[]>> {
   return command<Record<string, DependencyWarning[]>>("get_dependency_issues")

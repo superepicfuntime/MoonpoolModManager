@@ -1,6 +1,6 @@
 [package]
 name = "modmanager"
-version = "1.1.0"
+version = "1.1.2"
 description = "Moonpool Mod Manager: stage, deploy, and roll back GTA VI mods"
 edition = "2024"
 rust-version = "1.89"
@@ -34,6 +34,7 @@ sysinfo = "0.38"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-clipboard-manager = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"

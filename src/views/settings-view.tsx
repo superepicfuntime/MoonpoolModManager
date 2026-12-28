@@ -18,7 +18,7 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
-import { exportCatalog, exportConfiguration, getStrategy, importCatalog, importConfiguration, setStrategy, type DeploymentStrategy, type GameLaunch, type GameLaunchSettings, type Settings } from "@/lib/settings"
+import { exportCatalog, exportConfiguration, getStrategy, importCatalog, importConfiguration, openLogs, setStrategy, type DeploymentStrategy, type GameLaunch, type GameLaunchSettings, type Settings } from "@/lib/settings"
 import { getExclusions, parseExclusions, setExclusions } from "@/lib/exclusions"
 import { githubAuthStatus, githubLogin, githubLogout, type GithubAuthStatus, type Release } from "@/lib/github"
 import { checkVise, downloadVise } from "@/lib/vise"
@@ -26,6 +26,7 @@ import { listMods, statusLabel, type CatalogMod } from "@/lib/imports"
 import type { PendingImport } from "@/types"
 import { errorMessage } from "@/lib/errors"
 import { AppUpdateCard, type AppUpdateState } from "@/components/app-update"
+import { ErrorNotice } from "@/components/error-notice"
 
 type SettingsViewProps = {
   settings: Settings
@@ -37,11 +38,12 @@ type SettingsViewProps = {
   gameLaunch: GameLaunch | null
   onSaveGameLaunch: (settings: GameLaunchSettings) => Promise<void>
   onCatalogChange: () => void
+  onUpdateChecks: () => void
   revision?: number
   appUpdate: AppUpdateState
 }
 
-export function SettingsView({ settings, onSave, saving, loading, onOpenImport, onOpenWizard, gameLaunch, onSaveGameLaunch, onCatalogChange, revision = 0, appUpdate }: SettingsViewProps) {
+export function SettingsView({ settings, onSave, saving, loading, onOpenImport, onOpenWizard, gameLaunch, onSaveGameLaunch, onCatalogChange, onUpdateChecks, revision = 0, appUpdate }: SettingsViewProps) {
   const [stagingPath, setStagingPath] = useState(settings.stagingPath ?? "")
   const [gamePath, setGamePath] = useState(settings.gamePath ?? "")
   const [pickerError, setPickerError] = useState<string | null>(null)
@@ -118,6 +120,11 @@ export function SettingsView({ settings, onSave, saving, loading, onOpenImport, 
   async function saveStrategy() {
     setPickerError(null)
     try { const saved = await setStrategy(strategy); setSavedStrategy(saved); setStrategyMessage("Deployment strategy saved.") } catch (error) { setPickerError(errorMessage(error)) }
+  }
+
+  async function showLogs() {
+    setPickerError(null)
+    try { await openLogs() } catch (error) { setPickerError(errorMessage(error)) }
   }
 
   async function browseLauncher() {
@@ -197,7 +204,7 @@ export function SettingsView({ settings, onSave, saving, loading, onOpenImport, 
       const release = await checkVise()
       setLoaderRelease(release)
       if (!release) setPickerError("No stable VISE release found.")
-    } catch (error) { setPickerError(errorMessage(error)) } finally { setLoaderBusy(false) }
+    } catch (error) { setPickerError(errorMessage(error)) } finally { setLoaderBusy(false); onUpdateChecks() }
   }
 
   async function downloadLoader() {
@@ -213,7 +220,8 @@ export function SettingsView({ settings, onSave, saving, loading, onOpenImport, 
   return (
     <div className="space-y-4">
       <AppUpdateCard state={appUpdate} settings />
-      {pickerError && <div role="alert" className="rounded-xl border border-destructive/25 bg-destructive/10 px-4 py-3 text-sm text-destructive">{pickerError}</div>}
+      {pickerError && <ErrorNotice message={pickerError} />}
+      <Card size="sm" className="border-white/7 bg-card/70"><CardContent className="flex items-center justify-between gap-2"><div><p className="text-sm font-medium">Troubleshooting</p><p className="text-xs text-muted-foreground">Open the application logs folder to inspect or share a recent error.</p></div><Button size="sm" variant="outline" onClick={() => void showLogs()}>Open logs folder</Button></CardContent></Card>
       <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>GitHub Authentication</CardTitle><CardDescription>Use your system GitHub CLI account for private repositories and higher API limits.</CardDescription></CardHeader><CardContent className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-sm font-medium">{githubAuth?.authenticated ? githubAuth.login ? `Signed in as ${githubAuth.login}` : "Signed in through the environment" : !githubAuth ? "Checking GitHub CLI..." : githubAuth.available ? "Not signed in" : "GitHub CLI not detected"}</p><p className="text-xs text-muted-foreground">{!githubAuth || githubAuth.available ? "Sign-in opens your browser; credentials are managed by GitHub CLI." : "Install GitHub CLI (gh) to use system sign-in."}</p></div><div className="flex gap-2">{githubAuth?.authenticated && githubAuth.source !== "environment" ? <Button variant="outline" disabled={authBusy} onClick={() => void signOutGithub()}>Sign Out</Button> : <Button variant="outline" disabled={authBusy || !githubAuth?.available || githubAuth.authenticated} onClick={() => void authenticateGithub()}>{authBusy ? "Waiting for browser..." : "Sign In with GitHub"}</Button>}</div></CardContent></Card>
       <div><h2 className="text-sm font-semibold">Folders</h2><p className="text-xs text-muted-foreground">Choose where mods are staged and deployed.</p></div>
       <section className="grid gap-4 xl:grid-cols-2">

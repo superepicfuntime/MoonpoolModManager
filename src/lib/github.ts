@@ -3,6 +3,7 @@ import { command } from "@/lib/settings"
 export type ReleaseAsset = { id: number; name: string; url: string; size: number; supported: boolean; reason: string | null }
 export type Release = { tag: string; name: string; url: string; assets: ReleaseAsset[]; prerelease?: boolean }
 export type UpdateResult = { repository: string; release: Release | null; comparison: string }
+export type UpdateCheck = { checkedAt: string; error: string | null }
 export type GithubAuthStatus = { available: boolean; authenticated: boolean; login: string | null; source: string | null }
 export function githubAuthStatus(): Promise<GithubAuthStatus> { return command<GithubAuthStatus>("github_auth_status") }
 export function githubLogin(): Promise<GithubAuthStatus> { return command<GithubAuthStatus>("github_auth_login") }
@@ -26,6 +27,14 @@ export function listModReleases(modId: string, includePrereleases = false): Prom
 
 export function getCachedUpdates(): Promise<Record<string, UpdateResult>> {
   return command<Record<string, UpdateResult>>("get_cached_updates")
+}
+
+export function getUpdateChecks(): Promise<Record<string, UpdateCheck>> { return command<Record<string, UpdateCheck>>("get_update_checks") }
+
+export function updateCheckLabel(check: UpdateCheck | undefined): string {
+  if (!check) return "Never checked"
+  const date = new Date(check.checkedAt)
+  return `Last checked: ${Number.isNaN(date.getTime()) ? check.checkedAt : date.toLocaleString()}`
 }
 
 export function downloadGithub(repository: string, assetId: number, filename: string): Promise<string> {

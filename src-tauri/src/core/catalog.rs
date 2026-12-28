@@ -22,7 +22,9 @@ const EXPLICIT_EXCLUSIONS: &str = include_str!("migrations/012_explicit_exclusio
 const MOD_SOURCE_URL: &str = include_str!("migrations/013_mod_source_url.sql");
 const MOD_LOADER: &str = include_str!("migrations/014_mod_loader.sql");
 const JOURNAL_PROGRESS: &str = include_str!("migrations/015_journal_progress.sql");
-const SCHEMA_VERSION: i64 = 15;
+const UPDATE_CHECKS: &str = include_str!("migrations/016_update_checks.sql");
+const CONFIG_OVERRIDES: &str = include_str!("migrations/017_config_overrides.sql");
+const SCHEMA_VERSION: i64 = 17;
 static MAINTENANCE: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
@@ -161,6 +163,14 @@ impl Catalog {
         if version < 15 {
             transaction.execute_batch(JOURNAL_PROGRESS)?;
             transaction.pragma_update(None, "user_version", 15)?;
+        }
+        if version < 16 {
+            transaction.execute_batch(UPDATE_CHECKS)?;
+            transaction.pragma_update(None, "user_version", 16)?;
+        }
+        if version < 17 {
+            transaction.execute_batch(CONFIG_OVERRIDES)?;
+            transaction.pragma_update(None, "user_version", 17)?;
         }
         transaction.commit()?;
         Ok(())
@@ -397,6 +407,10 @@ mod tests {
         connection
             .execute("DROP TABLE journal_progress", [])
             .unwrap();
+        connection.execute("DROP TABLE update_checks", []).unwrap();
+        connection
+            .execute("ALTER TABLE version_files DROP COLUMN config_override", [])
+            .unwrap();
         connection.pragma_update(None, "user_version", 13).unwrap();
         drop(connection);
         migration.connect().unwrap();
@@ -473,6 +487,10 @@ mod tests {
             .unwrap();
         connection
             .execute("DROP TABLE journal_progress", [])
+            .unwrap();
+        connection.execute("DROP TABLE update_checks", []).unwrap();
+        connection
+            .execute("ALTER TABLE version_files DROP COLUMN config_override", [])
             .unwrap();
         connection.pragma_update(None, "user_version", 10).unwrap();
         drop(connection);

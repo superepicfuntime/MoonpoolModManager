@@ -27,6 +27,8 @@ export type ApplyRequest = {
 
 export type DeploymentResult = { hardLinks: number; copies: number; symlinks: number; removed: number }
 export type StagingIssue = { relative: string; destination: string | null; status: "changed" | "missing" | "unsafe"; expectedHash: string; currentHash: string | null }
+export type OwnershipClaim = { modId: string; name: string; version: string; status: string }
+export type OwnershipConflict = { destination: string; owner: OwnershipClaim | null; claimants: OwnershipClaim[] }
 
 export function planDeployment(modId: string, version: string): Promise<DeploymentPlan> {
   return command<DeploymentPlan>("plan_deployment", { modId, version })
@@ -34,6 +36,10 @@ export function planDeployment(modId: string, version: string): Promise<Deployme
 
 export function verifyDeployments(): Promise<Record<string, string[]>> {
   return command<Record<string, string[]>>("verify_deployments")
+}
+
+export function getOwnershipConflicts(): Promise<OwnershipConflict[]> {
+  return command<OwnershipConflict[]>("get_ownership_conflicts")
 }
 
 export function getStagingIssues(modId: string, version: string): Promise<StagingIssue[]> {

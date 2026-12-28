@@ -28,6 +28,8 @@ pub struct ModEditData {
 pub struct DeploymentDestination {
     pub path: String,
     pub destination: Option<String>,
+    #[serde(default, deserialize_with = "config_override_value")]
+    pub config_override: Option<Option<bool>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,6 +67,13 @@ where
     Option::<String>::deserialize(deserializer).map(Some)
 }
 
+fn config_override_value<'de, D>(deserializer: D) -> Result<Option<Option<bool>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<bool>::deserialize(deserializer).map(Some)
+}
+
 impl Catalog {
     pub fn mod_edit_data(&self, mod_id: String) -> Result<ModEditData, CoreError> {
         paths::id(&mod_id)?;
@@ -78,12 +87,13 @@ impl Catalog {
                 version.version.clone(),
                 dependencies::dependencies(&connection, version_id)?,
             );
-            let mut query = connection.prepare("SELECT relative_path,destination FROM version_files WHERE version_id=?1 ORDER BY relative_path")?;
+            let mut query = connection.prepare("SELECT relative_path,destination,config_override FROM version_files WHERE version_id=?1 ORDER BY relative_path")?;
             let rows = query
                 .query_map([version_id], |row| {
                     Ok(DeploymentDestination {
                         path: row.get(0)?,
                         destination: row.get(1)?,
+                        config_override: row.get::<_, Option<bool>>(2)?.map(Some),
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -134,6 +144,15 @@ impl Catalog {
             let mut names = std::collections::HashSet::new();
             for item in destinations {
                 paths::relative(&item.path)?;
+                if item.config_override == Some(Some(true))
+                    && (paths::is_manifest(&item.path)
+                        || item.destination.as_deref().is_some_and(paths::is_manifest))
+                {
+                    return Err(invalid(format!(
+                        "{} is a manifest, not a configuration file",
+                        item.path
+                    )));
+                }
                 if !names.insert(paths::key(&paths::relative(&item.path)?)) {
                     return Err(invalid(format!("duplicate staged file: {}", item.path)));
                 }
@@ -403,6 +422,9 @@ impl Catalog {
                             .transpose()?
                             .map(|path| path.to_string_lossy().replace('\\', "/"));
                         let existing = transaction.query_row("SELECT destination FROM version_files WHERE version_id=?1 AND relative_path=?2", params![version_id, item.path], |row| row.get::<_, Option<String>>(0)).optional()?.ok_or_else(|| invalid(format!("staged file not found: {}", item.path)))?;
+                        if let Some(config_override) = item.config_override {
+                            transaction.execute("UPDATE version_files SET config_override=?1 WHERE version_id=?2 AND relative_path=?3", params![config_override, version_id, item.path])?;
+                        }
                         if existing != destination {
                             updates.push((item.path.clone(), destination));
                         }
@@ -881,10 +903,12 @@ mod tests {
                     DeploymentDestination {
                         path: "plugins/a.asi".into(),
                         destination: Some("plugins/b.asi".into()),
+                        config_override: None,
                     },
                     DeploymentDestination {
                         path: "plugins/b.asi".into(),
                         destination: Some("plugins/a.asi".into()),
+                        config_override: None,
                     },
                 ],
             )]),
