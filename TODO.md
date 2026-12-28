@@ -2,10 +2,13 @@
 
 ## Active milestones/issues
 
-- [ ] Complete final testing and publish version `1.1.0`; do not create a release before testing is finished.
+- [x] Complete final testing and publish version `1.1.0`
 
 ## Later milestones
 
+- [ ] Implement mod conflict resolution UI for overlapping file ownership.
+- [ ] Read dependencies from `vmod.json` and `vise.mod.json` to determine mod requirements and conflicts.
+  - Try to match dependencies with available mods and highlight conflicts.
 - [ ] Implement deployment-profile design: allow multiple game instances and profiles for the same instance.
 
 ## Completed
