@@ -57,6 +57,7 @@ pub fn run() {
         )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             let directory = match postponed {
                 Some((legacy, error)) => {
@@ -82,6 +83,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
+            commands::open_logs,
+            commands::classify_import_path,
+            commands::get_ownership_conflicts,
             commands::check_app_update,
             commands::download_app_update,
             commands::install_app_update,
@@ -126,6 +130,7 @@ pub fn run() {
             commands::set_mod_source_url,
             commands::check_repository,
             commands::get_cached_updates,
+            commands::get_update_checks,
             commands::check_mod_updates,
             commands::list_mod_releases,
             commands::download_github,

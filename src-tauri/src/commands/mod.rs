@@ -1,6 +1,7 @@
 use std::sync::Mutex;
 
 use serde::Serialize;
+use tauri::Manager;
 use tauri::State;
 use tauri_plugin_opener::OpenerExt;
 
@@ -14,7 +15,7 @@ use crate::core::exclusions::Exclusions;
 use crate::core::folder_updates::FolderUpdate;
 use crate::core::git_sources::GitClient;
 use crate::core::github::GithubClient;
-use crate::core::github::{GitProvider, Release, UpdateResult};
+use crate::core::github::{Release, UpdateResult};
 use crate::core::github_auth::{self, GithubAuthStatus};
 use crate::core::history::{DashboardSummary, HistoryItem, VersionInfo};
 use crate::core::import::{CatalogMod, ImportDecision, Inspection, SourceKind, StageRequest};
@@ -118,6 +119,35 @@ fn with_catalog<T>(
 #[tauri::command(async)]
 pub fn get_settings(state: State<'_, CatalogState>) -> Result<Settings, CommandError> {
     with_catalog(&state, Catalog::settings)
+}
+
+#[tauri::command(async)]
+pub fn open_logs(app: tauri::AppHandle) -> Result<(), CommandError> {
+    let path = app
+        .path()
+        .app_log_dir()
+        .map_err(|error| report(CoreError::Io(error.to_string())))?;
+    std::fs::create_dir_all(&path).map_err(|error| report(error.into()))?;
+    let path = path.to_str().ok_or_else(|| {
+        report(CoreError::InvalidImport(
+            "the logs folder is not valid Unicode".into(),
+        ))
+    })?;
+    app.opener()
+        .open_path(path, None::<&str>)
+        .map_err(|error| report(CoreError::Io(error.to_string())))
+}
+
+#[tauri::command(async)]
+pub fn classify_import_path(path: String) -> Result<SourceKind, CommandError> {
+    crate::core::import::classify_path(&path).map_err(report)
+}
+
+#[tauri::command(async)]
+pub fn get_ownership_conflicts(
+    state: State<'_, CatalogState>,
+) -> Result<Vec<crate::core::ownership::OwnershipConflict>, CommandError> {
+    with_catalog(&state, Catalog::ownership_conflicts)
 }
 
 #[tauri::command(async)]
@@ -463,10 +493,16 @@ pub async fn check_repository(
     repository: String,
 ) -> Result<Option<Release>, CommandError> {
     background_catalog_operation(state, move |catalog| {
-        let release = GitClient::new()?.latest(&repository)?;
-        catalog.cache_repository_release(repository, release)
+        catalog.check_repository(repository, &GitClient::new()?)
     })
     .await
+}
+
+#[tauri::command(async)]
+pub fn get_update_checks(
+    state: State<'_, CatalogState>,
+) -> Result<std::collections::HashMap<String, crate::core::github::UpdateCheck>, CommandError> {
+    with_catalog(&state, Catalog::update_checks)
 }
 
 #[tauri::command(async)]

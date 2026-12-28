@@ -128,6 +128,36 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       check(await row("Base Mod").getByRole("checkbox").isChecked(), "filters preserve existing selection")
       equal(await visible(), ["Active Mod", "Addon Mod", "Folder Mod", "Base Mod", "Conflict Mod", "Off Mod"], "clear restores all mods")
     },
+    async "library diagnostics surfaces overlapping ownership and opens explicit resolution actions"() {
+      await mock({ ownership: [
+        { destination: "plugins/shared.asi", owner: { modId: "active", name: "Active Mod", version: "1.0.0", status: "enabled" }, claimants: [{ modId: "active", name: "Active Mod", version: "1.0.0", status: "enabled" }, { modId: "base", name: "Base Mod", version: "1.0.0", status: "staged" }] },
+        { destination: "scripts/shared.luau", owner: null, claimants: [{ modId: "addon", name: "Addon Mod", version: "1.0.0", status: "staged" }, { modId: "conflict", name: "Conflict Mod", version: "1.0.0", status: "staged" }] },
+      ] })
+      await library()
+      await row("Base Mod").getByRole("img", { name: "Overlapping file ownership" }).waitFor()
+      await button("Review conflicts and dependencies").click()
+      await seen("plugins/shared.asi", dialog())
+      await seen("Current owner: Active Mod 1.0.0.", dialog())
+      await seen("scripts/shared.luau", dialog())
+      equal(await calls("apply_deployment"), [], "opening diagnostics does not deploy")
+      await button("Edit Conflict Mod", dialog()).click()
+      await dialog().getByRole("heading", { name: "Edit: Conflict Mod" }).waitFor()
+    },
+    async "library diagnostics suggests compatible versions and explicitly replaces dependency IDs"() {
+      await mock({ issues: {
+        addon: [{ id: "base", range: ">=2.0.0", status: "incompatible", detail: "Enabled version 1.0.0 does not satisfy >=2.0.0.", suggestions: [{ modId: "base", name: "Base Mod", version: "2.0.0", status: "staged" }] }],
+        folder: [{ id: "sharedcore", range: ">=1.0.0", status: "missing", detail: "The dependency is not installed.", suggestions: [{ modId: "active", name: "Active Mod", version: "1.0.0", status: "enabled" }] }],
+      }, dependencies: { addon: [{ id: "base", range: ">=2.0.0" }], folder: [{ id: "sharedcore", range: ">=1.0.0" }] } })
+      await library()
+      await button("Review conflicts and dependencies").click()
+      await seen("Base Mod 2.0.0 · staged", dialog())
+      await button("Use active", dialog()).click()
+      await seen("Updated Folder Mod to use dependency active.", dialog())
+      equal((await calls("set_dependencies"))[0], { modId: "folder", version: "1.0.0", dependencies: [{ id: "active", range: ">=1.0.0" }] }, "dependency replacement preserves range")
+      await button("Deploy Base Mod 2.0.0", dialog()).click()
+      await seen("Applied Base Mod 2.0.0.")
+      equal((await calls("apply_deployment"))[0].request, { modId: "base", version: "2.0.0", resolutions: [] }, "suggested version deployed directly")
+    },
     async "folder actions open the version and source without selecting a row"() {
       await library()
       await button("Open staged folder", row("Active Mod")).click()
@@ -451,6 +481,37 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal((await calls("discard_import")).length, 1, "discarded reviews")
       equal((await calls("stage_import"))[0].request.destinations.map((item) => item.destination), ["plugins/new.asi", null], "destinations")
     },
+    async "config detection and manual overrides are available in import review"() {
+      await button("Add Mod", page.getByRole("navigation")).click()
+      await mock({ picked: "D:\\mods\\new", inspectionFiles: [
+        { path: "plugins/rv_config.txt", destination: "plugins/rv_config.txt", suggestedDestination: null, size: 10, sha256: "a", metadata: false, optional: false, autoExcluded: false, exclusionReason: null },
+        { path: "plugins/data.bin", destination: "plugins/data.bin", suggestedDestination: null, size: 10, sha256: "b", metadata: false, optional: false, autoExcluded: false, exclusionReason: null },
+      ] })
+      await page.getByRole("button", { name: /Local folder/ }).click()
+      await button("Choose folder").click()
+      const auto = page.getByRole("checkbox", { name: "Configuration file: plugins/rv_config.txt" })
+      const manual = page.getByRole("checkbox", { name: "Configuration file: plugins/data.bin" })
+      check(await auto.isChecked(), "RV Life config is detected")
+      check(!await manual.isChecked(), "arbitrary file is not automatically a config")
+      await manual.check()
+      await button("Stage mod").click()
+      equal((await calls("stage_import"))[0].request.destinations.map((item) => [item.path, item.configOverride]), [["plugins/rv_config.txt", null], ["plugins/data.bin", true]], "automatic and manual config decisions")
+    },
+    async "config overrides can be changed in the mod editor"() {
+      await mock({ editDestinations: { base: { "1.0.0": [
+        { path: "rv_config.txt", destination: "plugins/rv_config.txt", configOverride: null },
+        { path: "data.bin", destination: "plugins/data.bin", configOverride: true },
+      ] } } })
+      await library()
+      await button("Edit", row("Base Mod")).click()
+      const auto = dialog().getByRole("checkbox", { name: "Configuration file: rv_config.txt" })
+      const manual = dialog().getByRole("checkbox", { name: "Configuration file: data.bin" })
+      check(await auto.isChecked() && await manual.isChecked(), "automatic and manual configs are shown")
+      await auto.uncheck()
+      await manual.uncheck()
+      await button("Save changes", dialog()).click()
+      equal((await calls("save_mod_edit"))[0].edit.destinations["1.0.0"].map((item) => [item.path, item.configOverride]), [["rv_config.txt", false], ["data.bin", null]], "explicit opt-out and reset to automatic")
+    },
     async "settings show save failures and successes"() {
       await button("Settings").click()
       await mock({ failures: { save_settings: "Invalid game folder: the selected path is not a folder" } })
@@ -470,6 +531,47 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await page.getByLabel("Deployment strategy", { exact: true }).selectOption("copy")
       await button("Save Strategy").click()
       await seen("Deployment strategy saved.")
+    },
+    async "errors can be copied and logs opened from Settings"() {
+      await button("Settings").click()
+      await mock({ failures: { save_settings: "Invalid game folder: D:\\missing" } })
+      await button("Save Folders").click()
+      await button("Copy error").click()
+      await seen("Copied")
+      equal(await page.evaluate(() => window.__MOCK__.clipboard), "Invalid game folder: D:\\missing", "error copied with its path")
+      await button("Open logs folder").click()
+      equal((await calls("open_logs")).length, 1, "logs folder opened")
+    },
+    async "update checks show last checked and per-repository failures"() {
+      await mock({ failures: { check_mod_updates: { active: "GitHub unavailable" } } })
+      await button("Check updates").click()
+      await seen("Active Mod: GitHub unavailable")
+      await seen(/Last checked:/)
+      await library()
+      const indicator = row("Active Mod").getByRole("img", { name: "Update check failed" })
+      await indicator.waitFor()
+      await indicator.focus()
+      await seen("GitHub unavailable", page.locator("[data-radix-popper-content-wrapper]"))
+      await mock({ failures: {} })
+      await button("Check Updates").click()
+      await indicator.waitFor({ state: "detached" })
+    },
+    async "native and browser drops open imports without bypassing review"() {
+      await library()
+      await page.evaluate(() => window.__MOCK__.emit("tauri://drag-enter", { paths: ["D:\\mods\\mod.zip"], position: { x: 0, y: 0 } }))
+      await seen("Drop one mod archive, folder, .asi, or .dll to review it")
+      await page.evaluate(() => window.__MOCK__.emit("tauri://drag-drop", { paths: ["D:\\mods\\mod.zip"], position: { x: 0, y: 0 } }))
+      await seen("Review mod.zip")
+      equal((await calls("classify_import_path"))[0], { path: "D:\\mods\\mod.zip" }, "native drop classified")
+      equal(await calls("stage_import"), [], "drop only inspects")
+      await button("Discard").click()
+      await page.evaluate(() => {
+        const file = new File(["mod"], "folder"); Object.defineProperty(file, "path", { value: "D:\\mods\\folder" })
+        const data = new DataTransfer(); data.items.add(file)
+        document.querySelector("main").dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data }))
+      })
+      await seen("Review folder")
+      equal((await calls("classify_import_path"))[1], { path: "D:\\mods\\folder" }, "browser drop classified")
     },
     async "activity filters by mod"() {
       await button("Activity").click()

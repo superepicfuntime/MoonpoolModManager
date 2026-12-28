@@ -53,11 +53,11 @@ export type StageRequest = {
   id: string
   name: string
   version: string
-  destinations: Array<{ path: string; destination: string | null; exclude: boolean }>
+  destinations: Array<{ path: string; destination: string | null; exclude: boolean; configOverride?: boolean | null }>
   dependencies: Dependency[]
 }
 
-export type ImportDecision = { destination: string | null; exclude: boolean }
+export type ImportDecision = { destination: string | null; exclude: boolean; configOverride?: boolean | null }
 export function getImportDecisions(modId: string, paths: string[]): Promise<Record<string, ImportDecision>> {
   return command<Record<string, ImportDecision>>("get_import_decisions", { modId, paths })
 }
@@ -65,6 +65,8 @@ export function getImportDecisions(modId: string, paths: string[]): Promise<Reco
 export function inspectImport(path: string, source: SourceKind): Promise<Inspection> {
   return command<Inspection>("inspect_import", { path, source })
 }
+
+export function classifyImportPath(path: string): Promise<SourceKind> { return command<SourceKind>("classify_import_path", { path }) }
 
 export function inspectLoader(path: string): Promise<Inspection> {
   return command<Inspection>("inspect_loader", { path })
@@ -90,7 +92,7 @@ export function editMod(modId: string, id: string, name: string): Promise<void> 
   return command<void>("edit_mod", { modId, id, name })
 }
 
-export type DeploymentDestination = { path: string; destination: string | null }
+export type DeploymentDestination = { path: string; destination: string | null; configOverride?: boolean | null }
 export type ModEditData = { versions: Array<{ version: string; status: string; importedAt: string }>; dependencies: Record<string, Dependency[]>; exclusions: string[]; strategy: string | null; destinations: Record<string, DeploymentDestination[]>; folderPath?: string | null }
 export type ModEdit = { modId: string; id: string; name: string; repository: string | null; sourceUrl: string | null; dependencies: Record<string, Dependency[]>; exclusions: string[]; strategy?: string | null; destinations?: Record<string, DeploymentDestination[]>; folderPath?: string | null }
 

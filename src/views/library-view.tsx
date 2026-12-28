@@ -1,5 +1,5 @@
-import { Boxes, Search } from "lucide-react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { Boxes, Search, ShieldAlert } from "lucide-react"
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
 import { ask } from "@tauri-apps/plugin-dialog"
 import { openUrl } from "@tauri-apps/plugin-opener"
 import { Tooltip } from "radix-ui"
@@ -8,12 +8,12 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { discardImport, folderHasChanges, getFolderUpdates, getImportDecisions, inspectImport, inspectLoader, listMods, openModFolder, removeMod, stageImport, statusLabel, type CatalogMod, type FolderUpdate, type ModEditData } from "@/lib/imports"
-import { applyDeployment, disableMod, getStagingIssues, planDeployment, resetStaging, verifyDeployments, type DeploymentPlan, type DeploymentResult, type Resolution, type StagingIssue } from "@/lib/deployment"
+import { applyDeployment, disableMod, getOwnershipConflicts, getStagingIssues, planDeployment, resetStaging, verifyDeployments, type DeploymentPlan, type DeploymentResult, type OwnershipConflict, type Resolution, type StagingIssue } from "@/lib/deployment"
 import { getVersions, removeVersion, type VersionInfo } from "@/lib/history"
-import { checkModUpdates, downloadGithub, listModReleases, sourceLabel, type Release, type UpdateResult } from "@/lib/github"
+import { checkModUpdates, downloadGithub, listModReleases, sourceLabel, type Release, type UpdateCheck, type UpdateResult } from "@/lib/github"
 import { GithubRelease } from "@/components/github-release"
 import type { PendingImport } from "@/types"
-import { dependencyIssueLabel, getDependencyIssues, type DependencyWarning } from "@/lib/dependencies"
+import { dependencyIssueLabel, getDependencies, getDependencyIssues, setDependencies, type DependencySuggestion, type DependencyWarning } from "@/lib/dependencies"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Modal } from "@/components/ui/modal"
 import { DeployAllDialog, deployConflict, type PlannedDeployment } from "@/components/library/deploy-all-dialog"
@@ -30,10 +30,12 @@ import { librarySort, librarySorts, sortLibraryMods, type LibrarySort } from "@/
 import { libraryFilters, matchesLibraryFilter, type LibraryFilter } from "@/lib/library-filters"
 import { deploySelectedMods, enablePlanned, orderDeployments, runDisableAll } from "@/lib/library-actions"
 import { errorMessage } from "@/lib/errors"
+import { ErrorNotice } from "@/components/error-notice"
 
 export type DeployTarget = { modId: string; version: string; request: number }
+const DiagnosticsDialog = lazy(() => import("@/components/library/diagnostics-dialog").then((module) => ({ default: module.DiagnosticsDialog })))
 
-export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChanges, onUpdatesChecked, onCatalogChange, revision = 0, searchRequest = 0, deployTarget = null }: { onOpenImport: (pending: PendingImport) => void; updates: Record<string, UpdateResult>; folderChanges: Record<string, FolderUpdate>; onFolderChanges: (updates: Record<string, FolderUpdate>) => void; onUpdatesChecked: (updates: Record<string, UpdateResult>) => void; onCatalogChange: () => void; revision?: number; searchRequest?: number; deployTarget?: DeployTarget | null }) {
+export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges, onFolderChanges, onUpdatesChecked, onUpdateChecks, onCatalogChange, revision = 0, searchRequest = 0, deployTarget = null }: { onOpenImport: (pending: PendingImport) => void; updates: Record<string, UpdateResult>; updateChecks: Record<string, UpdateCheck>; folderChanges: Record<string, FolderUpdate>; onFolderChanges: (updates: Record<string, FolderUpdate>) => void; onUpdatesChecked: (updates: Record<string, UpdateResult>) => void; onUpdateChecks: () => void; onCatalogChange: () => void; revision?: number; searchRequest?: number; deployTarget?: DeployTarget | null }) {
   const [query, setQuery] = useState("")
   const [filter, setFilter] = useState<LibraryFilter>("all")
   const searchInput = useRef<HTMLInputElement>(null)
@@ -44,6 +46,10 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
   const selectionAnchor = useRef<string | null>(null)
   const [bulkScope, setBulkScope] = useState<string[] | null>(null)
   const [dependencyIssues, setDependencyIssues] = useState<Record<string, DependencyWarning[]>>({})
+  const [ownershipConflicts, setOwnershipConflicts] = useState<OwnershipConflict[]>([])
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
+  const [diagnosticsLoading, setDiagnosticsLoading] = useState(true)
+  const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null)
   const [verification, setVerification] = useState<Record<string, string[]>>({})
   const [verifying, setVerifying] = useState(false)
   const verificationRequest = useRef(0)
@@ -91,6 +97,8 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
   const selectedOnly = selectedMods.length > 0
   const selectedUpdates = availableUpdates.filter((mod) => !selectedOnly || selection[mod.id])
   const scoped = (items: CatalogMod[]) => bulkScope ? items.filter((mod) => bulkScope.includes(mod.id)) : items
+  const conflictMods = useMemo(() => Object.fromEntries(ownershipConflicts.flatMap((conflict) => [...(conflict.owner ? [conflict.owner.modId] : []), ...conflict.claimants.map((claim) => claim.modId)].map((id) => [id, true]))), [ownershipConflicts])
+  const diagnosticsCount = ownershipConflicts.length + Object.values(dependencyIssues).reduce((count, issues) => count + issues.length, 0)
   useEffect(() => {
     const current = new Set(mods.map((mod) => mod.id))
     if (selectionAnchor.current && !current.has(selectionAnchor.current)) selectionAnchor.current = null
@@ -112,6 +120,7 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
     let active = true
     listMods().then((result) => { if (active) setMods(result) }).catch((error: unknown) => { if (active) setError(errorMessage(error)) }).finally(() => { if (active) setLoading(false) })
     getDependencyIssues().then((issues) => { if (active) setDependencyIssues(issues) }).catch((error: unknown) => { if (active) setError(errorMessage(error)) })
+    getOwnershipConflicts().then((conflicts) => { if (active) setOwnershipConflicts(conflicts) }).catch((error: unknown) => { if (active) { const message = errorMessage(error); setError(message); setDiagnosticsError(message) } }).finally(() => { if (active) setDiagnosticsLoading(false) })
     void verifyFiles()
     const onFocus = () => { void verifyFiles() }
     window.addEventListener("focus", onFocus)
@@ -122,6 +131,8 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
     editCache.current = {}
     listMods().then(setMods).catch((error: unknown) => setError(errorMessage(error)))
     getDependencyIssues().then(setDependencyIssues).catch((error: unknown) => setError(errorMessage(error)))
+    setDiagnosticsLoading(true)
+    getOwnershipConflicts().then((conflicts) => { setOwnershipConflicts(conflicts); setDiagnosticsError(null) }).catch((error: unknown) => { const message = errorMessage(error); setError(message); setDiagnosticsError(message) }).finally(() => setDiagnosticsLoading(false))
     void verifyFiles()
   }, [revision])
   useEffect(() => { if (searchRequest) searchInput.current?.focus() }, [searchRequest])
@@ -133,8 +144,8 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
   }, [deployTarget, mods])
   const filtered = useMemo(() => {
     const normalized = query.trim().toLowerCase()
-    return sortLibraryMods(mods.filter((mod) => [mod.name, mod.id, mod.source].join(" ").toLowerCase().includes(normalized) && matchesLibraryFilter(mod, filter, updates, folderChanges, dependencyIssues, verification)), sort, updates, (mod) => sourceLabel(mod.repository, mod.source), { ...folderChanges, ...dependencyIssues, ...Object.fromEntries(Object.entries(verification).filter(([, issues]) => issues.length)) })
-  }, [mods, query, filter, sort, updates, folderChanges, dependencyIssues, verification])
+    return sortLibraryMods(mods.filter((mod) => [mod.name, mod.id, mod.source].join(" ").toLowerCase().includes(normalized) && matchesLibraryFilter(mod, filter, updates, folderChanges, dependencyIssues, verification, conflictMods)), sort, updates, (mod) => sourceLabel(mod.repository, mod.source), { ...folderChanges, ...dependencyIssues, ...conflictMods, ...Object.fromEntries(Object.entries(verification).filter(([, issues]) => issues.length)) })
+  }, [mods, query, filter, sort, updates, folderChanges, dependencyIssues, verification, conflictMods])
 
   function selectMods(ids: string[], checked: boolean, range = false) {
     if (range && ids.length === 1) {
@@ -153,6 +164,7 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
     const result = await listMods()
     setMods(result)
     try { setDependencyIssues(await getDependencyIssues()) } catch (error) { setError(errorMessage(error)) }
+    try { setOwnershipConflicts(await getOwnershipConflicts()); setDiagnosticsError(null) } catch (error) { const message = errorMessage(error); setError(message); setDiagnosticsError(message) }
     void verifyFiles()
     onCatalogChange()
   }
@@ -182,6 +194,18 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
 
   async function openFolder(mod: CatalogMod, source = false) {
     try { await openModFolder(mod.id, mod.version, source) } catch (error) { setError(errorMessage(error)) }
+  }
+
+  async function useDependency(mod: CatalogMod, warning: DependencyWarning, suggestion: DependencySuggestion) {
+    setDiagnosticsError(null)
+    try {
+      const dependencies = await getDependencies(mod.id, mod.version)
+      if (!dependencies.some((item) => item.id.toLowerCase() === warning.id.toLowerCase())) throw new Error("This dependency changed; reopen the diagnostics to refresh it.")
+      if (dependencies.some((item) => item.id.toLowerCase() === suggestion.modId.toLowerCase() && item.id.toLowerCase() !== warning.id.toLowerCase())) throw new Error("That dependency is already declared.")
+      await setDependencies(mod.id, mod.version, dependencies.map((item) => item.id.toLowerCase() === warning.id.toLowerCase() ? { ...item, id: suggestion.modId } : item))
+      setNotice(`Updated ${mod.name} to use dependency ${suggestion.modId}.`)
+      await recheck()
+    } catch (error) { setDiagnosticsError(errorMessage(error)) }
   }
 
   async function review(mod: CatalogMod, version = mod.version) {
@@ -435,7 +459,7 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
         onUpdatesChecked({ [mod.id]: result })
         if (!result.release) setNotice("No stable release found, or the repository is unavailable.")
         else if (editingMod) setNotice(result.comparison === "newer" || result.comparison === "manual" ? `Update available: ${result.release.tag}.` : `Latest stable release: ${result.release.tag}.`)
-      } catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
+      } catch (error) { setError(errorMessage(error)) } finally { setBusy(false); onUpdateChecks() }
   }
 
   function openUpdate(mod: CatalogMod) {
@@ -576,12 +600,12 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
   const toolbarButton = "h-7 px-1 text-xs min-[1250px]:px-2.5"
 
   return <Tooltip.Provider delayDuration={250}><div className="space-y-6">
-    {error && !plan && !deployAllOpen && !disableAllOpen && !editingMod && !sourceMod && !versionMod && !fileReview && !updateTargets && <div role="alert" className="rounded-xl border border-destructive/25 bg-destructive/10 px-4 py-3 text-sm text-destructive">{error}</div>}
+    {error && !plan && !deployAllOpen && !disableAllOpen && !editingMod && !sourceMod && !versionMod && !fileReview && !updateTargets && <ErrorNotice message={error} />}
     {notice && <div role="status" className="rounded-xl border border-theme-accent/20 bg-theme-accent/8 px-4 py-3 text-sm text-theme-accent-soft">{notice}</div>}
     {Object.keys(dependencyIssues).length > 0 && <div role="status" className="space-y-1 rounded-xl border border-amber-300/20 bg-amber-300/8 px-4 py-3 text-sm text-amber-100"><p className="font-medium">Deployment issues: missing or unavailable dependencies</p>{mods.filter((mod) => dependencyIssues[mod.id]?.length).map((mod) => <p key={mod.id} className="text-xs text-amber-100/80">{mod.name}: {dependencyIssues[mod.id].map((warning) => `${dependencyIssueLabel(warning)}: ${warning.id}`).join("; ")}. Open {mod.status === "disabled" ? "Enable" : mod.status === "enabled" ? "Versions" : "Deploy"} to review.</p>)}</div>}
     <Card className="border-white/7 bg-card/70">
       <CardHeader className="flex gap-2 border-b border-white/6 sm:flex-row sm:items-center sm:justify-between">
-        <div className="shrink-0"><CardTitle>Mod Library</CardTitle><CardDescription>{loading ? "Loading..." : `${filtered.length} of ${mods.length} mods`}</CardDescription></div>
+        <div className="shrink-0"><CardTitle>Mod Library</CardTitle><CardDescription><Button size="xs" variant="ghost" className="h-5 gap-1 px-0 text-xs font-normal text-muted-foreground" aria-label="Review conflicts and dependencies" title={`Review conflicts and dependencies${diagnosticsCount ? ` (${diagnosticsCount})` : ""}`} onClick={() => { setNotice(null); setDiagnosticsOpen(true) }}>{loading ? "Loading..." : `${filtered.length} of ${mods.length} mods`}<ShieldAlert className={diagnosticsCount ? "text-amber-200" : "text-muted-foreground"} /></Button></CardDescription></div>
         <div data-library-toolbar className="flex min-w-0 flex-1 flex-nowrap items-center gap-[3px] overflow-x-auto py-1 min-[1250px]:gap-2">
           <div className="relative w-20 shrink-0 min-[1250px]:w-44"><Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" /><Input ref={searchInput} aria-label="Search mods" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search..." className="h-7 pl-7 text-xs" /></div>
           <select aria-label="Sort mods" title={librarySorts.find((option) => option.value === sort)?.label} value={sort} style={{ width: `${Math.max(64, (librarySorts.find((option) => option.value === sort)?.label.length ?? 0) * 6 + 32)}px` }} onChange={(event) => { const next = librarySort(event.target.value); setSort(next); localStorage.setItem("modmanager.library-sort", next) }} className="h-7 shrink-0 rounded-lg border border-input bg-card px-1 text-xs">{librarySorts.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
@@ -602,9 +626,11 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
           mods={filtered}
           busy={busy}
           updates={updates}
+          updateChecks={updateChecks}
           folderChanges={folderChanges}
           verification={verification}
           dependencyIssues={dependencyIssues}
+          conflicts={conflictMods}
           selected={selection}
           onSelect={selectMods}
           onOpenSource={(url) => void openSource(url)}
@@ -621,6 +647,7 @@ export function LibraryView({ onOpenImport, updates, folderChanges, onFolderChan
         {!loading && filtered.length === 0 && <div className="py-16 text-center"><Boxes className="mx-auto mb-3 size-7 text-muted-foreground" /><p className="text-sm font-medium">{mods.length ? "No matching mods" : "No mods staged yet"}</p><p className="mt-1 text-xs text-muted-foreground">{mods.length ? "Try another name, ID, source, or filter." : "Use Add Mod to stage your first mod."}</p>{(query || filter !== "all") && <Button className="mt-3" variant="outline" onClick={() => { setQuery(""); setFilter("all") }}>{filter === "all" ? "Clear Search" : "Clear Search and Filters"}</Button>}</div>}
       </CardContent>
     </Card>
+    {diagnosticsOpen && <Suspense fallback={<div role="status" className="text-sm text-muted-foreground">Loading diagnostics…</div>}><DiagnosticsDialog ownership={ownershipConflicts} issues={dependencyIssues} mods={mods} loading={diagnosticsLoading} error={diagnosticsError} notice={notice} onEdit={(mod) => { setDiagnosticsOpen(false); openEdit(mod) }} onReview={(mod, version) => { setDiagnosticsOpen(false); void review(mod, version) }} onDeploy={(mod, version) => { setDiagnosticsOpen(false); void deploy(mod, version) }} onUse={(mod, warning, suggestion) => void useDependency(mod, warning, suggestion)} onClose={() => setDiagnosticsOpen(false)} /></Suspense>}
     <DisableAllDialog
       open={disableAllOpen}
       mods={mods}

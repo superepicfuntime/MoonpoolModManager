@@ -31,6 +31,8 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { clearImportFiles, directoryOverride, importDirectories, importDirectoryState, importFileExcluded, setImportDirectory } from "@/lib/import-exclusions"
 import { resolvePendingImport } from "@/lib/pending-import"
 import { errorMessage } from "@/lib/errors"
+import { ErrorNotice } from "@/components/error-notice"
+import { automaticConfig, configFile, isManifest } from "@/lib/config-files"
 
 type SourceId = SourceKind | "github"
 
@@ -95,6 +97,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
   const [dependencyText, setDependencyText] = useState("")
   const [excludedFiles, setExcludedFiles] = useState<Record<string, boolean>>({})
   const [excludedDirs, setExcludedDirs] = useState<Record<string, boolean>>({})
+  const [configOverrides, setConfigOverrides] = useState<Record<string, boolean>>({})
   const [showExcluded, setShowExcluded] = useState(false)
   const [pendingFailed, setPendingFailed] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -102,17 +105,20 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
   async function applyDecisions(result: Inspection, modId: string | null) {
     const destinations = Object.fromEntries(result.files.map((file) => [file.path, file.destination ?? ""]))
     const exclusions: Record<string, boolean> = {}
+    const configs: Record<string, boolean> = {}
     if (modId) {
       try {
         const decisions = await getImportDecisions(modId, result.files.map((file) => file.path))
         for (const [path, decision] of Object.entries(decisions)) {
           if (decision.exclude) exclusions[path] = true
           else if (decision.destination) { destinations[path] = decision.destination; exclusions[path] = false }
+          if (decision.configOverride != null) configs[path] = decision.configOverride
         }
       } catch (error) { setError(errorMessage(error)) }
     }
     setDestinations(destinations)
     setExcludedFiles(exclusions)
+    setConfigOverrides(configs)
   }
 
   useEffect(() => () => {
@@ -132,7 +138,10 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
     const key = JSON.stringify(pendingImport)
     let request = pendingRequest.current
     if (!request || request.key !== key) {
-      request = { key, promise: resolvePendingImport(pendingImport, { download: downloadGithub, inspect: (path) => inspectImport(path, "archive"), inspectLoader, inspectFolder: (path) => inspectImport(path, "folder") }), active: true, discarded: false }
+      if (inspectionToken.current) { void discardImport(inspectionToken.current).catch((error: unknown) => console.error("Could not discard the previous import", error)); inspectionToken.current = null }
+      setInspection(null)
+      setSuccess(null)
+      request = { key, promise: resolvePendingImport(pendingImport, { download: downloadGithub, inspect: (path) => inspectImport(path, "archive"), inspectLoader, inspectFolder: (path) => inspectImport(path, "folder"), inspectSource: inspectImport }), active: true, discarded: false }
       pendingRequest.current = request
     }
     request.active = true
@@ -147,7 +156,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       setId(pendingImport.modId ?? result.id ?? "")
       setName(pendingImport.name ?? result.name ?? "")
       setVersion(pendingImport.source === "folder" ? result.version && result.version !== pendingImport.currentVersion ? result.version : pendingImport.version : importVersion(result.version, pendingImport.version))
-      if (pendingImport.source === "folder") setSource("folder")
+      if (pendingImport.source) setSource(pendingImport.source)
       await applyDecisions(result, pendingImport.modId ?? result.id)
       setDependencyText(formatDependencies(result.dependencies))
       setExcludedDirs({})
@@ -249,7 +258,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
     try {
       const result = await stageImport({
         token: inspection.token, id: id.trim(), name: name.trim(), version: version.trim(),
-        destinations: inspection.files.map((file) => ({ path: file.path, destination: isExcluded(file.path) ? null : destinations[file.path]?.trim() || null, exclude: file.path in excludedFiles ? excludedFiles[file.path] : directoryOverride(file.path, excludedDirs) === true })),
+        destinations: inspection.files.map((file) => ({ path: file.path, destination: isExcluded(file.path) ? null : destinations[file.path]?.trim() || null, exclude: file.path in excludedFiles ? excludedFiles[file.path] : directoryOverride(file.path, excludedDirs) === true, configOverride: configOverrides[file.path] ?? null })),
         dependencies: parseDependencies(dependencyText),
       })
       inspectionToken.current = null
@@ -285,9 +294,14 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
     setExcludedFiles((current) => clearImportFiles(current, directory))
   }
 
+  function toggleConfig(path: string, checked: boolean) {
+    const automatic = automaticConfig(destinations[path] || path)
+    setConfigOverrides((current) => { const next = { ...current }; if (checked === automatic) delete next[path]; else next[path] = checked; return next })
+  }
+
   return (
     <div className="mx-auto max-w-5xl space-y-6">
-      {error && <div role="alert" className="rounded-xl border border-destructive/25 bg-destructive/10 px-4 py-3 text-sm text-destructive">{error}</div>}
+      {error && <ErrorNotice message={error} />}
       {pendingImport && !pendingFailed && <div role="status" className="rounded-xl border border-theme-accent/20 bg-theme-accent/8 px-4 py-3 text-sm text-theme-accent-soft">{pendingImport.source === "folder" ? "Inspecting changed folder files..." : pendingImport.asset ? "Downloading and inspecting the selected update..." : "Inspecting the selected update..."}</div>}
       {pendingFailed && pendingImport && <div className="flex gap-2"><Button variant="outline" onClick={() => { pendingRequest.current = null; setRetry((current) => current + 1) }}>Retry Download & Review</Button><Button variant="ghost" onClick={() => { pendingRequest.current = null; setPendingFailed(false); onPendingConsumed() }}>Cancel</Button></div>}
       {success && <div role="status" className="flex items-center justify-between gap-3 rounded-xl border border-theme-accent/20 bg-theme-accent/8 px-4 py-3"><p className="text-sm text-theme-accent-soft">Staged {success.name} {success.version}. It has not been deployed.</p><div className="flex gap-2"><Button variant="outline" onClick={onStaged}>View Library</Button><Button onClick={() => onDeploy(success.id, success.version)}>Deploy</Button></div></div>}
@@ -389,7 +403,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
             <div data-scroll-overlay="import-files" className="max-h-[340px] space-y-1 overflow-y-auto pr-1">
             {inspection.files.filter((file) => showExcluded || (!isExcluded(file.path) && (!file.optional || excludedFiles[file.path] === false || directoryOverride(file.path, excludedDirs) === false))).map((file) => <div key={file.path} className="grid gap-2 rounded-lg border border-white/7 bg-white/[0.02] p-2 md:grid-cols-[1fr_1.3fr]">
               <div className="min-w-0"><p className="truncate text-xs font-medium" title={file.path}>{file.path}</p><p className="mt-1 text-[10px] text-muted-foreground">{file.exclusionReason ? `Automatically excluded: ${file.exclusionReason}` : file.optional ? "Not deployed by default (non-runtime)" : file.metadata ? "Metadata; deployment optional" : `${file.size.toLocaleString()} bytes`}</p></div>
-              <div className="flex gap-2"><Input aria-label={`Destination for ${file.path}`} value={isExcluded(file.path) ? "" : destinations[file.path] ?? ""} disabled={isExcluded(file.path)} onChange={(event) => setDestinations((current) => ({ ...current, [file.path]: event.target.value }))} placeholder={file.metadata || file.optional ? "Not deployed" : "Choose a game-relative destination"} />{file.suggestedDestination && <Button variant="outline" size="sm" onClick={() => { setExcludedFiles((current) => ({ ...current, [file.path]: false })); setDestinations((current) => ({ ...current, [file.path]: file.suggestedDestination! })) }}>Use Suggested</Button>}<label className="flex items-center gap-1 whitespace-nowrap text-xs"><Checkbox checked={isExcluded(file.path)} onChange={(event) => setExcludedFiles((current) => ({ ...current, [file.path]: event.target.checked }))} />Exclude</label></div>
+              <div className="flex gap-2"><Input aria-label={`Destination for ${file.path}`} value={isExcluded(file.path) ? "" : destinations[file.path] ?? ""} disabled={isExcluded(file.path)} onChange={(event) => setDestinations((current) => ({ ...current, [file.path]: event.target.value }))} placeholder={file.metadata || file.optional ? "Not deployed" : "Choose a game-relative destination"} />{file.suggestedDestination && <Button variant="outline" size="sm" onClick={() => { setExcludedFiles((current) => ({ ...current, [file.path]: false })); setDestinations((current) => ({ ...current, [file.path]: file.suggestedDestination! })) }}>Use Suggested</Button>}<label className="flex items-center gap-1 whitespace-nowrap text-xs"><Checkbox checked={isExcluded(file.path)} onChange={(event) => setExcludedFiles((current) => ({ ...current, [file.path]: event.target.checked }))} />Exclude</label><label className="flex items-center gap-1 whitespace-nowrap text-xs" title="Configuration files are copied only when missing and are never overwritten or removed."><Checkbox aria-label={`Configuration file: ${file.path}`} checked={configFile(destinations[file.path] || file.path, configOverrides[file.path])} disabled={isExcluded(file.path) || file.metadata || isManifest(file.path) || isManifest(destinations[file.path] ?? "")} onChange={(event) => toggleConfig(file.path, event.target.checked)} />Config{configOverrides[file.path] != null ? " (manual)" : automaticConfig(destinations[file.path] || file.path) ? " (auto)" : ""}</label></div>
             </div>)}
             </div>
           </div>

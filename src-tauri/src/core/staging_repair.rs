@@ -24,6 +24,7 @@ struct File {
     relative: String,
     destination: Option<String>,
     hash: String,
+    config_override: Option<bool>,
 }
 
 impl Catalog {
@@ -46,6 +47,12 @@ impl Catalog {
         let files = files(&connection, &mod_id, &version)?;
         let mut issues = Vec::new();
         for file in files {
+            if paths::config_for(
+                file.destination.as_deref().unwrap_or(&file.relative),
+                file.config_override,
+            ) {
+                continue;
+            }
             let target = root.join(paths::relative(&file.relative)?);
             validate_directory(&staging, &target)?;
             let (status, current) = staged_status(&target, &file.hash)?;
@@ -89,6 +96,12 @@ impl Catalog {
         }
         let mut affected = Vec::new();
         for file in files(&connection, &mod_id, &version)? {
+            if paths::config_for(
+                file.destination.as_deref().unwrap_or(&file.relative),
+                file.config_override,
+            ) {
+                continue;
+            }
             let target = root.join(paths::relative(&file.relative)?);
             if staged_status(&target, &file.hash)?.0.is_some() {
                 affected.push(file);
@@ -317,12 +330,13 @@ fn context(connection: &Connection, mod_id: &str, version: &str) -> Result<Conte
 }
 
 fn files(connection: &Connection, mod_id: &str, version: &str) -> Result<Vec<File>, CoreError> {
-    let mut query = connection.prepare("SELECT f.relative_path,f.destination,f.sha256 FROM version_files f JOIN mod_versions v ON v.id=f.version_id WHERE v.mod_id=?1 AND v.version=?2 ORDER BY f.relative_path")?;
+    let mut query = connection.prepare("SELECT f.relative_path,f.destination,f.sha256,f.config_override FROM version_files f JOIN mod_versions v ON v.id=f.version_id WHERE v.mod_id=?1 AND v.version=?2 ORDER BY f.relative_path")?;
     let rows = query.query_map(params![mod_id, version], |row| {
         Ok(File {
             relative: row.get(0)?,
             destination: row.get(1)?,
             hash: row.get(2)?,
+            config_override: row.get(3)?,
         })
     })?;
     rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
@@ -431,6 +445,7 @@ mod tests {
                         path: file.path.clone(),
                         destination: file.destination.clone(),
                         exclude: false,
+                        config_override: None,
                     })
                     .collect(),
             })

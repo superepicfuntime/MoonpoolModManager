@@ -91,6 +91,13 @@ pub struct UpdateResult {
     pub comparison: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheck {
+    pub checked_at: String,
+    pub error: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct ApiRelease {
     tag_name: String,
@@ -361,6 +368,52 @@ impl GithubClient {
 }
 
 impl Catalog {
+    pub fn update_checks(&self) -> Result<HashMap<String, UpdateCheck>, CoreError> {
+        let connection = self.connect()?;
+        let mut query = connection.prepare("SELECT m.id, COALESCE(c.checked_at,m.last_checked_at), c.error FROM mods m LEFT JOIN update_checks c ON c.mod_id=m.id WHERE m.repository IS NOT NULL AND (c.checked_at IS NOT NULL OR m.last_checked_at IS NOT NULL) UNION SELECT c.mod_id,c.checked_at,c.error FROM update_checks c WHERE c.mod_id='vise' OR EXISTS(SELECT 1 FROM mods m WHERE m.id=c.mod_id)")?;
+        let rows = query.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                UpdateCheck {
+                    checked_at: row.get(1)?,
+                    error: row.get(2)?,
+                },
+            ))
+        })?;
+        rows.collect::<Result<HashMap<_, _>, _>>()
+            .map_err(CoreError::from)
+    }
+
+    pub fn check_repository(
+        &self,
+        repository: String,
+        client: &impl GitProvider,
+    ) -> Result<Option<Release>, CoreError> {
+        let normalized = super::git_sources::normalize_repository(&repository)?;
+        let connection = self.connect()?;
+        let loader = if normalized.eq_ignore_ascii_case("letilav0/vise")
+            || normalized.eq_ignore_ascii_case("https://github.com/letilav0/vise")
+        {
+            Some(super::import::loader_id(&connection)?.unwrap_or_else(|| "vise".into()))
+        } else {
+            None
+        };
+        match client.latest(&normalized) {
+            Ok(release) => {
+                if let Some(id) = loader {
+                    Self::record_check(&connection, &id, None)?;
+                }
+                self.cache_repository_release(normalized, release)
+            }
+            Err(error) => {
+                if let Some(id) = loader {
+                    Self::record_check(&connection, &id, Some(&error.to_string()))?;
+                }
+                Err(error)
+            }
+        }
+    }
+
     pub fn mod_releases(
         &self,
         mod_id: String,
@@ -436,6 +489,7 @@ impl Catalog {
         )?;
         if previous != repository {
             connection.execute("DELETE FROM update_cache WHERE mod_id=?1", [&mod_id])?;
+            connection.execute("DELETE FROM update_checks WHERE mod_id=?1", [&mod_id])?;
         }
         connection.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES (1, ?1, 'repository_linked', ?2)", params![mod_id, repository.as_deref().unwrap_or("Repository unlinked")])?;
         Ok(repository)
@@ -465,7 +519,16 @@ impl Catalog {
             });
         }
         let version = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| row.get::<_, String>(0))?;
-        let release = client.latest(&repository)?;
+        let release = match client.latest(&repository) {
+            Ok(release) => {
+                Self::record_check(&connection, &mod_id, None)?;
+                release
+            }
+            Err(error) => {
+                Self::record_check(&connection, &mod_id, Some(&error.to_string()))?;
+                return Err(error);
+            }
+        };
         let comparison = release
             .as_ref()
             .map(|release| compare(&version, &release.tag))
@@ -482,6 +545,15 @@ impl Catalog {
             release,
             comparison,
         })
+    }
+
+    fn record_check(
+        connection: &Connection,
+        id: &str,
+        error: Option<&str>,
+    ) -> Result<(), CoreError> {
+        connection.execute("INSERT INTO update_checks (mod_id,checked_at,error) VALUES (?1,strftime('%Y-%m-%dT%H:%M:%fZ','now'),?2) ON CONFLICT(mod_id) DO UPDATE SET checked_at=excluded.checked_at,error=excluded.error", params![id,error])?;
+        Ok(())
     }
 
     pub fn cached_updates(&self) -> Result<HashMap<String, UpdateResult>, CoreError> {
@@ -753,6 +825,40 @@ mod tests {
             .unwrap(),
             "ILemonsU/AirPods-Max-VI"
         );
+    }
+
+    #[test]
+    fn persists_failed_and_successful_update_checks_for_linked_mods() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(super::super::catalog::catalog_path(root.path()));
+        let connection = catalog.connect().unwrap();
+        connection.execute("INSERT INTO mods (id,name,source_type,repository) VALUES ('sample','Sample','folder','owner/repo')", []).unwrap();
+        connection.execute("INSERT INTO mod_versions (mod_id,version,payload_path) VALUES ('sample','1.0.0','sample')", []).unwrap();
+        let mut server = mockito::Server::new();
+        let failure = server
+            .mock("GET", "/repos/owner/repo/releases/latest")
+            .with_status(500)
+            .create();
+        let client = GithubClient::with_base(&format!("{}/", server.url()), None).unwrap();
+        assert!(catalog.check_mod_updates("sample".into(), &client).is_err());
+        assert!(
+            catalog.update_checks().unwrap()["sample"]
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("500")
+        );
+        failure.assert();
+        let success = server.mock("GET", "/repos/owner/repo/releases/latest").with_status(200).with_header("content-type", "application/json").with_body(r#"{"tag_name":"v1.0.0","html_url":"https://github.com/owner/repo/releases/tag/v1.0.0","prerelease":false,"assets":[]}"#).create();
+        assert_eq!(
+            catalog
+                .check_mod_updates("sample".into(), &client)
+                .unwrap()
+                .comparison,
+            "same"
+        );
+        assert!(catalog.update_checks().unwrap()["sample"].error.is_none());
+        success.assert();
     }
 
     #[test]

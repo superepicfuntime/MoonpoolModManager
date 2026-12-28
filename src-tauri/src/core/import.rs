@@ -26,6 +26,38 @@ pub enum SourceKind {
     Standalone,
 }
 
+pub fn classify_path(path: &str) -> Result<SourceKind, CoreError> {
+    let path = Path::new(path);
+    let metadata = fs::symlink_metadata(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            invalid(format!("dropped path is unavailable: {}", path.display()))
+        } else {
+            error.into()
+        }
+    })?;
+    if metadata.file_type().is_symlink() {
+        return Err(invalid("dropped paths cannot be symbolic links"));
+    }
+    if metadata.is_dir() {
+        return Ok(SourceKind::Folder);
+    }
+    if !metadata.is_file() {
+        return Err(invalid("drop a mod folder, archive, .asi, or .dll file"));
+    }
+    match path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("zip" | "vmod" | "7z" | "rar") => Ok(SourceKind::Archive),
+        Some("asi" | "dll") => Ok(SourceKind::Standalone),
+        _ => Err(invalid(
+            "unsupported drop; choose a mod folder, .zip, .vmod, .7z, .rar, .asi, or .dll file",
+        )),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportFile {
@@ -66,6 +98,8 @@ pub struct Destination {
     pub destination: Option<String>,
     #[serde(default)]
     pub exclude: bool,
+    #[serde(default)]
+    pub config_override: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -73,6 +107,8 @@ pub struct Destination {
 pub struct ImportDecision {
     pub destination: Option<String>,
     pub exclude: bool,
+    #[serde(default)]
+    pub config_override: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -605,6 +641,17 @@ impl Catalog {
                         != entry.and_then(|entry| entry.destination.as_ref()));
             let exclusion_override = destination.is_some() && file.auto_excluded;
             let explicit_exclusion = entry.is_some_and(|entry| entry.exclude);
+            if entry.is_some_and(|entry| entry.config_override == Some(true))
+                && (paths::is_manifest(&file.path)
+                    || destination
+                        .as_ref()
+                        .is_some_and(|path| paths::is_manifest(&path.to_string_lossy())))
+            {
+                return Err(invalid(format!(
+                    "{} is a manifest, not a configuration file",
+                    file.path
+                )));
+            }
             if let Some(destination) = &destination {
                 let key = paths::key(destination);
                 if !destinations.insert(key) {
@@ -631,11 +678,12 @@ impl Catalog {
                 explicit,
                 exclusion_override,
                 explicit_exclusion,
+                entry.and_then(|entry| entry.config_override),
             ));
         }
         if !files
             .iter()
-            .any(|(_, destination, _, _, _)| destination.is_some())
+            .any(|(_, destination, _, _, _, _)| destination.is_some())
         {
             return Err(invalid("at least one file must have a game destination"));
         }
@@ -683,7 +731,7 @@ impl Catalog {
         if inspection.loader {
             fs::create_dir_all(payload.join("scripts/lib"))?;
         }
-        for (file, _, _, _, _) in &files {
+        for (file, _, _, _, _, _) in &files {
             let relative = paths::relative(&file.path)?;
             let target = payload.join(&relative);
             fs::create_dir_all(
@@ -712,13 +760,21 @@ impl Catalog {
         for dependency in &request.dependencies {
             transaction.execute("INSERT INTO version_dependencies (version_id, dependency_id, range) VALUES (?1, ?2, ?3)", params![version_id, dependency.id, dependency.range])?;
         }
-        for (file, destination, explicit, exclusion_override, explicit_exclusion) in &files {
+        for (
+            file,
+            destination,
+            explicit,
+            exclusion_override,
+            explicit_exclusion,
+            config_override,
+        ) in &files
+        {
             let destination = destination
                 .as_ref()
                 .map(|path| path.to_string_lossy().replace('\\', "/"));
             let size = i64::try_from(file.size)
                 .map_err(|error| import_io(error, "store the file size"))?;
-            transaction.execute("INSERT INTO version_files (version_id, relative_path, destination, sha256, size_bytes, explicit_destination, exclusion_override, explicit_exclusion) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)", params![version_id, file.path, destination, file.sha256, size, explicit, exclusion_override, explicit_exclusion])?;
+            transaction.execute("INSERT INTO version_files (version_id, relative_path, destination, sha256, size_bytes, explicit_destination, exclusion_override, explicit_exclusion, config_override) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", params![version_id, file.path, destination, file.sha256, size, explicit, exclusion_override, explicit_exclusion, config_override])?;
         }
         let added_at = transaction.query_row(
             "SELECT MIN(imported_at) FROM mod_versions WHERE mod_id=?1",
@@ -799,9 +855,9 @@ impl Catalog {
             .query_map([&mod_id], |row| row.get::<_, i64>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         drop(versions);
-        let mut result = HashMap::new();
+        let mut result: HashMap<String, ImportDecision> = HashMap::new();
         for version_id in version_ids {
-            let mut query = connection.prepare("SELECT relative_path,destination,explicit_destination,exclusion_override,explicit_exclusion FROM version_files WHERE version_id=?1")?;
+            let mut query = connection.prepare("SELECT relative_path,destination,explicit_destination,exclusion_override,explicit_exclusion,config_override FROM version_files WHERE version_id=?1")?;
             let records = query
                 .query_map([version_id], |row| {
                     Ok((
@@ -810,22 +866,26 @@ impl Catalog {
                         row.get::<_, bool>(2)?,
                         row.get::<_, bool>(3)?,
                         row.get::<_, bool>(4)?,
+                        row.get::<_, Option<bool>>(5)?,
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             drop(query);
             for path in &requested_paths {
-                if result.contains_key(path) {
+                if result
+                    .get(path)
+                    .is_some_and(|decision| decision.config_override.is_some())
+                {
                     continue;
                 }
                 let matching = records
                     .iter()
-                    .find(|(old, _, _, _, _)| old.eq_ignore_ascii_case(path))
+                    .find(|(old, _, _, _, _, _)| old.eq_ignore_ascii_case(path))
                     .or_else(|| {
                         let suffix = runtime_suffix(path)?;
                         let old = records
                             .iter()
-                            .filter(|(old, _, _, _, _)| {
+                            .filter(|(old, _, _, _, _, _)| {
                                 runtime_suffix(old).as_deref() == Some(suffix.as_str())
                             })
                             .collect::<Vec<_>>();
@@ -841,7 +901,7 @@ impl Catalog {
                         let name = Path::new(path).file_name()?;
                         let old = records
                             .iter()
-                            .filter(|(old, _, _, _, _)| {
+                            .filter(|(old, _, _, _, _, _)| {
                                 Path::new(old)
                                     .file_name()
                                     .and_then(|value| value.to_str())
@@ -861,7 +921,15 @@ impl Catalog {
                             .count();
                         (old.len() == 1 && current == 1).then(|| old[0])
                     });
-                if let Some((old, destination, explicit, override_exclusion, excluded)) = matching {
+                if let Some((
+                    old,
+                    destination,
+                    explicit,
+                    override_exclusion,
+                    excluded,
+                    config_override,
+                )) = matching
+                {
                     let legacy_exclusion = destination.is_none()
                         && !paths::is_metadata(old)
                         && super::exclusions::automatic(old).is_none()
@@ -873,9 +941,16 @@ impl Catalog {
                                     .iter()
                                     .any(|known| value.eq_ignore_ascii_case(known))
                             });
-                    if *excluded
+                    if result.contains_key(path) {
+                        if config_override.is_some()
+                            && let Some(decision) = result.get_mut(path)
+                        {
+                            decision.config_override = *config_override;
+                        }
+                    } else if *excluded
                         || legacy_exclusion
                         || (*explicit || *override_exclusion) && destination.is_some()
+                        || config_override.is_some()
                     {
                         result.insert(
                             path.clone(),
@@ -886,6 +961,7 @@ impl Catalog {
                                     destination.clone()
                                 },
                                 exclude: *excluded || legacy_exclusion,
+                                config_override: *config_override,
                             },
                         );
                     }
@@ -1667,6 +1743,35 @@ mod tests {
     use crate::core::catalog::catalog_path;
     use crate::core::settings::Settings;
 
+    #[test]
+    fn classifies_dropped_folders_archives_and_native_files_without_guessing_extensions() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("mod.v1");
+        fs::create_dir(&folder).unwrap();
+        assert!(matches!(
+            classify_path(folder.to_str().unwrap()).unwrap(),
+            SourceKind::Folder
+        ));
+        for (name, expected) in [
+            ("mod.zip", SourceKind::Archive),
+            ("mod.vmod", SourceKind::Archive),
+            ("mod.asi", SourceKind::Standalone),
+            ("mod.dll", SourceKind::Standalone),
+        ] {
+            let path = root.path().join(name);
+            fs::write(&path, b"mod").unwrap();
+            assert!(matches!(
+                (classify_path(path.to_str().unwrap()).unwrap(), expected),
+                (SourceKind::Archive, SourceKind::Archive)
+                    | (SourceKind::Standalone, SourceKind::Standalone)
+            ));
+        }
+        let unsupported = root.path().join("notes.txt");
+        fs::write(&unsupported, b"notes").unwrap();
+        assert!(classify_path(unsupported.to_str().unwrap()).is_err());
+        assert!(classify_path(root.path().join("missing").to_str().unwrap()).is_err());
+    }
+
     fn setup() -> (tempfile::TempDir, Catalog, PathBuf, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let staging = root.path().join("staging");
@@ -1809,6 +1914,7 @@ mod tests {
                     path: file.path.clone(),
                     destination: file.destination.clone(),
                     exclude: false,
+                    config_override: None,
                 })
                 .collect(),
         }
@@ -2446,6 +2552,7 @@ mod tests {
                         path: file.path.clone(),
                         destination: file.destination.clone(),
                         exclude: false,
+                        config_override: None,
                     })
                     .collect(),
             })

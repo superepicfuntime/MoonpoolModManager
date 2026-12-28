@@ -21,6 +21,17 @@ pub struct DependencyWarning {
     pub range: Option<String>,
     pub status: String,
     pub detail: String,
+    #[serde(default)]
+    pub suggestions: Vec<DependencySuggestion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DependencySuggestion {
+    pub mod_id: String,
+    pub name: String,
+    pub version: String,
+    pub status: String,
 }
 
 impl Catalog {
@@ -149,14 +160,101 @@ pub(super) fn warnings(
             ),
             None => ("missing", "The dependency is not installed.".into()),
         };
+        let suggestions = suggestions(connection, &dependency.id, dependency.range.as_deref())?;
         warnings.push(DependencyWarning {
             id: dependency.id,
             range: dependency.range,
             status: status.into(),
             detail,
+            suggestions,
         });
     }
     Ok(warnings)
+}
+
+fn suggestions(
+    connection: &Connection,
+    id: &str,
+    range: Option<&str>,
+) -> Result<Vec<DependencySuggestion>, CoreError> {
+    let requirement = range.map(requirement).transpose().ok().flatten();
+    if range.is_some() && requirement.is_none() {
+        return Ok(Vec::new());
+    }
+    let mut query = connection.prepare("SELECT m.id,m.name,m.loader,v.version,COALESCE(d.status,'staged') FROM mods m JOIN mod_versions v ON v.mod_id=m.id LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 ORDER BY m.id,v.id DESC")?;
+    let mut result = Vec::new();
+    for row in query.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, bool>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+        ))
+    })? {
+        let (mod_id, name, loader, version, status) = row?;
+        let exact = mod_id.eq_ignore_ascii_case(id);
+        if !exact
+            && !(id.eq_ignore_ascii_case("vise") && loader)
+            && normalized(&name) != normalized(id)
+        {
+            continue;
+        }
+        if let Some(requirement) = &requirement {
+            let Some(version_value) = parse_version(&version) else {
+                continue;
+            };
+            if !requirement.matches(&version_value) {
+                continue;
+            }
+        }
+        result.push((
+            exact,
+            DependencySuggestion {
+                mod_id,
+                name,
+                version,
+                status,
+            },
+        ));
+    }
+    result.sort_by(|(a_exact, a), (b_exact, b)| {
+        b_exact
+            .cmp(a_exact)
+            .then_with(|| status_rank(&a.status).cmp(&status_rank(&b.status)))
+            .then_with(
+                || match (parse_version(&a.version), parse_version(&b.version)) {
+                    (Some(a), Some(b)) => b.cmp(&a),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    _ => b.version.cmp(&a.version),
+                },
+            )
+            .then_with(|| a.mod_id.cmp(&b.mod_id))
+    });
+    result.dedup_by(|a, b| a.1.mod_id == b.1.mod_id && a.1.version == b.1.version);
+    Ok(result
+        .into_iter()
+        .take(4)
+        .map(|(_, suggestion)| suggestion)
+        .collect())
+}
+
+fn normalized(value: &str) -> String {
+    value
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn status_rank(status: &str) -> u8 {
+    match status {
+        "enabled" => 0,
+        "staged" => 1,
+        "disabled" => 2,
+        _ => 3,
+    }
 }
 
 pub(super) fn validate(dependencies: &[Dependency]) -> Result<(), CoreError> {
@@ -268,14 +366,11 @@ fn bounds(min: Option<&str>, max: Option<&str>) -> Option<String> {
 }
 
 fn parse_version(value: &str) -> Option<Version> {
-    Version::parse(
-        value
-            .trim()
-            .strip_prefix('v')
-            .or_else(|| value.trim().strip_prefix('V'))
-            .unwrap_or(value.trim()),
-    )
-    .ok()
+    let value = value
+        .trim()
+        .strip_prefix(['v', 'V'])
+        .unwrap_or(value.trim());
+    Version::parse(paths::without_package_suffix(value)).ok()
 }
 
 fn requirement(value: &str) -> Result<VersionReq, semver::Error> {
@@ -410,5 +505,32 @@ mod tests {
             )
             .unwrap();
         assert!(warnings(&connection, 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn suggests_compatible_staged_versions_and_name_matches_without_suggesting_incompatible_versions()
+     {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(root.path()));
+        let connection = catalog.connect().unwrap();
+        connection.execute_batch("INSERT INTO mods (id,name,source_type) VALUES ('sample','Sample','folder'), ('base','Base','folder'), ('shared-core','Shared Core','folder');
+            INSERT INTO mod_versions (id,mod_id,version,payload_path) VALUES (1,'sample','1','sample'),(2,'base','1.0.0','base1'),(3,'base','2.0.0-VISE','base2'),(4,'shared-core','3.0.0','shared');
+            INSERT INTO deployments (profile_id,version_id,status) VALUES (1,2,'enabled');
+            INSERT INTO version_dependencies (version_id,dependency_id,range) VALUES (1,'base','>=2.0.0'),(1,'sharedcore','>=3.0.0'),(1,'missing','>=1.0.0');").unwrap();
+        let result = warnings(&connection, 1).unwrap();
+        assert_eq!(result[0].id, "base");
+        assert_eq!(
+            result[0].suggestions,
+            vec![DependencySuggestion {
+                mod_id: "base".into(),
+                name: "Base".into(),
+                version: "2.0.0-VISE".into(),
+                status: "staged".into()
+            }]
+        );
+        assert_eq!(result[1].id, "missing");
+        assert!(result[1].suggestions.is_empty());
+        assert_eq!(result[2].id, "sharedcore");
+        assert_eq!(result[2].suggestions[0].mod_id, "shared-core");
     }
 }

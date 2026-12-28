@@ -104,6 +104,7 @@ struct FileRecord {
     sha256: String,
     explicit: bool,
     exclusion_override: bool,
+    config_override: Option<bool>,
 }
 
 struct StaleFile {
@@ -111,6 +112,7 @@ struct StaleFile {
     staged: String,
     staged_hash: String,
     backup: Option<(String, String)>,
+    config_override: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -204,7 +206,7 @@ impl Catalog {
             .map(|record| paths::key(&PathBuf::from(&record.destination)))
             .collect::<std::collections::HashSet<_>>();
         for record in records {
-            let config = paths::is_config(&record.destination);
+            let config = paths::config_for(&record.destination, record.config_override);
             if config && config_exists(&game, &record.destination)? {
                 plan.push(PlanFile {
                     destination: record.destination,
@@ -301,7 +303,7 @@ impl Catalog {
             });
         }
         for stale in stale_owned(&connection, &mod_id)? {
-            if paths::is_config(&stale.destination)
+            if paths::config_for(&stale.destination, stale.config_override)
                 || destinations.contains(&paths::key(&PathBuf::from(&stale.destination)))
             {
                 continue;
@@ -460,7 +462,7 @@ impl Catalog {
         let mut entries = Vec::new();
         for (record, item, backup_choice) in &selected {
             let staged = format!("{}/{}", payload, record.relative);
-            let staged_hash = if paths::is_config(&record.destination) {
+            let staged_hash = if paths::config_for(&record.destination, record.config_override) {
                 hash(&staging.join(paths::relative(&staged)?))?
             } else {
                 record.sha256.clone()
@@ -655,7 +657,7 @@ impl Catalog {
                 let (record, item, _) = &selected[index];
                 let entry = journal.entries[index].clone();
                 let destination = game.join(paths::relative(&record.destination)?);
-                if paths::is_config(&record.destination)
+                if paths::config_for(&record.destination, record.config_override)
                     && config_exists(&game, &record.destination)?
                 {
                     continue;
@@ -751,7 +753,7 @@ impl Catalog {
             let transaction = connection.unchecked_transaction()?;
             for ((record, item, _), entry) in selected.iter().zip(journal.entries.iter()) {
                 // Configurations belong to the user once they are deployed.
-                if paths::is_config(&record.destination) {
+                if paths::config_for(&record.destination, record.config_override) {
                     continue;
                 }
                 if !entry.changed {
@@ -892,7 +894,7 @@ impl Catalog {
         }
         release_configs(&connection)?;
         let (game, staging) = roots(&connection)?;
-        let mut query = connection.prepare("SELECT o.destination, o.staged_sha256, v.payload_path, f.relative_path, b.backup_path, b.sha256 FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id JOIN mods m ON m.id=v.mod_id LEFT JOIN backups b ON b.id=o.backup_id WHERE o.profile_id=1 AND m.id=?1")?;
+        let mut query = connection.prepare("SELECT o.destination, o.staged_sha256, v.payload_path, f.relative_path, b.backup_path, b.sha256, f.config_override FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id JOIN mods m ON m.id=v.mod_id LEFT JOIN backups b ON b.id=o.backup_id WHERE o.profile_id=1 AND m.id=?1")?;
         let rows = query.query_map([&mod_id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -901,12 +903,14 @@ impl Catalog {
                 row.get::<_, String>(3)?,
                 row.get::<_, Option<String>>(4)?,
                 row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<bool>>(6)?,
             ))
         })?;
         let mut entries = Vec::new();
         for row in rows {
-            let (destination, sha256, payload, relative, backup_path, backup_hash) = row?;
-            if paths::is_config(&destination) {
+            let (destination, sha256, payload, relative, backup_path, backup_hash, config_override) =
+                row?;
+            if paths::config_for(&destination, config_override) {
                 continue;
             }
             let current = existing(&game, &destination)?;
@@ -1064,7 +1068,7 @@ fn version_record(
 }
 
 fn files(connection: &Connection, version: i64) -> Result<Vec<FileRecord>, CoreError> {
-    let mut query = connection.prepare("SELECT id, relative_path, destination, sha256, explicit_destination, exclusion_override FROM version_files WHERE version_id=?1 AND destination IS NOT NULL ORDER BY destination")?;
+    let mut query = connection.prepare("SELECT id, relative_path, destination, sha256, explicit_destination, exclusion_override, config_override FROM version_files WHERE version_id=?1 AND destination IS NOT NULL ORDER BY destination")?;
     let rows = query.query_map([version], |row| {
         Ok(FileRecord {
             id: row.get(0)?,
@@ -1073,6 +1077,7 @@ fn files(connection: &Connection, version: i64) -> Result<Vec<FileRecord>, CoreE
             sha256: row.get(3)?,
             explicit: row.get(4)?,
             exclusion_override: row.get(5)?,
+            config_override: row.get(6)?,
         })
     })?;
     rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
@@ -1091,7 +1096,7 @@ fn verify_deployment(
     let mut destinations = std::collections::HashSet::new();
     for record in records {
         destinations.insert(paths::key(&PathBuf::from(&record.destination)));
-        if paths::is_config(&record.destination) {
+        if paths::config_for(&record.destination, record.config_override) {
             continue;
         }
         let automatic = if !record.explicit {
@@ -1196,7 +1201,7 @@ fn verify_deployment(
         }
     }
     for stale in stale_owned(connection, mod_id)? {
-        if paths::is_config(&stale.destination)
+        if paths::config_for(&stale.destination, stale.config_override)
             || destinations.contains(&paths::key(&PathBuf::from(&stale.destination)))
         {
             continue;
@@ -1248,7 +1253,7 @@ fn config_exists(game: &Path, destination: &str) -> Result<bool, CoreError> {
 /// saving settings or changed the staged copy.
 fn release_configs(connection: &Connection) -> Result<(), CoreError> {
     let (game, staging) = roots(connection)?;
-    let mut query = connection.prepare("SELECT o.id, o.destination, o.deployment_mode, v.payload_path || '/' || f.relative_path FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id WHERE o.profile_id=1")?;
+    let mut query = connection.prepare("SELECT o.id, o.destination, o.deployment_mode, v.payload_path || '/' || f.relative_path, f.config_override FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id WHERE o.profile_id=1")?;
     let owned = query
         .query_map([], |row| {
             Ok((
@@ -1256,11 +1261,12 @@ fn release_configs(connection: &Connection) -> Result<(), CoreError> {
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, Option<bool>>(4)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    for (id, destination, mode, staged) in owned {
-        if !paths::is_config(&destination) {
+    for (id, destination, mode, staged, config_override) in owned {
+        if !paths::config_for(&destination, config_override) {
             continue;
         }
         let target = game.join(paths::relative(&destination)?);
@@ -1311,7 +1317,7 @@ fn owner(connection: &Connection, destination: &str) -> Result<Option<Owner>, Co
 }
 
 fn stale_owned(connection: &Connection, mod_id: &str) -> Result<Vec<StaleFile>, CoreError> {
-    let mut query = connection.prepare("SELECT o.destination, v.payload_path, f.relative_path, o.staged_sha256, b.backup_path, b.sha256 FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id LEFT JOIN backups b ON b.id=o.backup_id WHERE o.profile_id=1 AND v.mod_id=?1")?;
+    let mut query = connection.prepare("SELECT o.destination, v.payload_path, f.relative_path, o.staged_sha256, b.backup_path, b.sha256, f.config_override FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id LEFT JOIN backups b ON b.id=o.backup_id WHERE o.profile_id=1 AND v.mod_id=?1")?;
     let rows = query.query_map([mod_id], |row| {
         let backup = match (
             row.get::<_, Option<String>>(4)?,
@@ -1325,6 +1331,7 @@ fn stale_owned(connection: &Connection, mod_id: &str) -> Result<Vec<StaleFile>, 
             staged: format!("{}/{}", row.get::<_, String>(1)?, row.get::<_, String>(2)?),
             staged_hash: row.get(3)?,
             backup,
+            config_override: row.get(6)?,
         })
     })?;
     rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
@@ -1859,6 +1866,7 @@ mod tests {
                         path: file.path.clone(),
                         destination: file.destination.clone(),
                         exclude: false,
+                        config_override: None,
                     })
                     .collect(),
             })
@@ -2230,6 +2238,58 @@ mod tests {
     }
 
     #[test]
+    fn auto_and_manual_configurations_are_writable_preserved_and_not_owned() {
+        let (root, catalog, staging, game) = setup();
+        stage_files(
+            root.path(),
+            &catalog,
+            "sample",
+            "1",
+            &[
+                ("plugins/rv_config.txt", b"default"),
+                ("plugins/data.bin", b"data"),
+                ("plugins/managed.ini", b"managed"),
+            ],
+        );
+        let connection = catalog.connect().unwrap();
+        connection
+            .execute(
+                "UPDATE version_files SET config_override=1 WHERE relative_path='plugins/data.bin'",
+                [],
+            )
+            .unwrap();
+        connection.execute("UPDATE version_files SET config_override=0 WHERE relative_path='plugins/managed.ini'", []).unwrap();
+        assert_eq!(
+            catalog
+                .import_decisions("sample".into(), vec!["plugins/data.bin".into()])
+                .unwrap()["plugins/data.bin"]
+                .config_override,
+            Some(true)
+        );
+        apply(&catalog, "sample", "1", vec![]).unwrap();
+        let owned: i64 = connection.query_row("SELECT COUNT(*) FROM file_ownership WHERE destination IN ('plugins/rv_config.txt','plugins/data.bin')", [], |row| row.get(0)).unwrap();
+        assert_eq!(owned, 0);
+        fs::write(game.join("plugins/rv_config.txt"), b"rv settings").unwrap();
+        fs::write(game.join("plugins/data.bin"), b"user data").unwrap();
+        assert!(catalog.verify_deployments().unwrap()["sample"].is_empty());
+        catalog.disable_mod("sample".into(), false).unwrap();
+        assert_eq!(
+            fs::read(game.join("plugins/rv_config.txt")).unwrap(),
+            b"rv settings"
+        );
+        assert_eq!(
+            fs::read(game.join("plugins/data.bin")).unwrap(),
+            b"user data"
+        );
+        assert!(!game.join("plugins/managed.ini").exists());
+        assert!(
+            staging
+                .join("sample/1/payload/plugins/rv_config.txt")
+                .exists()
+        );
+    }
+
+    #[test]
     fn linked_configurations_from_earlier_versions_are_released() {
         let (root, catalog, staging, game) = setup();
         for id in ["sample", "other"] {
@@ -2531,6 +2591,7 @@ mod tests {
                         path: file.path.clone(),
                         destination: Some(file.path.clone()),
                         exclude: false,
+                        config_override: None,
                     })
                     .collect(),
             })

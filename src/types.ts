@@ -7,7 +7,8 @@ export type ViewId =
 
 export type PendingImport = {
   path?: string
-  source?: "folder"
+  source?: "folder" | "archive" | "standalone"
+  request?: number
   asset?: { id: number; name: string }
   modId?: string
   name?: string

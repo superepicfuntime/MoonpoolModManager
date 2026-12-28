@@ -277,6 +277,7 @@ mod tests {
                         path: file.path.clone(),
                         destination: file.destination.clone(),
                         exclude: false,
+                        config_override: None,
                     })
                     .collect(),
             })

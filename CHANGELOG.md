@@ -1,19 +1,39 @@
 # Changelog
 
+## 1.1.2
+
+Includes the changes prepared for 1.1.1, which was not published.
+
+### Added
+
+- Proactive Library diagnostics for overlapping destinations and compatible dependency versions, including explicit dependency-ID replacement.
+- Copy error details from alerts and open the application logs folder from Settings.
+- Show when repository updates were last checked and identify each failed repository.
+- Drag an archive, folder, `.asi`, or `.dll` onto Add Mod or the Library to open the normal import review.
+- Detect configuration filenames such as `rv_config.txt` and let users mark or unmark files in import review and mod editing; manual choices carry into updates.
+
 ## 1.1.0
 
-- Check for Moonpool releases at startup or in Settings, verify the portable executable against the published SHA-256, and restart to install it. Users of 1.0.1 must download this version manually once to get the updater.
-- Select Library mods with checkboxes, row clicks, or Shift-click ranges to deploy, enable, disable, update, or remove just those mods. Filter by updates, status, or issues beside sorting; open staged payloads or folder-mod sources from the Library.
-- Deploy safe mods directly, keeping reviews for conflicts. Keep deployment status as the primary badge and other notices compact; allow staged-but-undeployed mods to be disabled.
-- Clean GitHub repository links, including release pages and tracking queries. Ignore the `-VISE` packaging suffix when comparing versions, while preserving genuine prereleases such as `-rc2`.
-- **Configuration files** are now separate copies that mods can save to. They are only deployed when missing, and are never overwritten, checked, or removed. Existing linked configurations are converted the next time a mod is deployed, enabled, or a deployed mod is disabled.
-- **Update All** now stages every selected update instead of only the first.
-- **Enable** no longer opens a review unless a file conflicts, and **Enable All** appears when no mods are enabled.
-- **Deploy** a mod straight from the message shown after adding it.
-- Detect the Tequila launcher.
-- Accept quoted launcher paths and paths followed by arguments, and clear old errors in Settings once a change is saved.
-- Recheck files, dependencies, and updates after every action, including failed ones.
-- The default sort puts mods with any notice first, except disabled mods.
+### Added
+
+- In-app Moonpool updates: check at startup or in Settings, verify the portable EXE against the published SHA-256, and restart to install it. Users of 1.0.1 must download this version manually once to get the updater.
+- Library selection with checkboxes, row clicks, and Shift-click ranges; bulk actions apply only to selected mods. Filters cover updates, status, and issues.
+- Actions to open a staged version's payload or a folder mod's source folder.
+- Tequila launcher detection.
+
+### Changed
+
+- Safe deployments apply directly; reviews remain for conflicts. The message after adding a mod also offers **Deploy**.
+- Deployment status is the primary badge; other notices are compact icons. Filters sit beside sorting, and the default sort puts mods with notices first except disabled mods.
+- **Enable** skips review unless a file conflicts. **Enable All** appears when nothing is enabled, and staged-but-undeployed mods can now be disabled.
+- GitHub links are cleaned to the repository, including release pages and tracking queries. The `-VISE` packaging suffix is ignored when comparing versions; genuine prereleases such as `-rc2` are preserved.
+
+### Fixed
+
+- Configuration files are separate writable copies: they are deployed only when missing, and never overwritten, checked, or removed. Existing linked configurations are converted the next time a mod is deployed, enabled, or a deployed mod is disabled.
+- **Update All** stages every selected update instead of only the first.
+- Launcher paths accept quotes and trailing arguments; Settings clears old errors after a successful save.
+- Files, dependencies, and updates are rechecked after every action, including failed ones.
 
 ## 1.0.1
 

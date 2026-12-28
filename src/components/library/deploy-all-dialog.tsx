@@ -6,6 +6,7 @@ import { Modal } from "@/components/ui/modal"
 import { dependencyIssueLabel } from "@/lib/dependencies"
 import type { DeploymentPlan } from "@/lib/deployment"
 import type { CatalogMod } from "@/lib/imports"
+import { ErrorNotice } from "@/components/error-notice"
 
 export type PlannedDeployment = { mod: CatalogMod; plan?: DeploymentPlan; error?: string }
 
@@ -46,7 +47,7 @@ export function DeployAllDialog({ open, plans, selected, applied, errors, error,
   }
 
   return <Modal open={open} title={selectedOnly ? "Deploy Selected Mods" : "Deploy All Mods"} description="Select staged mods. Review conflicts individually." onClose={() => { if (!busy || planning) onClose() }}>
-    {error && <p role="alert" className="mb-3 text-sm text-destructive">{error}</p>}
+    {error && <ErrorNotice message={error} className="mb-3" />}
     {planning && <div role="status" className="mb-3 flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle className="size-4 animate-spin text-theme-accent" />Planning deployments… {progress.done}/{progress.total}</div>}
     {!planning && ready.length > 0 && <label className="mb-3 flex items-center gap-2 text-sm">
       <Checkbox checked={allSelected} indeterminate={selectedCount > 0 && !allSelected} disabled={busy} onChange={(event) => onSelect(Object.fromEntries(ready.map((item) => [item.mod.id, event.target.checked])))} />

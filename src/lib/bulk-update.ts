@@ -28,7 +28,7 @@ export async function stageUpdate({ mod, update }: UpdateTarget, operations: Upd
     const decisions = await operations.decisions(mod.id, inspection.files.map((file) => file.path))
     const destinations = inspection.files.map((file) => {
       const decision = decisions[file.path]
-      return { path: file.path, destination: decision?.exclude ? null : decision?.destination ?? file.destination, exclude: Boolean(decision?.exclude) }
+      return { path: file.path, destination: decision?.exclude ? null : decision?.destination ?? file.destination, exclude: Boolean(decision?.exclude), ...(decision?.configOverride != null ? { configOverride: decision.configOverride } : {}) }
     })
     const unknown = inspection.files.filter((file, index) => !destinations[index].destination && !destinations[index].exclude && !file.metadata && !file.optional)
     if (unknown.length) throw new Error(`Review it to choose where ${unknown.length === 1 ? unknown[0].path : `${unknown.length} new files`} should go.`)

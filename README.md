@@ -1,11 +1,17 @@
 # Moonpool Mod Manager
 
-Moonpool is a desktop manager for staging, deploying, and rolling back GTA VI
-mods. It is built for Windows first, with a Tauri 2 and Rust backend and a React
-interface.
+Moonpool is a Windows desktop manager for staging, deploying, and rolling back
+GTA VI mods. It uses Tauri 2 and Rust for filesystem operations and React for
+the interface.
 
-It never replaces a file it does not own, or a managed file you edited, without
-asking. Originals are backed up and restored when you disable a mod.
+It never replaces an unowned file or a managed file you edited without asking.
+Originals are backed up and restored when you disable a mod unless you choose
+to keep your edits. Mod configuration files are handled separately and are never
+overwritten.
+
+[Download](#download) · [Getting started](#getting-started) ·
+[Mod metadata](#mod-metadata) · [Settings](#settings) ·
+[Data and logs](#data-and-logs)
 
 ## Download
 
@@ -23,8 +29,8 @@ which Windows 11 includes.
   Your settings and mods stay in place. You can also replace the EXE manually.
   Versions before 1.1.0 need one manual update to get the in-app updater.
 - **Remove:** use **Disable All** in the Library to remove deployed mods and
-  restore your original files; it also disables staged mods. Then delete the app and its
-  [data folders](#data-and-logs).
+  restore your original files; it also disables staged mods. Then delete the
+  app and its [data folders](#data-and-logs) if you no longer need them.
 
 ## Run from source
 
@@ -32,7 +38,7 @@ Install Node.js 24 or later, Rust, and the
 [Tauri prerequisites](https://tauri.app/start/prerequisites/), then run:
 
 ```sh
-npm install
+npm ci
 npm run tauri dev
 ```
 
@@ -62,13 +68,16 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for tests and architecture.
   Documentation and other non-runtime files are excluded unless you choose a
   destination for them.
 - Staged versions are read-only and never change. Updates reuse your earlier
-  destinations and exclusions.
+  destinations and exclusions. If a staged file is changed outside Moonpool,
+  **Review / reset staging** can restore it only from a matching known-good copy.
 - Git repository links can include a releases page or tracking query; Moonpool
   cleans them to the repository. A linked semantic release tag takes precedence
   over packaging suffixes such as `-VISE`; prereleases such as `-rc2` are kept.
 - Repository downloads are deleted once staged, because the version keeps its
   own copy of the archive. Abandoned downloads and import reviews are removed at
   startup after seven days.
+- Drag one archive, folder, `.asi`, or `.dll` onto **Add Mod** or the
+  **Library** to open the normal import review. The picker remains available.
 
 ### Mod metadata
 
@@ -81,13 +90,15 @@ directory level.
   "id": "example-mod",
   "name": "Example Mod",
   "version": "1.0.0",
-  "dependencies": { "vise": ">=1.0.0" }
+  "dependencies": { "example-base": ">=1.0.0" }
 }
 ```
 
 `id`, `name`, and `version` are optional if you confirm them during import.
-Dependencies are optional; ranges use SemVer. For VISE packages, use
-`vise.mod.json` instead: Moonpool maps its files to `packages/<id>/`.
+Dependencies are optional; ranges use SemVer. You can also supply an array of
+dependency IDs or objects such as `{"id":"example-base","range":">=1.0.0"}`.
+For VISE packages, use `vise.mod.json` instead: Moonpool maps its files to
+`packages/<id>/`.
 
 ## Deploying
 
@@ -100,10 +111,16 @@ Dependencies are optional; ranges use SemVer. For VISE packages, use
   they are yours: Moonpool never overwrites, checks, or removes them.
   Older linked configurations are converted to independent copies the next time
   a mod is deployed, enabled, or a deployed mod is disabled.
+- Moonpool detects common configuration extensions and names such as
+  `rv_config.txt`. Use **Config** in import review or mod editing to mark any
+  other file, or to opt out of automatic detection. Manual choices are reused
+  for updates; manifests cannot be marked as configuration. Configuration
+  choices are available in 1.1.2.
 - If an operation fails or the app closes partway through, its changes are
   rolled back.
 - **Deploy All** deploys dependencies first and retries only what failed.
-  Missing or incompatible dependencies warn but do not block.
+  Missing or incompatible dependencies warn but do not block. The bulk dialog
+  lets you choose staged mods and resolve conflicts individually.
 - **Versions** deploys or removes a staged version. **Disable** removes a
   mod's files but keeps its staged versions; it can also disable a staged mod
   that has never been deployed. **Enable** puts them back, and asks only if a
@@ -118,24 +135,30 @@ Dependencies are optional; ranges use SemVer. For VISE packages, use
   folder** opens the selected version's payload directory; folder mods also
   offer **Open source folder**.
 - Deployment status is the primary badge. Updates and other notices appear as
-  compact icons; hover or focus an icon to see its label and details. The
+  compact icons; hover over or keyboard-focus an icon to see its label and details. The
   default sort puts mods with notices first, except disabled mods.
+- Use **Review conflicts and dependencies** next to the Library mod count to see
+  overlapping destinations and compatible staged versions for dependency issues.
+  You can edit a conflicting destination, review an owned file, or choose a
+  suggested dependency ID. Nothing is changed until you choose an action.
 
 ## Keeping mods healthy
 
 - Deployed files are checked against their recorded hashes when the Library
   opens or regains focus, and with **Verify Files**.
-- **Review deployed changes** can restore changed staged files, but only from a copy whose
-  hash matches. It never overwrites game files.
+- **Review deployed changes** can restore changed staged files, but only from
+  a copy whose hash matches. It never overwrites game files.
 - Linked repositories are checked at startup and on request. Folder mods are
-  compared with their source folder.
+  compared with their source folder. The Dashboard shows when updates were last
+  checked and names repositories that failed; the Library also marks failed
+  checks beside the source.
 - **Update All** stages the updates you select, reusing each mod's destinations
   and exclusions. Updates that need a decision are left for you to review.
 
 ## Settings
 
-- **Launch Game** detects LARP, Vodka, and Tequila launchers near the game folder, or uses
-  an executable or Steam URL that you choose.
+- **Launch Game** detects LARP, Vodka, and Tequila launchers near the game
+  folder, or uses an executable or Steam URL that you choose.
 - **VISE**, the native mod loader, can be installed and updated from the
   Dashboard or Settings.
 - **Exclusions** are globs matched against game-relative paths, set globally or
@@ -143,6 +166,12 @@ Dependencies are optional; ranges use SemVer. For VISE packages, use
 - **Mod Configuration** exports repositories, exclusions, dependencies, and
   strategies. **Catalog Backup** exports the whole database. Neither includes
   mod files.
+- **Open logs folder** opens the application logs for troubleshooting. Errors
+  have a **Copy error** button that copies the message, including any paths.
+
+Moonpool currently supports one game and profile. Once mods exist, the staging
+folder cannot be moved in Settings. To change the game folder, disable managed
+mods first.
 
 ### Private repositories
 
@@ -162,6 +191,10 @@ Moonpool always stores its data in AppData, wherever you keep the app:
 Data from the earlier `app.modmanager.desktop` folders moves automatically at
 startup. If the older version is still open, the move waits until the next
 launch.
+
+The catalog backup and the staging folder's `backups/` serve different purposes:
+the former protects database migrations, while the latter holds originals from
+the game folder. Keep the staging folder if you need those originals.
 
 See [CHANGELOG.md](CHANGELOG.md) for changes and [TODO.md](TODO.md) for the
 roadmap.

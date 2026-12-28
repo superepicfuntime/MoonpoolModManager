@@ -16,6 +16,7 @@ pub mod history;
 pub mod import;
 pub mod launch;
 pub mod mod_folders;
+pub mod ownership;
 pub mod paths;
 pub mod removal;
 pub mod settings;
