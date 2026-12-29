@@ -1,12 +1,14 @@
 # Changelog
 
-## 1.2.1
+## 1.3.0
 
 - Publish the portable app as `Moonpool.exe` without a version suffix; the updater still recognizes legacy release assets.
 - Keep the previous executable until the replacement launches successfully, and retry backup cleanup on the next launch if needed.
 - Show the latest update check inside Dashboard Updates, and automatically increment duplicate folder versions without reusing staged patches.
 - Parse `min_vise_version` and `max_vise_version` as VISE dependencies.
 - Stage explicitly requested VISE updates without review when the Windows asset is known; remember manual asset overrides and leave deployment separate.
+
+Includes the unpublished 1.2.1 changes. Versions through 1.2.0 need one manual download to adopt the stable `Moonpool.exe` filename.
 
 ## 1.2.0
 

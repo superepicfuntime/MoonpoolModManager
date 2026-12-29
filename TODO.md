@@ -23,7 +23,7 @@ No active milestones.
 
 ## Completed
 
-### 1.2.1 (unreleased)
+### 1.3.0
 
 - [x] Standardized the portable download as `Moonpool.exe` and retained update backups until the replacement launches successfully.
 - [x] Moved the latest update check into Dashboard Updates and shortened its timestamp.
