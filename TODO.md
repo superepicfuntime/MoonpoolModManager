@@ -6,8 +6,8 @@ No active milestones.
 
 ## Later milestones
 
+- [ ] Investigate application signing to avoid Windows security warnings.
 - [ ] Implement deployment-profile design: allow multiple game instances and profiles for the same instance.
-- [ ] Consider implementing mod configuration backup and restoration.
 - [ ] Finish implementing mod configuration backup and restoration.
   - Exporting Mod Configurations and Database Catalogs should include:
     - Metadata for each mod, including dependencies and deployment status.
