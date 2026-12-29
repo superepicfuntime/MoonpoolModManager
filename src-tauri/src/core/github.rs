@@ -253,6 +253,7 @@ impl GithubClient {
         let repo = normalize_repository(repository)?;
         paths::component(filename)?;
         if filename != "SHA256SUMS.txt"
+            && filename != "Moonpool.exe"
             && !(filename.starts_with("Moonpool_") && filename.ends_with("_x64-portable.exe"))
         {
             return Err(CoreError::Github(

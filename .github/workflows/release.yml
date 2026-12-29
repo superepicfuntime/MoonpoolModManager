@@ -57,9 +57,8 @@ jobs:
 
       - name: Collect files
         run: |
-          $version = $env:TAG.TrimStart('v')
           New-Item -ItemType Directory release | Out-Null
-          Copy-Item src-tauri/target/release/modmanager.exe "release/Moonpool_${version}_x64-portable.exe"
+          Copy-Item src-tauri/target/release/modmanager.exe "release/Moonpool.exe"
           Copy-Item LICENSE release/LICENSE.txt
           Copy-Item THIRD-PARTY-NOTICES.md release
           Get-ChildItem release/*.exe | ForEach-Object {

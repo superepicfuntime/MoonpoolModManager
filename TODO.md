@@ -2,7 +2,8 @@
 
 ## Active milestones/issues
 
-No active milestones.
+- [ ] Consider skipping update deployment steps for any mod if everything can be determined automatically.
+  - Only if no new files are added, only modified files are present, and all necessary information can be determined automatically.
 
 ## Later milestones
 
@@ -19,6 +20,14 @@ No active milestones.
 
 
 ## Completed
+
+### 1.2.1 (unreleased)
+
+- [x] Standardized the portable download as `Moonpool.exe` and retained update backups until the replacement launches successfully.
+- [x] Moved the latest update check into Dashboard Updates and shortened its timestamp.
+- [x] Incremented duplicate folder versions without reusing staged patches.
+- [x] Parsed VISE minimum and maximum versions as dependencies.
+- [x] Staged explicitly requested VISE updates without review when the Windows asset is known; remembered manual asset overrides.
 
 ### 1.2.0
 

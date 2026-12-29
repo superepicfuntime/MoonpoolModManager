@@ -28,6 +28,11 @@ which Windows 11 includes.
   check manually, download and verify an update, then restart to install it.
   Your settings and mods stay in place. You can also replace the EXE manually.
   Versions before 1.1.0 need one manual update to get the in-app updater.
+- The portable download is named **`Moonpool.exe`**. Updates replace the running
+  file under its existing name; the previous executable is kept only until the
+  replacement launches successfully. Versions through 1.2.0 look for the old
+  versioned asset name, so download `Moonpool.exe` manually once when upgrading
+  from those versions to adopt the stable filename.
 - **Remove:** use **Disable All** in the Library to remove deployed mods and
   restore your original files; it also disables staged mods. Then delete the
   app and its [data folders](#data-and-logs) if you no longer need them.
@@ -154,15 +159,19 @@ For VISE packages, use `vise.mod.json` instead: Moonpool maps its files to
   a copy whose hash matches. It never overwrites game files.
 - Linked repositories are checked at startup and on request. Folder mods are
   compared with their source folder. The Dashboard shows when updates were last
-  checked and names repositories that failed; the Library also marks failed
+  checked in the Updates card and names repositories that failed; the Library also marks failed
   checks beside the source. Manual mod update checks also check for a new
   Moonpool release.
+- Folder updates suggest the next unused patch version when the manifest repeats
+  the staged version. A different explicit manifest version is preserved.
 - **Update All** stages the updates you select, reusing each mod's destinations
   and exclusions. Updates that need a decision, including changed manifest
   dependencies or exclusions, are left for you to review. When metadata is
   absent, earlier dependency and exclusion choices are retained.
 
 Dependencies can be entered with separate minimum and maximum versions.
+`min_vise_version` and `max_vise_version` in mod metadata become inclusive
+minimum and maximum dependencies for `vise`.
 
 ## Settings
 
@@ -173,7 +182,10 @@ Dependencies can be entered with separate minimum and maximum versions.
 - **Launch Game** detects LARP, Vodka, and Tequila launchers near the game
   folder, or uses an executable or Steam URL that you choose.
 - **VISE**, the native mod loader, can be installed and updated from the
-  Dashboard or Settings.
+  Dashboard or Settings. Explicit update requests stage the Windows asset
+  without a review when it is known; an ambiguous asset still requires a
+  choice. A selected override is remembered for future releases. Deployment
+  remains separate in the Library.
 - **Exclusions** are globs matched against game-relative paths, set globally or
   per mod.
 - **Mod Configuration** exports repositories, exclusions, dependencies, and

@@ -250,11 +250,8 @@ impl Catalog {
             .and_then(|name| name.to_str())
             .ok_or_else(|| invalid("source has no filename"))?
             .to_owned();
-        let loader = force_loader
-            || (source == SourceKind::Archive
-                && original_name
-                    .to_ascii_lowercase()
-                    .starts_with("vise-runner-bundle-"));
+        let loader =
+            force_loader || (source == SourceKind::Archive && loader_archive(&original_name));
         if source == SourceKind::Folder && !metadata.is_dir() {
             return Err(invalid("choose a folder for this source"));
         }
@@ -1459,6 +1456,7 @@ fn loader_destination(path: &str) -> Option<String> {
         && (parts[0]
             .to_ascii_lowercase()
             .starts_with("vise-runner-bundle-")
+            || loader_archive(&format!("{}.zip", parts[0]))
             || (parts[0].eq_ignore_ascii_case("bin")
                 && parts.get(1).is_some_and(|part| {
                     ["profiles", "plugins", "scripts"]
@@ -1550,12 +1548,33 @@ fn loader_destination(path: &str) -> Option<String> {
 }
 
 fn loader_version(filename: &str) -> Option<String> {
-    let name = filename
+    if let Some(name) = filename
         .strip_prefix("VISE-Runner-Bundle-")
-        .or_else(|| filename.strip_prefix("vise-runner-bundle-"))?;
-    name.strip_suffix("-windows-x64.zip")
-        .or_else(|| name.strip_suffix("-windows-x64.vmod"))
-        .map(str::to_owned)
+        .or_else(|| filename.strip_prefix("vise-runner-bundle-"))
+    {
+        return name
+            .strip_suffix("-windows-x64.zip")
+            .or_else(|| name.strip_suffix("-windows-x64.vmod"))
+            .map(str::to_owned);
+    }
+    let pattern = regex::Regex::new(
+        r"(?i)^VISE[ _-]+v?(\d+(?:\.\d+)+(?:[-+][0-9a-z.-]+)?)[ _-]+for[ _-]+Windows\.zip$",
+    )
+    .ok()?;
+    pattern
+        .captures(filename)
+        .and_then(|captures| captures.get(1))
+        .map(|version| version.as_str().to_owned())
+}
+
+fn loader_archive(filename: &str) -> bool {
+    filename
+        .to_ascii_lowercase()
+        .starts_with("vise-runner-bundle-")
+        || regex::Regex::new(
+            r"(?i)^VISE[ _-]+v?\d+(?:\.\d+)+(?:[-+][0-9a-z.-]+)?[ _-]+for[ _-]+Windows\.zip$",
+        )
+        .is_ok_and(|pattern| pattern.is_match(filename))
 }
 
 #[derive(Default)]
@@ -1741,6 +1760,10 @@ struct Metadata {
     #[serde(rename = "dependencies")]
     raw_dependencies: Option<serde_json::Value>,
     depends: Option<serde_json::Value>,
+    #[serde(alias = "minViseVersion")]
+    min_vise_version: Option<String>,
+    #[serde(alias = "maxViseVersion")]
+    max_vise_version: Option<String>,
     #[serde(alias = "exclude")]
     exclusions: Option<Vec<String>>,
     #[serde(rename = "configFiles", alias = "config_files", alias = "configs")]
@@ -1758,8 +1781,11 @@ impl Metadata {
             return None;
         }
         Some(ModMetadata {
-            dependencies: (self.raw_dependencies.is_some() || self.depends.is_some())
-                .then(|| self.dependencies.clone()),
+            dependencies: (self.raw_dependencies.is_some()
+                || self.depends.is_some()
+                || self.min_vise_version.is_some()
+                || self.max_vise_version.is_some())
+            .then(|| self.dependencies.clone()),
             exclusions: self.exclusions.clone(),
             config_files: self.config_files.clone(),
             destinations: self.destinations.clone(),
@@ -1817,6 +1843,37 @@ fn read_metadata(root: &Path, files: &[ImportFile]) -> Result<Metadata, CoreErro
         .or(metadata.depends.as_ref())
     {
         metadata.dependencies = dependencies::parse_metadata(value)?;
+    }
+    if let Some(bounds) = dependencies::bounds(
+        metadata
+            .min_vise_version
+            .as_deref()
+            .map(|value| value.trim().trim_start_matches(['v', 'V'])),
+        metadata
+            .max_vise_version
+            .as_deref()
+            .map(|value| value.trim().trim_start_matches(['v', 'V'])),
+    ) {
+        if let Some(existing) = metadata
+            .dependencies
+            .iter_mut()
+            .find(|dependency| dependency.id.eq_ignore_ascii_case("vise"))
+        {
+            existing.id = "vise".into();
+            existing.range = Some(
+                existing
+                    .range
+                    .as_ref()
+                    .filter(|range| !range.is_empty())
+                    .map_or_else(|| bounds.clone(), |range| format!("{range}, {bounds}")),
+            );
+        } else {
+            metadata.dependencies.push(Dependency {
+                id: "vise".into(),
+                range: Some(bounds),
+            });
+        }
+        dependencies::validate(&metadata.dependencies)?;
     }
     if Path::new(&first.path)
         .file_name()
@@ -2132,6 +2189,52 @@ mod tests {
                 .mod_patterns,
             ["docs/**"]
         );
+    }
+
+    #[test]
+    fn parses_vise_bounds_as_dependencies_and_merges_explicit_ranges() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("sample.zip");
+        let mut archive = zip::ZipWriter::new(fs::File::create(&source).unwrap());
+        archive
+            .start_file("vmod.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(br#"{"id":"sample","version":"1.0.0","min_vise_version":"1.2.0","max_vise_version":"2.0.0","dependencies":{"vise":">=1.5.0","other":">=1.0.0"}}"#).unwrap();
+        archive
+            .start_file(
+                "plugins/sample.asi",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        archive.write_all(b"sample").unwrap();
+        archive.finish().unwrap();
+        let catalog = Catalog::new(catalog_path(&root.path().join("data")));
+        fs::create_dir(root.path().join("staging")).unwrap();
+        catalog
+            .save_settings(Settings {
+                staging_path: Some(root.path().join("staging").to_string_lossy().into()),
+                game_path: None,
+            })
+            .unwrap();
+        let inspection = catalog
+            .inspect_import(source.to_string_lossy().into(), SourceKind::Archive)
+            .unwrap();
+        let dependencies = inspection.metadata.unwrap().dependencies.unwrap();
+        assert_eq!(
+            dependencies
+                .iter()
+                .find(|item| item.id == "vise")
+                .unwrap()
+                .range
+                .as_deref(),
+            Some(">=1.5.0, >=1.2.0, <=2.0.0")
+        );
+        assert!(dependencies.iter().any(|item| item.id == "other"));
+        assert_eq!(
+            loader_version("VISE v2.0.0 for Windows.zip").as_deref(),
+            Some("2.0.0")
+        );
+        assert!(loader_archive("VISE v2.0.0 for Windows.zip"));
     }
 
     #[test]

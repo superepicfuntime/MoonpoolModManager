@@ -38,6 +38,8 @@
     editExclusions: {},
     versionLists: {},
     inspectionMetadata: null,
+    inspectionVersion: "2.0.0",
+    loaderVersion: "2.0.0",
     folders: { folder: { path: "D:\\mods\\folder", changed: ["folder.asi"], added: [], removed: [], suggestedVersion: "1.0.1", error: null } },
     staging: { folder: [{ relative: "folder.asi", destination: "plugins/folder.asi", status: "changed", expectedHash: "aaa", currentHash: "bbb" }] },
     updates: { active: { repository: "owner/active", release, comparison: "newer" } },
@@ -109,16 +111,17 @@
     remove_mod: ({ modId }) => { state.mods = state.mods.filter((item) => item.id !== modId) },
     mod_edit_data: ({ modId }) => ({ versions: versions(modId), dependencies: state.editDependencies[modId] ?? Object.fromEntries(versions(modId).map((item) => [item.version, []])), exclusions: state.editExclusions[modId] ?? [], strategy: null, destinations: state.editDestinations[modId] ?? { "1.0.0": [{ path: `${modId}.asi`, destination: `plugins/${modId}.asi` }] }, folderPath: find(modId).source === "folder" ? "D:\\mods\\folder" : null }),
     save_mod_edit: ({ edit }) => { Object.assign(find(edit.modId), { id: edit.id, name: edit.name, repository: edit.repository, sourceUrl: edit.sourceUrl }) },
-    inspect_import: ({ path, source }) => ({ token: "token", source, originalName: path.split("\\").pop(), sourcePath: path, id: "new-mod", name: "New Mod", version: "2.0.0", loader: false, dependencies: [], metadata: state.inspectionMetadata, files: state.inspectionFiles ?? [
+    inspect_import: ({ path, source }) => ({ token: "token", source, originalName: path.split("\\").pop(), sourcePath: path, id: "new-mod", name: "New Mod", version: state.inspectionVersion, loader: false, dependencies: [], metadata: state.inspectionMetadata, files: state.inspectionFiles ?? [
       { path: "plugins/new.asi", destination: "plugins/new.asi", suggestedDestination: null, size: 10, sha256: "a", metadata: false, optional: false, autoExcluded: false, exclusionReason: null },
       { path: "docs/readme.txt", destination: null, suggestedDestination: null, size: 5, sha256: "b", metadata: false, optional: true, autoExcluded: true, exclusionReason: "documentation" },
     ] }),
+    inspect_loader: ({ path }) => ({ token: "loader-token", source: "archive", originalName: path.split("\\").pop(), sourcePath: path, id: "vise", name: "VISE", version: state.loaderVersion, loader: true, dependencies: [], metadata: null, files: [{ path: "xinput1_4.dll", destination: "xinput1_4.dll", suggestedDestination: null, size: 10, sha256: "a", metadata: false, optional: false, autoExcluded: false, exclusionReason: null }] }),
     get_import_decisions: () => ({}),
     download_git: ({ filename }) => `D:\\stage\\.modmanager\\downloads\\id\\${filename}`,
     discard_import: () => null,
     set_repository: ({ repository }) => repository,
     save_game_launch: ({ settings }) => settings,
-    stage_import: ({ request }) => { const existing = find(request.id); const next = mod(request.id, request.name, "staged", { version: request.version }); if (existing) Object.assign(existing, next); else state.mods.push(next); delete state.updates[request.id]; return next },
+    stage_import: ({ request }) => { const existing = find(request.id); const next = mod(request.id, request.name, "staged", { version: request.version, loader: request.id === "vise" || Boolean(existing?.loader) }); if (existing) Object.assign(existing, next); else state.mods.push(next); delete state.updates[request.id]; return next },
     "plugin:dialog|message": ({ buttons }) => (state.confirm ? buttons?.OkCancelCustom?.[0] ?? "Yes" : "Cancel"),
     "plugin:dialog|open": () => state.picked,
     "plugin:opener|open_url": () => null,
@@ -130,6 +133,7 @@
   localStorage.setItem("modmanager.setup-complete", "1")
   localStorage.removeItem("modmanager.library-sort")
   localStorage.removeItem("modmanager.activity-errors-seen")
+  localStorage.removeItem("modmanager.vise-asset")
   sessionStorage.clear()
   window.__MOCK__ = state
   state.emit = (event, payload) => callbacks.get(state.listeners[event])?.({ event, payload })

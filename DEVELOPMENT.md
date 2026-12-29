@@ -128,6 +128,12 @@ Updates preserve previous dependency and exclusion choices when metadata omits
 them; bulk updates pause when declared metadata changes. Manifest destinations
 and configuration file patterns are validated before inspection completes. This behavior ships in 1.2.0.
 
+`min_vise_version` and `max_vise_version` are merged into a `vise` dependency
+with inclusive bounds. Folder update suggestions skip already staged patch
+versions. Explicit VISE updates stage a recognized Windows asset without review;
+manual asset choices are remembered as version-independent filename patterns.
+Deployment remains a separate action.
+
 ## Deployment
 
 Planning is read-only. Applying or disabling deployed files then:
@@ -195,6 +201,14 @@ EXE before replacement (so different volumes work). A copy of the current EXE
 finishes the update after the parent exits and rolls back on replacement failure.
 The helper is never launched from a development build. The updater checks stable
 releases only; it does not offer prereleases.
+
+New releases publish `Moonpool.exe` without a version suffix. The updater
+prefers that asset and accepts the legacy `Moonpool_<version>_x64-portable.exe`
+name for older releases. Versions through 1.2.0 only recognize the legacy name,
+so their users must download the stable executable manually once. The helper
+waits for a readiness marker from the new app before removing its backup; a
+failed launch restores the previous executable. Confirmed backups left by a
+cleanup failure are retried on the next successful launch.
 
 ## Security settings
 

@@ -25,14 +25,15 @@ import {
 import { Progress } from "@/components/ui/progress"
 import { getDashboard, actionLabel, historyTime, type DashboardSummary } from "@/lib/history"
 import { listMods, statusLabel, type CatalogMod } from "@/lib/imports"
-import { sourceLabel, updateCheckLabel, type UpdateCheck } from "@/lib/github"
+import { shortUpdateCheckLabel, sourceLabel, updateCheckLabel, type UpdateCheck } from "@/lib/github"
 import type { Settings } from "@/lib/settings"
 import { getStrategy, type DeploymentStrategy } from "@/lib/settings"
 import type { ViewId } from "@/types"
-import type { PendingImport } from "@/types"
-import { checkVise, downloadVise, VISE_REPOSITORY } from "@/lib/vise"
+import { checkVise, viseAsset } from "@/lib/vise"
+import { stageVise } from "@/lib/vise-update"
 import { errorMessage } from "@/lib/errors"
 import { ErrorNotice, ErrorRecorder } from "@/components/error-notice"
+import { Notice } from "@/components/notice"
 
 type DashboardViewProps = {
   onNavigate: (view: ViewId) => void
@@ -43,15 +44,15 @@ type DashboardViewProps = {
   updateChecks: Record<string, UpdateCheck>
   onCheckUpdates: () => void
   onUpdateChecks: () => void
+  onCatalogChange: () => void
   setupAttention: boolean
   viseUpdate: boolean
   viseVersion: string | null
   loading: boolean
-  onOpenImport: (pending: PendingImport) => void
   revision?: number
 }
 
-export function DashboardView({ onNavigate, settings, updateCount, checkingUpdates, updateError, updateChecks, onCheckUpdates, onUpdateChecks, setupAttention, viseUpdate, viseVersion, loading, onOpenImport, revision = 0 }: DashboardViewProps) {
+export function DashboardView({ onNavigate, settings, updateCount, checkingUpdates, updateError, updateChecks, onCheckUpdates, onUpdateChecks, onCatalogChange, setupAttention, viseUpdate, viseVersion, loading, revision = 0 }: DashboardViewProps) {
   const configured = Number(Boolean(settings.stagingPath)) + Number(Boolean(settings.gamePath))
   const [summary, setSummary] = useState<DashboardSummary | null>(null)
   const [mods, setMods] = useState<CatalogMod[]>([])
@@ -59,6 +60,7 @@ export function DashboardView({ onNavigate, settings, updateCount, checkingUpdat
   const [error, setError] = useState<string | null>(null)
   const [strategy, setStrategy] = useState<DeploymentStrategy>("auto")
   const [viseBusy, setViseBusy] = useState(false)
+  const [viseMessage, setViseMessage] = useState<string | null>(null)
   const showSetup = !loading && (configured < 2 || setupAttention)
   const vise = mods.find((mod) => mod.loader || mod.id === "vise")
   const normalizedVersion = (version: string) => version.trim().replace(/^[vV]/, "")
@@ -77,18 +79,22 @@ export function DashboardView({ onNavigate, settings, updateCount, checkingUpdat
   async function updateVise() {
     setViseBusy(true)
     setError(null)
+    setViseMessage(null)
     try {
       if (!settings.stagingPath) throw new Error("Choose a staging folder in Settings first.")
       const release = await checkVise()
       if (!release) throw new Error("No stable VISE release found.")
-      const path = await downloadVise(release)
-      onOpenImport({ path, modId: vise?.id ?? "vise", name: vise?.name ?? "VISE", repository: VISE_REPOSITORY, version: release.tag, loader: true })
+      if (!viseAsset(release)) throw new Error("Choose a Windows VISE asset in Settings to continue.")
+      const result = await stageVise(release, vise)
+      setViseMessage(`Staged VISE ${result.version}. Deploy it from Library when ready.`)
+      onCatalogChange()
     } catch (error) { setError(errorMessage(error)) } finally { setViseBusy(false); onUpdateChecks() }
   }
 
   return (
     <div className="space-y-6">
       {error && <ErrorNotice source="Dashboard" message={error} onDismiss={() => setError(null)} />}
+      {viseMessage && <Notice message={viseMessage} onDismiss={() => setViseMessage(null)} />}
       {updateError && !failedChecks.some(([, check]) => check.error === updateError) && <ErrorRecorder source="Updates" message={updateError} />}
       {failedChecks.map(([id, check]) => <ErrorRecorder key={id} source="Updates" modId={id} message={check.error!} />)}
 
@@ -156,12 +162,14 @@ export function DashboardView({ onNavigate, settings, updateCount, checkingUpdat
           icon={CircleAlert}
           label="Updates"
           value={checkingUpdates ? "..." : String(updateCount)}
-          detail={updateError || failedChecks.length ? "Some checks failed" : updateCount ? "Open Library to review" : "No updates available"}
+          detail={updateError || failedChecks.length ? "Some checks failed" : lastCheck ? shortUpdateCheckLabel(lastCheck) : updateCount ? "Open Library to review" : "No updates available"}
+          title={lastCheck ? updateCheckLabel(lastCheck) : undefined}
+          extra={lastCheck && (updateError || failedChecks.length) ? shortUpdateCheckLabel(lastCheck) : undefined}
           highlight
           action={<Button variant="ghost" size="sm" aria-label="Check updates" disabled={checkingUpdates} onClick={onCheckUpdates}><RefreshCw className={checkingUpdates ? "animate-spin" : ""} data-icon="inline-start" />{checkingUpdates ? "Checking" : "Check"}</Button>}
         />
       </section>
-      {(lastCheck || failedChecks.length > 0) && <div className="space-y-1 text-xs text-muted-foreground">{lastCheck && <p>{updateCheckLabel(lastCheck)}</p>}{failedChecks.map(([id, check]) => <p key={id} className="text-destructive">{mods.find((mod) => mod.id === id)?.name ?? (id === "vise" ? "VISE" : id)}: {check.error}</p>)}</div>}
+      {failedChecks.length > 0 && <div className="space-y-1 text-xs text-muted-foreground">{failedChecks.map(([id, check]) => <p key={id} className="text-destructive">{mods.find((mod) => mod.id === id)?.name ?? (id === "vise" ? "VISE" : id)}: {check.error}</p>)}</div>}
 
       {showVise && <Card className="border-white/7 bg-card/70"><CardHeader><CardTitle>Native Mod Loader · VISE</CardTitle><CardDescription>{pendingVise ? `Update Available: ${viseVersion ?? "new release"}` : "Install or enable the Windows runner bundle."}</CardDescription></CardHeader><CardContent className="flex gap-2"><Button variant="outline" onClick={() => onNavigate("settings")}>Manage</Button><Button disabled={viseBusy} onClick={() => void updateVise()} className="bg-theme-accent text-theme-accent-foreground">{viseBusy ? "Downloading..." : pendingVise ? `Update to ${viseVersion ?? "latest"}` : "Install VISE"}</Button></CardContent></Card>}
 
@@ -269,6 +277,8 @@ type MetricCardProps = {
   label: string
   value: string
   detail: string
+  title?: string
+  extra?: string
   highlight?: boolean
   action?: ReactNode
 }
@@ -278,6 +288,8 @@ function MetricCard({
   label,
   value,
   detail,
+  title,
+  extra,
   highlight = false,
   action,
 }: MetricCardProps) {
@@ -296,7 +308,8 @@ function MetricCard({
         <div className="min-w-0 flex-1">
           <p className="text-xs text-muted-foreground">{label}</p>
           <p className="text-xl font-semibold tracking-tight">{value}</p>
-          <p className="text-[10px] text-muted-foreground/65">{detail}</p>
+          <p className="text-[10px] text-muted-foreground/65" title={title}>{detail}</p>
+          {extra && <p className="text-[10px] text-muted-foreground/65" title={title}>{extra}</p>}
         </div>
         {action}
       </CardContent>
