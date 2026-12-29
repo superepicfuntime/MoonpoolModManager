@@ -29,8 +29,8 @@ type DeploymentReviewDialogProps = {
 
 export function DeploymentReviewDialog({ plan, name, enabling, busy, error, choices, onChoose, onDeployAll, onApply, onClose }: DeploymentReviewDialogProps) {
   const [showExcluded, setShowExcluded] = useState(false)
-  const skipped = plan.files.filter((file) => file.excluded && !file.remove)
-  const visible = plan.files.filter((file) => file.excluded && !file.remove ? showExcluded : file.changed !== false)
+  const skipped = plan.files.filter((file) => file.excluded && !file.remove && !file.automatic)
+  const visible = plan.files.filter((file) => file.excluded && !file.remove ? file.automatic ? false : showExcluded : file.changed !== false)
   const unsafe = plan.files.some((file) => file.status === "unsafe")
   const unresolved = plan.files.some((file) => (["unowned", "edited", "other_mod"].includes(file.status) || (file.status === "excluded" && file.remove)) && !choices[file.destination])
 

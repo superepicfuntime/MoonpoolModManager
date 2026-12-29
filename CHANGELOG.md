@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.1
+
+- Automatically exclude installation scripts and common documentation files; hide built-in exclusions by default while keeping explicit overrides visible.
+- Preserve image, model, sound, and other asset files, including those inside documentation or example folders.
+
 ## 1.3.0
 
 - Publish the portable app as `Moonpool.exe` without a version suffix; the updater still recognizes legacy release assets.

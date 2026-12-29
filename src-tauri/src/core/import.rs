@@ -72,6 +72,8 @@ pub struct ImportFile {
     #[serde(default)]
     pub auto_excluded: bool,
     #[serde(default)]
+    pub automatic: bool,
+    #[serde(default)]
     pub exclusion_reason: Option<String>,
     #[serde(default)]
     pub config: bool,
@@ -414,6 +416,20 @@ impl Catalog {
                         })
                     });
                 if !loader {
+                    let explicit_manifest = metadata_fields
+                        .as_ref()
+                        .and_then(|fields| fields.destinations.as_ref())
+                        .is_some_and(|destinations| {
+                            destinations
+                                .iter()
+                                .any(|(path, _)| path.eq_ignore_ascii_case(&file.path))
+                        });
+                    let automatic = if explicit_manifest {
+                        None
+                    } else {
+                        super::exclusions::automatic(&file.path)
+                    };
+                    file.automatic = automatic.is_some();
                     let global = super::exclusions::matching_pattern(
                         &global_exclusions.global,
                         file.destination.as_deref().unwrap_or(&file.path),
@@ -445,7 +461,7 @@ impl Catalog {
                     if let Some(reason) = global
                         .or(per_mod)
                         .or(manifest)
-                        .or_else(|| super::exclusions::automatic(&file.path).map(str::to_owned))
+                        .or_else(|| automatic.map(str::to_owned))
                     {
                         if file.suggested_destination.is_none() {
                             file.suggested_destination = file.destination.clone();
@@ -1441,6 +1457,7 @@ fn collect(root: &Path, current: &Path) -> Result<Vec<ImportFile>, CoreError> {
                 metadata: paths::is_metadata(&name),
                 optional: false,
                 auto_excluded: false,
+                automatic: false,
                 exclusion_reason: None,
                 config: false,
             });
@@ -2235,6 +2252,33 @@ mod tests {
             Some("2.0.0")
         );
         assert!(loader_archive("VISE v2.0.0 for Windows.zip"));
+    }
+
+    #[test]
+    fn automatic_documentation_and_scripts_are_marked_but_assets_and_manifest_overrides_are_not() {
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("assets.zip");
+        archive(&source, &[
+            ("vmod.json", br#"{"id":"sample","version":"1","destinations":{"docs/custom.txt":"plugins/custom.txt"}}"#),
+            ("install.cmd", b"install"),
+            ("docs/readme.md", b"readme"),
+            ("docs/logo.png", b"image"),
+            ("docs/custom.txt", b"explicit"),
+        ]);
+        let inspection = catalog
+            .inspect_import(source.to_string_lossy().into(), SourceKind::Archive)
+            .unwrap();
+        let find = |path: &str| {
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path == path)
+                .unwrap()
+        };
+        assert!(find("install.cmd").automatic && find("install.cmd").auto_excluded);
+        assert!(find("docs/readme.md").automatic);
+        assert!(!find("docs/logo.png").automatic && !find("docs/logo.png").auto_excluded);
+        assert!(!find("docs/custom.txt").automatic && !find("docs/custom.txt").auto_excluded);
     }
 
     #[test]

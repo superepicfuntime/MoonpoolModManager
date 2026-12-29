@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { clearImportFiles, directoryOverride, importDirectories, importDirectoryState, importFileExcluded, setImportDirectory } from "../../../src/lib/import-exclusions.ts"
+import { clearImportFiles, directoryOverride, importDirectories, importDirectoryState, importFileExcluded, setImportDirectory, visibleImportFile } from "../../../src/lib/import-exclusions.ts"
 import { preferredReleaseAsset } from "../../../src/lib/release-selection.ts"
 
 const file = (path, autoExcluded = false) => ({ path, autoExcluded })
@@ -25,6 +25,16 @@ test("excluding a directory selects nested folders and permits a child override"
   assert.equal(directoryOverride("plugins/nested/b.asi", nested), false)
   assert.equal(importDirectoryState("plugins", files, {}, nested).mixed, true)
   assert.deepEqual(clearImportFiles({ "plugins/nested/b.asi": false, "other/file": true }, "plugins"), { "other/file": true })
+})
+
+test("automatic files are hidden by default but explicit overrides remain visible", () => {
+  const automatic = { path: "docs/readme.md", automatic: true, autoExcluded: true, optional: true }
+  assert.deepEqual(importDirectories([automatic, file("plugins/a.asi")]), ["plugins"])
+  assert.equal(visibleImportFile(automatic, false, false, {}, {}), false)
+  assert.equal(visibleImportFile(automatic, true, false, {}, {}), false)
+  assert.equal(visibleImportFile(automatic, false, true, {}, {}), true)
+  assert.equal(visibleImportFile(automatic, true, true, {}, {}), true)
+  assert.equal(visibleImportFile(automatic, false, false, { [automatic.path]: false }, {}), true)
 })
 
 test("a single supported release package is selected; multiple packages require selection", () => {

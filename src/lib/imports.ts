@@ -12,6 +12,7 @@ export type ImportFile = {
   metadata: boolean
   optional: boolean
   autoExcluded: boolean
+  automatic?: boolean
   exclusionReason: string | null
   config?: boolean
 }
@@ -97,7 +98,7 @@ export function editMod(modId: string, id: string, name: string): Promise<void> 
   return command<void>("edit_mod", { modId, id, name })
 }
 
-export type DeploymentDestination = { path: string; destination: string | null; configOverride?: boolean | null }
+export type DeploymentDestination = { path: string; destination: string | null; configOverride?: boolean | null; automatic?: boolean }
 export type ModEditData = { versions: Array<{ version: string; status: string; importedAt: string }>; dependencies: Record<string, Dependency[]>; exclusions: string[]; strategy: string | null; destinations: Record<string, DeploymentDestination[]>; folderPath?: string | null }
 export type ModEdit = { modId: string; id: string; name: string; repository: string | null; sourceUrl: string | null; dependencies: Record<string, Dependency[]>; exclusions: string[]; strategy?: string | null; destinations?: Record<string, DeploymentDestination[]>; folderPath?: string | null }
 

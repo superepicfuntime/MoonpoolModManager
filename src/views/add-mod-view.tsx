@@ -29,7 +29,7 @@ import type { PendingImport } from "@/types"
 import { formatDependencies, parseDependencies } from "@/lib/dependencies"
 import { DependencyEditor } from "@/components/lazy-dependency-editor"
 import { Checkbox } from "@/components/ui/checkbox"
-import { clearImportFiles, directoryOverride, importDirectories, importDirectoryState, importFileExcluded, setImportDirectory } from "@/lib/import-exclusions"
+import { clearImportFiles, directoryOverride, importDirectories, importDirectoryState, importFileExcluded, setImportDirectory, visibleImportFile } from "@/lib/import-exclusions"
 import { resolvePendingImport } from "@/lib/pending-import"
 import { errorMessage } from "@/lib/errors"
 import { ErrorNotice } from "@/components/error-notice"
@@ -106,6 +106,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
   const [modExclusions, setModExclusions] = useState<string | null>(null)
   const [metadataChangesList, setMetadataChangesList] = useState<string[]>([])
   const [showExcluded, setShowExcluded] = useState(false)
+  const [showAutomatic, setShowAutomatic] = useState(false)
   const [pendingFailed, setPendingFailed] = useState(false)
   const [retry, setRetry] = useState(0)
 
@@ -267,6 +268,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       setExcludedFiles({})
       setExcludedDirs({})
       setShowExcluded(false)
+      setShowAutomatic(false)
       setLinkedRepository(null)
       setLinkedVersion(null)
     } catch (error) {
@@ -430,9 +432,10 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
               const state = importDirectoryState(directory, inspection.files, excludedFiles, excludedDirs)
               return <label key={directory} className="flex items-center gap-2 text-xs text-muted-foreground" style={{ marginLeft: (directory.split("/").length - 1) * 12 }}><Checkbox checked={state.checked} indeterminate={state.mixed} onChange={(event) => toggleDirectory(directory, event.target.checked)} /><span>Exclude directory: {directory}</span>{state.automatic && <span className="text-theme-accent-soft">{state.overridden ? "Automatic exclusion overridden" : "Automatically excluded"}</span>}</label>
             })}
-            {inspection.files.some((file) => file.optional || isExcluded(file.path)) && <Button variant="ghost" size="sm" onClick={() => setShowExcluded((current) => !current)}>{showExcluded ? "Hide" : "Show"} excluded files ({inspection.files.filter((file) => file.optional || isExcluded(file.path)).length})</Button>}
+            {inspection.files.some((file) => !file.automatic && (file.optional || isExcluded(file.path))) && <Button variant="ghost" size="sm" onClick={() => setShowExcluded((current) => !current)}>{showExcluded ? "Hide" : "Show"} excluded files ({inspection.files.filter((file) => !file.automatic && (file.optional || isExcluded(file.path))).length})</Button>}
+            {inspection.files.some((file) => file.automatic) && <Button variant="ghost" size="sm" onClick={() => setShowAutomatic((current) => !current)}>{showAutomatic ? "Hide" : "Show"} automatically excluded files ({inspection.files.filter((file) => file.automatic).length})</Button>}
             <div data-scroll-overlay="import-files" className="max-h-[340px] space-y-1 overflow-y-auto pr-1">
-            {inspection.files.filter((file) => showExcluded || (!isExcluded(file.path) && (!file.optional || excludedFiles[file.path] === false || directoryOverride(file.path, excludedDirs) === false))).map((file) => <div key={file.path} className="grid gap-2 rounded-lg border border-white/7 bg-white/[0.02] p-2 md:grid-cols-[1fr_1.3fr]">
+            {inspection.files.filter((file) => visibleImportFile(file, showExcluded, showAutomatic, excludedFiles, excludedDirs)).map((file) => <div key={file.path} className="grid gap-2 rounded-lg border border-white/7 bg-white/[0.02] p-2 md:grid-cols-[1fr_1.3fr]">
               <div className="min-w-0"><p className="truncate text-xs font-medium" title={file.path}>{file.path}</p><p className="mt-1 text-[10px] text-muted-foreground">{file.exclusionReason ? `Automatically excluded: ${file.exclusionReason}` : file.optional ? "Not deployed by default (non-runtime)" : file.metadata ? "Metadata; deployment optional" : `${file.size.toLocaleString()} bytes`}</p></div>
               <div className="flex gap-2"><Input aria-label={`Destination for ${file.path}`} value={isExcluded(file.path) ? "" : destinations[file.path] ?? ""} disabled={isExcluded(file.path)} onChange={(event) => setDestinations((current) => ({ ...current, [file.path]: event.target.value }))} placeholder={file.metadata || file.optional ? "Not deployed" : "Choose a game-relative destination"} />{file.suggestedDestination && <Button variant="outline" size="sm" onClick={() => { setExcludedFiles((current) => ({ ...current, [file.path]: false })); setDestinations((current) => ({ ...current, [file.path]: file.suggestedDestination! })) }}>Use Suggested</Button>}<label className="flex items-center gap-1 whitespace-nowrap text-xs"><Checkbox checked={isExcluded(file.path)} onChange={(event) => setExcludedFiles((current) => ({ ...current, [file.path]: event.target.checked }))} />Exclude</label><label className="flex items-center gap-1 whitespace-nowrap text-xs" title="Configuration files are copied only when missing and are never overwritten or removed."><Checkbox aria-label={`Configuration file: ${file.path}`} checked={configFile(destinations[file.path] || file.path, configOverrides[file.path] ?? (file.config ? true : null))} disabled={isExcluded(file.path) || file.metadata || isManifest(file.path) || isManifest(destinations[file.path] ?? "")} onChange={(event) => toggleConfig(file.path, event.target.checked)} />Config{configOverrides[file.path] != null && configOverrides[file.path] !== file.config ? " (manual)" : file.config || automaticConfig(destinations[file.path] || file.path) ? " (auto)" : ""}</label></div>
             </div>)}

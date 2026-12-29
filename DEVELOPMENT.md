@@ -108,6 +108,12 @@ file's size and SHA-256. Staging verifies those hashes before publishing the
 version. All archive readers share the same path, duplicate, link, size, and
 entry checks.
 
+Built-in exclusions identify installation scripts and documentation, but
+preserve asset extensions even under `docs/` or `examples/`. The inspection
+and edit APIs distinguish built-in exclusions from user rules and explicit
+overrides; the UI hides built-in exclusions by default while keeping explicit
+overrides visible. The same rule is applied when planning a deployment.
+
 VISE bundles use a separate filter that keeps only runtime files. The loader is
 identified by a catalog flag, so its mod ID can change.
 

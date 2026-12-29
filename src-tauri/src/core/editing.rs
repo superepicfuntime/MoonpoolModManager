@@ -28,6 +28,8 @@ pub struct ModEditData {
 pub struct DeploymentDestination {
     pub path: String,
     pub destination: Option<String>,
+    #[serde(default)]
+    pub automatic: bool,
     #[serde(default, deserialize_with = "config_override_value")]
     pub config_override: Option<Option<bool>>,
 }
@@ -87,12 +89,22 @@ impl Catalog {
                 version.version.clone(),
                 dependencies::dependencies(&connection, version_id)?,
             );
-            let mut query = connection.prepare("SELECT relative_path,destination,config_override FROM version_files WHERE version_id=?1 ORDER BY relative_path")?;
+            let mut query = connection.prepare("SELECT relative_path,destination,config_override,explicit_destination,exclusion_override,explicit_exclusion FROM version_files WHERE version_id=?1 ORDER BY relative_path")?;
             let rows = query
                 .query_map([version_id], |row| {
+                    let path: String = row.get(0)?;
+                    let destination: Option<String> = row.get(1)?;
+                    let explicit: bool = row.get(3)?;
+                    let override_exclusion: bool = row.get(4)?;
+                    let excluded: bool = row.get(5)?;
                     Ok(DeploymentDestination {
-                        path: row.get(0)?,
-                        destination: row.get(1)?,
+                        automatic: destination.is_none()
+                            && !explicit
+                            && !override_exclusion
+                            && !excluded
+                            && super::exclusions::automatic(&path).is_some(),
+                        path,
+                        destination,
                         config_override: row.get::<_, Option<bool>>(2)?.map(Some),
                     })
                 })?
@@ -426,14 +438,16 @@ impl Catalog {
                             transaction.execute("UPDATE version_files SET config_override=?1 WHERE version_id=?2 AND relative_path=?3", params![config_override, version_id, item.path])?;
                         }
                         if existing != destination {
-                            updates.push((item.path.clone(), destination));
+                            let automatic = existing.is_none()
+                                && super::exclusions::automatic(&item.path).is_some();
+                            updates.push((item.path.clone(), destination, automatic));
                         }
                     }
-                    for (path, _) in &updates {
+                    for (path, _, _) in &updates {
                         transaction.execute("UPDATE version_files SET destination=NULL WHERE version_id=?1 AND relative_path=?2", params![version_id, path])?;
                     }
-                    for (path, destination) in updates {
-                        transaction.execute("UPDATE version_files SET destination=?1, explicit_destination=1, explicit_exclusion=?2 WHERE version_id=?3 AND relative_path=?4", params![destination, destination.is_none(), version_id, path])?;
+                    for (path, destination, automatic) in updates {
+                        transaction.execute("UPDATE version_files SET destination=?1, explicit_destination=1, exclusion_override=CASE WHEN ?5 AND ?1 IS NOT NULL THEN 1 ELSE exclusion_override END, explicit_exclusion=?2 WHERE version_id=?3 AND relative_path=?4", params![destination, destination.is_none(), version_id, path, automatic])?;
                     }
                 }
                 if let Some(strategy) = strategy {
@@ -904,11 +918,13 @@ mod tests {
                         path: "plugins/a.asi".into(),
                         destination: Some("plugins/b.asi".into()),
                         config_override: None,
+                        automatic: false,
                     },
                     DeploymentDestination {
                         path: "plugins/b.asi".into(),
                         destination: Some("plugins/a.asi".into()),
                         config_override: None,
+                        automatic: false,
                     },
                 ],
             )]),

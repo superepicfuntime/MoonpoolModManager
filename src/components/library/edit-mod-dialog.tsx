@@ -47,6 +47,7 @@ export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError
   const [destinations, setDestinations] = useState<Record<string, DeploymentDestination[]>>({})
   const [dirtyDestinations, setDirtyDestinations] = useState<Set<string>>(new Set())
   const [failedSave, setFailedSave] = useState(false)
+  const [showAutomatic, setShowAutomatic] = useState(false)
 
   // Mounted once per edited mod: saving a new ID must not reload the drafts.
   useEffect(() => {
@@ -77,7 +78,7 @@ export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError
   }
 
   function changeDestination(path: string, value: string) {
-    setDestinations((current) => ({ ...current, [version]: (current[version] ?? []).map((entry) => entry.path === path ? { ...entry, destination: value.trim() || null } : entry) }))
+    setDestinations((current) => ({ ...current, [version]: (current[version] ?? []).map((entry) => entry.path === path ? { ...entry, destination: value.trim() || null, automatic: value.trim() ? false : entry.automatic } : entry) }))
     setDirtyDestinations((current) => new Set(current).add(version))
   }
 
@@ -103,7 +104,7 @@ export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError
         dependencies: Object.fromEntries([...dirtyDependencies].map((key) => [key, parseDependencies(dependencies[key] ?? "")])),
         exclusions: parsedExclusions,
         strategy,
-        destinations: Object.fromEntries([...dirtyDestinations].map((key) => [key, destinations[key] ?? []])),
+        destinations: Object.fromEntries([...dirtyDestinations].map((key) => [key, (destinations[key] ?? []).map(({ path, destination, configOverride }) => ({ path, destination, ...(configOverride !== undefined ? { configOverride } : {}) }))])),
         ...(mod.source === "folder" && nextFolder !== (data.folderPath ?? null) ? { folderPath: nextFolder } : {}),
       })
       onError(null)
@@ -196,8 +197,9 @@ export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError
           <option value="symlink">Symbolic links only</option>
         </select></label>
         <p className="text-xs text-muted-foreground">Changes apply on the next deployment. Staged file contents stay unchanged.</p>
+        {(destinations[version] ?? []).some((item) => item.automatic) && <Button variant="ghost" size="sm" onClick={() => setShowAutomatic((current) => !current)}>{showAutomatic ? "Hide" : "Show"} automatically excluded files ({(destinations[version] ?? []).filter((item) => item.automatic).length})</Button>}
         <div data-scroll-overlay="edit-destinations" className="max-h-48 space-y-2 overflow-y-auto pr-1">
-          {(destinations[version] ?? []).map((item) => <div key={item.path} className="grid gap-2 text-xs sm:grid-cols-[1fr_1fr]">
+          {(destinations[version] ?? []).filter((item) => showAutomatic || !item.automatic).map((item) => <div key={item.path} className="grid gap-2 text-xs sm:grid-cols-[1fr_1fr]">
             <span className="truncate" title={item.path}>{item.path}</span>
             <div className="flex gap-2"><Input aria-label={`Deployment destination for ${item.path}`} value={item.destination ?? ""} placeholder="Not deployed" onChange={(event) => changeDestination(item.path, event.target.value)} /><label className="flex items-center gap-1 whitespace-nowrap" title="Configuration files are copied only when missing and are never overwritten or removed."><Checkbox aria-label={`Configuration file: ${item.path}`} checked={configFile(item.destination ?? item.path, item.configOverride)} disabled={!item.destination || isManifest(item.path) || isManifest(item.destination)} onChange={(event) => changeConfig(item.path, event.target.checked)} />Config{item.configOverride != null ? " (manual)" : automaticConfig(item.destination ?? item.path) ? " (auto)" : ""}</label></div>
           </div>)}
