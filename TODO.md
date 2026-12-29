@@ -2,12 +2,14 @@
 
 ## Active milestones/issues
 
-- [ ] Consider skipping update deployment steps for any mod if everything can be determined automatically.
-  - Only if no new files are added, only modified files are present, and all necessary information can be determined automatically.
+No active milestones.
 
 ## Later milestones
 
 - [ ] Investigate application signing to avoid Windows security warnings.
+- [ ] Add a way to review and manage old mod versions.
+  - Display disk usage for each mod version and total usage for all old versions.
+  - Provide options to delete individual old versions or all at once.
 - [ ] Implement deployment-profile design: allow multiple game instances and profiles for the same instance.
 - [ ] Finish implementing mod configuration backup and restoration.
   - Exporting Mod Configurations and Database Catalogs should include:
@@ -28,6 +30,7 @@
 - [x] Incremented duplicate folder versions without reusing staged patches.
 - [x] Parsed VISE minimum and maximum versions as dependencies.
 - [x] Staged explicitly requested VISE updates without review when the Windows asset is known; remembered manual asset overrides.
+- [x] Considered automatic deployment for modified-only updates; kept manual review and deployment for all mods.
 
 ### 1.2.0
 

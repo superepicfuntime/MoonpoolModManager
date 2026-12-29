@@ -168,6 +168,9 @@ For VISE packages, use `vise.mod.json` instead: Moonpool maps its files to
   and exclusions. Updates that need a decision, including changed manifest
   dependencies or exclusions, are left for you to review. When metadata is
   absent, earlier dependency and exclusion choices are retained.
+- Updates are not deployed automatically, even when only existing files
+  changed. Review and stage updates first, then deploy them separately in the
+  Library.
 
 Dependencies can be entered with separate minimum and maximum versions.
 `min_vise_version` and `max_vise_version` in mod metadata become inclusive

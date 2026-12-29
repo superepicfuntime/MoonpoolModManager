@@ -132,7 +132,8 @@ and configuration file patterns are validated before inspection completes. This 
 with inclusive bounds. Folder update suggestions skip already staged patch
 versions. Explicit VISE updates stage a recognized Windows asset without review;
 manual asset choices are remembered as version-independent filename patterns.
-Deployment remains a separate action.
+Deployment remains a separate action. Modified-only updates do not bypass the
+manual review and deployment flow for any mod.
 
 ## Deployment
 
