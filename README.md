@@ -125,6 +125,10 @@ For VISE packages, use `vise.mod.json` instead: Moonpool maps its files to
   mod's files but keeps its staged versions; it can also disable a staged mod
   that has never been deployed. **Enable** puts them back, and asks only if a
   file conflicts.
+- **Remove old versions** removes all staged versions except the one selected
+  in the Versions dialog and any enabled version. It asks once for the whole
+  cleanup and reports any versions it could not remove. A mod always keeps at
+  least one version.
 - Click a mod row or its checkbox to select it, then deploy, enable, disable,
   update, or remove only those mods. Shift-click a row or checkbox to select
   the range from your last selection in the current sort order. The header
@@ -151,12 +155,21 @@ For VISE packages, use `vise.mod.json` instead: Moonpool maps its files to
 - Linked repositories are checked at startup and on request. Folder mods are
   compared with their source folder. The Dashboard shows when updates were last
   checked and names repositories that failed; the Library also marks failed
-  checks beside the source.
+  checks beside the source. Manual mod update checks also check for a new
+  Moonpool release.
 - **Update All** stages the updates you select, reusing each mod's destinations
-  and exclusions. Updates that need a decision are left for you to review.
+  and exclusions. Updates that need a decision, including changed manifest
+  dependencies or exclusions, are left for you to review. When metadata is
+  absent, earlier dependency and exclusion choices are retained.
+
+Dependencies can be entered with separate minimum and maximum versions.
 
 ## Settings
 
+- **Run Setup Wizard** is beside **Save Folders** if you want to review your
+  folder setup again.
+- Failed Settings and Edit Mod saves offer **Revert** to restore the last
+  saved values without undoing successful operations.
 - **Launch Game** detects LARP, Vodka, and Tequila launchers near the game
   folder, or uses an executable or Steam URL that you choose.
 - **VISE**, the native mod loader, can be installed and updated from the
@@ -168,6 +181,17 @@ For VISE packages, use `vise.mod.json` instead: Moonpool maps its files to
   mod files.
 - **Open logs folder** opens the application logs for troubleshooting. Errors
   have a **Copy error** button that copies the message, including any paths.
+- Edit Mod and Settings group related controls into labeled sections. Success
+  messages appear in an overlay and disappear after eight seconds or when you
+  switch views; errors stay visible until dismissed or a retry succeeds.
+  The sidebar shows up to two notifications, prioritizing errors; use **Show
+  more** for the rest. Long errors have **Details** and retain the full text
+  when copied. Persistent diagnostics stay visible until resolved.
+- **Activity → Errors** keeps recent errors across restarts, including after
+  you dismiss them. The sidebar flags new errors; opening Activity marks them
+  read. The panel stays visible when empty. Expand an error for details and
+  possible fixes, or use **Expand all** for multiple errors. Use **Clear errors**
+  to remove that history separately from successful activity.
 
 Moonpool currently supports one game and profile. Once mods exist, the staging
 folder cannot be moved in Settings. To change the game folder, disable managed

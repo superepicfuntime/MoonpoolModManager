@@ -2,14 +2,38 @@
 
 ## Active milestones/issues
 
-- [ ] Reread mod metadata on update to check for changes in dependencies, exclusions, and other relevant fields.
-- [ ] Change dependency version to have separate minimum and maximum version fields, instead of requiring text-based version ranges.
+No active milestones.
 
 ## Later milestones
 
 - [ ] Implement deployment-profile design: allow multiple game instances and profiles for the same instance.
+- [ ] Consider implementing mod configuration backup and restoration.
+- [ ] Finish implementing mod configuration backup and restoration.
+  - Exporting Mod Configurations and Database Catalogs should include:
+    - Metadata for each mod, including dependencies and deployment status.
+    - Information about the database catalog, such as version and included mods.
+    - Any additional metadata relevant to the mod manager's state or configuration.
+    - File deployment settings, including target paths, overwrite rules, conditional deployment criteria, and manually skipped files.
+    - Importing a working backup should attempt to restore the exact state of the mod manager (if all mods are available or can be retrieved), including configuration settings, and database catalogs, while waiting for the user to manually start the deployment process.
+      - Unhandled mods or missing files should be reported to the user for manual intervention.
+
 
 ## Completed
+
+### 1.2.0
+
+- [x] Added Moonpool checks to manual mod update checks.
+- [x] Re-read update metadata and preserved earlier choices when metadata is absent.
+- [x] Added separate minimum and maximum dependency fields.
+- [x] Organized Edit Mod and Settings with labeled sections.
+- [x] Added bulk old-version removal with one confirmation; retained the selected and any enabled versions.
+- [x] Added timed dismissal for success messages and a dedicated, persistent Activity Errors panel; errors stay visible until dismissed or a retry succeeds.
+- [x] Hid empty error history, expanded errors with possible fixes, and flagged new errors in the sidebar.
+- [x] Moved temporary feedback into overlays and used straight separators for section headers.
+- [x] Removed the combined Settings header, added a separate Launch section, and hid the Add Mod identity callout while Git release assets are shown.
+- [x] Moved Run Setup Wizard immediately before Save Folders in Settings.
+- [x] Kept empty error history visible, added Revert for failed Settings and Edit Mod saves, and placed global notifications above Launch Game.
+- [x] Limited sidebar feedback to two notifications, summarized long messages, and kept full errors accessible through Details and expandable Activity history.
 
 ### 1.1.2
 

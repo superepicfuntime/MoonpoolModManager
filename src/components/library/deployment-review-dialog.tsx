@@ -36,7 +36,7 @@ export function DeploymentReviewDialog({ plan, name, enabling, busy, error, choi
 
   return <Modal open title={`${enabling ? "Enable" : "Deployment"} review: ${name} ${plan.version}`} description="No game files change until you choose Apply. Conflicts require an explicit resolution." onClose={() => { if (!busy) onClose() }}>
     <div className="space-y-3">
-      {error && <ErrorNotice message={error} />}
+      {error && <ErrorNotice source="Library deployment" modId={plan.modId} message={error} />}
       {plan.directories?.map((directory) => <p key={directory} className="text-xs text-muted-foreground">Required directory: {directory}</p>)}
       {plan.warnings.map((warning) => <div key={warning.id} className="rounded-lg border border-amber-300/20 bg-amber-300/8 p-3 text-sm">
         <p className="font-medium text-amber-100">{dependencyIssueLabel(warning)}: {warning.id}</p>

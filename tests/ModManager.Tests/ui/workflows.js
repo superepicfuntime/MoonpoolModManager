@@ -427,15 +427,29 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await dialog().getByLabel("Deployment destination for base.asi").fill("plugins/renamed.asi")
       await dialog().getByLabel("Mod ID", { exact: true }).fill("renamed-base")
       await dialog().getByLabel("Dependency 1 mod ID").fill("active")
-      await dialog().getByLabel("Dependency 1 version range").fill(">=1.0.0")
+      await dialog().getByLabel("Dependency 1 minimum version").fill("1.0.0")
+      await dialog().getByLabel("Dependency 1 maximum version").fill("2.0.0")
       await button("Save changes", dialog()).click()
       await seen(/Mod ID changed to renamed-base/, dialog())
       const [{ edit }] = await calls("save_mod_edit")
-      equal([edit.modId, edit.id, edit.dependencies, edit.destinations], ["base", "renamed-base", { "1.0.0": [{ id: "active", range: ">=1.0.0" }] }, { "1.0.0": [{ path: "base.asi", destination: "plugins/renamed.asi" }] }], "edit")
+      equal([edit.modId, edit.id, edit.dependencies, edit.destinations], ["base", "renamed-base", { "1.0.0": [{ id: "active", range: ">=1.0.0, <=2.0.0" }] }, { "1.0.0": [{ path: "base.asi", destination: "plugins/renamed.asi" }] }], "edit")
       check(!("folderPath" in edit), "an unchanged source folder is not sent")
       await button("Save changes", dialog()).click()
       await page.waitForFunction(() => window.__MOCK__.calls.filter((call) => call.name === "save_mod_edit").length === 2)
       equal((await calls("save_mod_edit"))[1].edit, { ...edit, modId: "renamed-base", dependencies: {}, destinations: {} }, "second save only sends new changes")
+    },
+    async "dependency editor has no advanced option and preserves existing complex ranges"() {
+      await mock({ editDependencies: { base: { "1.0.0": [{ id: "base-dep", range: "^1.0.0" }] } } })
+      await library()
+      await button("Edit", row("Base Mod")).click()
+      const minimum = dialog().getByLabel("Dependency 1 minimum version")
+      await minimum.waitFor()
+      equal(await minimum.inputValue(), "", "complex range is not shown as a minimum")
+      equal(await dialog().getByRole("button", { name: "Advanced range" }).count(), 0, "advanced option is absent")
+      check((await minimum.getAttribute("title")).includes("^1.0.0"), "existing range is still discoverable")
+      await dialog().getByLabel("Dependency 1 mod ID").fill("renamed-dep")
+      await button("Save changes", dialog()).click()
+      equal((await calls("save_mod_edit"))[0].edit.dependencies["1.0.0"], [{ id: "renamed-dep", range: "^1.0.0" }], "editing the ID preserves the existing range")
     },
     async "file review resets staging without closing"() {
       await library()
@@ -464,6 +478,29 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal(await page.getByLabel("Mod ID", { exact: true }).inputValue(), "active", "mod ID")
       await button("Stage mod").click()
       await seen(/Staged Active Mod 1\.1\.0/)
+    },
+    async "manual mod checks also check Moonpool updates"() {
+      await seen("2 enabled")
+      await page.waitForTimeout(100)
+      const before = (await calls("check_app_update")).length
+      await button("Check updates").click()
+      await page.waitForFunction((count) => window.__MOCK__.calls.filter((call) => call.name === "check_app_update").length > count, before)
+      await library()
+      const libraryBefore = (await calls("check_app_update")).length
+      await button("Check Updates").click()
+      await page.waitForFunction((count) => window.__MOCK__.calls.filter((call) => call.name === "check_app_update").length > count, libraryBefore)
+    },
+    async "update review rereads metadata and shows changed dependencies and exclusions"() {
+      await mock({ inspectionMetadata: { dependencies: [{ id: "new-base", range: ">=2.0.0" }], exclusions: ["docs/**"] }, editDependencies: { active: { "1.0.0": [{ id: "old-base", range: null }] } }, editExclusions: { active: ["old/**"] } })
+      await library()
+      await button("Update to v1.1.0", row("Active Mod")).click()
+      await dialog().getByRole("button", { name: /Download/ }).click()
+      await seen("Metadata changed: dependencies, exclusions. Review before staging.")
+      equal(await page.getByLabel("Dependency 1 mod ID").inputValue(), "new-base", "new dependency from metadata")
+      equal(await page.getByLabel("Dependency 1 minimum version").inputValue(), "2.0.0", "new minimum")
+      equal(await page.getByLabel("Mod metadata exclusions").inputValue(), "docs/**", "new exclusions")
+      await button("Stage mod").click()
+      equal((await calls("stage_import"))[0].request.exclusions, ["docs/**"], "metadata exclusions staged")
     },
     async "folder import excludes documentation and discards cleanly"() {
       await button("Add Mod", page.getByRole("navigation")).click()
@@ -541,6 +578,245 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal(await page.evaluate(() => window.__MOCK__.clipboard), "Invalid game folder: D:\\missing", "error copied with its path")
       await button("Open logs folder").click()
       equal((await calls("open_logs")).length, 1, "logs folder opened")
+    },
+    async "edit mod and Settings show sections without shortcuts and messages can be dismissed"() {
+      await library()
+      await button("Edit", row("Base Mod")).click()
+      await dialog().getByRole("heading", { name: "Mod details" }).waitFor()
+      for (const name of ["Mod details", "Sources", "Dependencies", "Deployment", "Exclusions"]) check(await dialog().getByRole("heading", { name }).isVisible(), `edit section ${name}`)
+      equal(await dialog().getByRole("navigation").count(), 0, "no edit section shortcuts")
+      await button("Close", dialog()).click()
+      await button("Settings").click()
+      for (const name of ["Folders", "Launch", "Deployment", "Mods & updates", "Integrations", "Backup & restore", "Troubleshooting"]) check(await page.getByRole("heading", { name }).isVisible(), `settings section ${name}`)
+      equal(await page.getByRole("heading", { name: "Folders & launch" }).count(), 0, "combined folders and launch header removed")
+      equal(await page.getByRole("navigation", { name: "Settings sections" }).count(), 0, "no settings section shortcuts")
+      await button("Save Folders").click()
+      await seen("Folders saved.")
+      await button("Dismiss message", page.getByRole("status").filter({ hasText: "Folders saved." })).click()
+      check(await page.getByText("Folders saved.").count() === 0, "success message dismissed")
+      await mock({ failures: { save_settings: "Invalid folder" } })
+      await button("Save Folders").click()
+      await seen("Invalid folder")
+      await button("Dismiss error").click()
+      check(await page.getByRole("alert").count() === 0, "error dismissed")
+    },
+    async "setup wizard sits immediately before Save Folders and still opens"() {
+      await button("Settings").click()
+      const wizard = button("Run Setup Wizard")
+      const save = button("Save Folders")
+      const layout = await wizard.evaluate((element) => {
+        const next = element.nextElementSibling
+        const wizard = element.getBoundingClientRect()
+        const save = next.getBoundingClientRect()
+        return { sameRow: element.parentElement === next.parentElement && Math.abs(wizard.top - save.top) < 2, before: wizard.right <= save.left, label: next.textContent }
+      })
+      check(layout.sameRow && layout.before && layout.label === "Save Folders", "wizard is immediately before Save Folders in the same row")
+      equal(await save.count(), 1, "one save action")
+      await wizard.click()
+      await dialog().getByRole("heading", { name: "Set up Moonpool Mod Manager" }).waitFor()
+      await button("Skip for now", dialog()).click()
+      await dialog().waitFor({ state: "detached" })
+    },
+    async "success messages clear on navigation and after eight seconds while errors remain"() {
+      await button("Settings").click()
+      await button("Save Folders").click()
+      await seen("Folders saved.")
+      await button("Library").click()
+      await button("Settings").click()
+      check(await page.getByText("Folders saved.").count() === 0, "navigation clears success")
+      await button("Save Folders").click()
+      await seen("Folders saved.")
+      await mock({ failures: { save_game_launch: "Launcher failed" } })
+      await button("Save Launch Settings").click()
+      await seen("Launcher failed")
+      await page.waitForTimeout(8100)
+      check(await page.getByText("Folders saved.").count() === 0, "success expires after eight seconds")
+      check(await page.getByRole("alert").getByText("Launcher failed").isVisible(), "error remains until dismissed or retry succeeds")
+      await mock({ failures: {} })
+      await button("Save Launch Settings").click()
+      await seen("Game launch settings saved.")
+      equal(await page.getByRole("alert").count(), 0, "successful retry clears the error")
+    },
+    async "Activity records errors after dismissal and can clear error history separately"() {
+      await button("Settings").click()
+      await mock({ failures: { save_settings: "Invalid game folder" } })
+      await button("Save Folders").click()
+      await seen("Invalid game folder")
+      await page.waitForFunction(() => window.__MOCK__.errors.some((item) => item.message === "Invalid game folder"))
+      await button("Dismiss error").click()
+      await button("Activity").click()
+      await seen("Invalid game folder")
+      await page.getByRole("main").getByText("Settings", { exact: true }).waitFor()
+      await button("Clear errors").click()
+      await seen("No errors recorded.")
+      equal(await calls("clear_errors"), [{}], "only error history is cleared")
+      check(await page.getByRole("main").getByText("Settings saved").filter({ visible: true }).isVisible(), "successful history remains")
+    },
+    async "new errors appear on the sidebar and expand with guidance in Activity"() {
+      await button("Activity").click()
+      await seen("No errors recorded.")
+      check(await page.getByRole("main").getByText("Errors", { exact: true }).isVisible(), "empty error history remains visible")
+      await button("Settings").click()
+      await mock({ failures: { save_settings: "Invalid game folder" } })
+      await button("Save Folders").click()
+      await page.getByRole("alert").getByText("Invalid game folder").waitFor()
+      await page.waitForFunction(() => document.querySelector("#activity-errors-description")?.textContent.includes("1 new error"))
+      await button("Activity").click()
+      await seen("Details & possible fixes")
+      await seen("Check the folder paths in Settings and make sure they exist and are accessible.")
+      equal(await page.locator("#activity-errors-description").count(), 0, "opening Activity marks errors read")
+    },
+    async "Activity can expand and collapse all saved error details"() {
+      await mock({ errors: [
+        { id: 2, source: "Library", message: "Second failure", modId: null, createdAt: "2026-01-02", lastSeenAt: "2026-01-02", occurrences: 1 },
+        { id: 1, source: "Settings", message: "First failure", modId: null, createdAt: "2026-01-01", lastSeenAt: "2026-01-01", occurrences: 1 },
+      ] })
+      await button("Activity").click()
+      await seen("Second failure")
+      await button("Expand all").click()
+      equal(await page.getByRole("main").locator("details[open]").count(), 2, "all errors expanded")
+      await button("Collapse all").click()
+      equal(await page.getByRole("main").locator("details[open]").count(), 0, "all errors collapsed")
+    },
+    async "feedback overlays do not shift Settings and stay inside dialogs"() {
+      await button("Settings").click()
+      const heading = page.getByRole("heading", { name: "Folders", exact: true })
+      const before = (await heading.boundingBox()).y
+      await mock({ failures: { save_settings: "Invalid game folder" } })
+      await button("Save Folders").click()
+      await seen("Invalid game folder")
+      equal((await heading.boundingBox()).y, before, "global error does not shift the section")
+      check(await page.getByRole("alert").evaluate((element) => element.parentElement.getAttribute("data-feedback-host") === "global" && getComputedStyle(element.parentElement.parentElement).position === "absolute"), "global error is anchored in the sidebar")
+      const launch = await button("Launch Game").boundingBox()
+      const feedback = await page.getByRole("alert").boundingBox()
+      check(feedback.y + feedback.height <= launch.y, "feedback stays above Launch Game")
+      await library()
+      await mock({ versionLists: { active: [{ version: "1.0.0", status: "enabled", importedAt: "2026-01-01" }, { version: "0.9.0", status: "disabled", importedAt: "2025-12-01" }] } })
+      await button("Versions", row("Active Mod")).click()
+      await button("Remove old versions (1)", dialog()).click()
+      await seen("Removed 1 staged version(s).", dialog())
+      check(await dialog().getByRole("status").evaluate((element) => element.parentElement.getAttribute("data-feedback-host") === "modal"), "dialog feedback stays in the dialog")
+    },
+    async "sidebar notifications cap at two and expand long error details without losing copy"() {
+      await button("Settings").click()
+      const full = "Invalid game folder: D:\\very-long-directory-name\\another-long-directory-name\\game; check folder permissions"
+      await mock({ failures: { save_settings: full } })
+      await button("Save Folders").click()
+      await button("Details").click()
+      await page.getByRole("alert").getByText(full, { exact: true }).waitFor()
+      await button("Copy error").click()
+      await seen("Copied")
+      equal(await page.evaluate(() => window.__MOCK__.clipboard), full, "copy retains the full error")
+      await button("Less").click()
+      await mock({ failures: { save_settings: full, save_game_launch: "Invalid launcher" } })
+      await button("Save Launch Settings").click()
+      await seen("Invalid launcher")
+      await mock({ failures: { save_settings: full, save_game_launch: "Invalid launcher", check_app_update: "Moonpool update failed" } })
+      await button("Check for Moonpool updates").click()
+      await seen("Moonpool update failed")
+      equal(await page.getByRole("alert").count(), 2, "only two notifications are visible")
+      await button("Show 1 more").click()
+      equal(await page.getByRole("alert").count(), 3, "additional errors remain accessible")
+      await button("Show fewer").click()
+      equal(await page.getByRole("alert").count(), 2, "notifications can be collapsed again")
+    },
+    async "failed Settings saves offer Revert for the last saved values"() {
+      await button("Settings").click()
+      await mock({ failures: { save_settings: "Invalid game folder" } })
+      await page.getByRole("textbox", { name: "Game folder" }).fill("D:\\invalid")
+      await button("Save Folders").click()
+      await seen("Invalid game folder")
+      await button("Revert").click()
+      equal(await page.getByRole("textbox", { name: "Game folder" }).inputValue(), "D:\\game", "folder draft restored")
+      equal(await page.getByRole("alert").count(), 0, "revert clears the current error")
+      await mock({ failures: { save_game_launch: "Invalid launcher" } })
+      await page.getByRole("textbox", { name: "Game executable or Steam URL" }).fill("D:\\invalid.exe")
+      await page.getByRole("textbox", { name: "Game launch arguments" }).fill("--invalid")
+      await button("Save Launch Settings").click()
+      await seen("Invalid launcher")
+      await button("Revert").click()
+      equal(await page.getByRole("textbox", { name: "Game executable or Steam URL" }).inputValue(), "", "saved launcher restored")
+      equal(await page.getByRole("textbox", { name: "Game launch arguments" }).inputValue(), "", "saved launch arguments restored")
+    },
+    async "setup wizard reports failed folder saves and can revert them"() {
+      await button("Settings").click()
+      await button("Run Setup Wizard").click()
+      await dialog().getByRole("textbox", { name: "Wizard staging folder" }).fill("D:\\invalid")
+      await button("Next", dialog()).click()
+      await button("Next", dialog()).click()
+      await mock({ failures: { save_settings: "Invalid staging folder" } })
+      await button("Finish setup", dialog()).click()
+      await seen("Invalid staging folder", dialog())
+      await button("Revert", dialog()).click()
+      equal((await calls("save_settings")).length, 1, "revert does not save again")
+      await button("Back", dialog()).click()
+      await button("Back", dialog()).click()
+      equal(await dialog().getByRole("textbox", { name: "Wizard staging folder" }).inputValue(), "D:\\stage", "wizard restores saved staging")
+    },
+    async "failed mod edits offer Revert without changing the saved mod"() {
+      await library()
+      await button("Edit", row("Base Mod")).click()
+      await dialog().getByRole("textbox", { name: "Display name" }).fill("Unsaved name")
+      await dialog().getByRole("textbox", { name: "Mod ID", exact: true }).fill("invalid")
+      await mock({ failures: { save_mod_edit: "invalid mod edit" } })
+      await button("Save changes", dialog()).click()
+      await seen("invalid mod edit", dialog())
+      await button("Revert", dialog()).click()
+      equal(await dialog().getByRole("textbox", { name: "Display name" }).inputValue(), "Base Mod", "name restored")
+      equal(await dialog().getByRole("textbox", { name: "Mod ID", exact: true }).inputValue(), "base", "ID restored")
+      equal(await dialog().getByRole("alert").count(), 0, "mod edit error dismissed by revert")
+    },
+    async "release assets hide the identity callout until the repository or source changes"() {
+      await button("Add Mod", page.getByRole("navigation")).click()
+      await seen("Review Mod Identity")
+      await mock({ repositoryRelease: { tag: "v1.0.0", name: "Release", url: "https://github.com/owner/repo/releases/v1.0.0", prerelease: false, assets: [{ id: 1, name: "mod.zip", url: "https://github.com/owner/repo/mod.zip", size: 10, supported: true, reason: null }] } })
+      const repository = page.getByRole("textbox", { name: "Git repository" })
+      await repository.fill("owner/repo")
+      await button("Check stable release").click()
+      await seen("mod.zip")
+      equal(await page.getByText("Review Mod Identity").count(), 0, "identity callout hidden with release assets")
+      await repository.fill("owner/other")
+      await seen("Review Mod Identity")
+      await button("Check stable release").click()
+      await seen("mod.zip")
+      await button("Archive Import a .zip, .vmod, .7z, or .rar archive.").click()
+      await seen("Review Mod Identity")
+    },
+    async "old versions are removed together and the selected and enabled versions are kept"() {
+      await library()
+      await mock({ versionLists: { active: [
+        { version: "1.0.0", status: "enabled", importedAt: "2026-01-01" },
+        { version: "0.9.0", status: "disabled", importedAt: "2025-12-01" },
+        { version: "0.8.0", status: "staged", importedAt: "2025-11-01" },
+      ] } })
+      await button("Versions", row("Active Mod")).click()
+      await page.getByLabel("Staged version").selectOption("0.9.0")
+      await button("Remove old versions (1)", dialog()).click()
+      equal((await calls("plugin:dialog|message")).length, 1, "one bulk confirmation")
+      check((await calls("plugin:dialog|message"))[0].message.includes("0.9.0, 1.0.0"), "confirmation identifies both protected versions")
+      equal((await calls("remove_version")), [{ modId: "active", version: "0.8.0", confirm: true }], "only other version removed")
+      check(await page.evaluate(() => window.__MOCK__.calls.findIndex((call) => call.name === "plugin:dialog|message") < window.__MOCK__.calls.findIndex((call) => call.name === "remove_version")), "confirmation precedes removal")
+      await seen("Removed 1 staged version(s).", dialog())
+      check(await button("Remove old versions (0)", dialog()).isDisabled(), "no remaining candidates")
+      await button("Dismiss message", dialog()).click()
+      check(await dialog().getByText("Removed 1 staged version(s).").count() === 0, "version notice dismissed")
+    },
+    async "bulk version cleanup supports cancellation and reports partial failures"() {
+      await library()
+      await mock({ confirm: false, versionLists: { active: [
+        { version: "1.0.0", status: "enabled", importedAt: "2026-01-01" },
+        { version: "0.9.0", status: "disabled", importedAt: "2025-12-01" },
+        { version: "0.8.0", status: "staged", importedAt: "2025-11-01" },
+      ] } })
+      await button("Versions", row("Active Mod")).click()
+      await button("Remove old versions (2)", dialog()).click()
+      equal(await calls("remove_version"), [], "cancel leaves all versions")
+      await mock({ confirm: true, failures: { remove_version: { "0.9.0": "cannot remove" } } })
+      await button("Remove old versions (2)", dialog()).click()
+      await seen("0.9.0: cannot remove", dialog())
+      await seen("Removed 1 staged version(s).", dialog())
+      check(await button("Remove old versions (1)", dialog()).isEnabled(), "failed version can be retried")
+      equal((await calls("remove_version")).map((call) => call.version), ["0.9.0", "0.8.0"], "cleanup continues after a failure")
     },
     async "update checks show last checked and per-repository failures"() {
       await mock({ failures: { check_mod_updates: { active: "GitHub unavailable" } } })
@@ -624,7 +900,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
     problems.length = 0
     try {
       await page.setViewportSize({ width: 1400, height: 900 })
-      await page.goto(base)
+      await page.goto(base, { timeout: 15000 })
       page.setDefaultTimeout(4000)
       await button("Library").waitFor()
       await workflow()

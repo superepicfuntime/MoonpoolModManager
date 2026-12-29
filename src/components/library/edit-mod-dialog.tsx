@@ -1,7 +1,7 @@
 import { open } from "@tauri-apps/plugin-dialog"
 import { useEffect, useState, type RefObject } from "react"
 
-import { DependencyEditor } from "@/components/dependency-editor"
+import { DependencyEditor } from "@/components/lazy-dependency-editor"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
@@ -12,6 +12,7 @@ import { parseExclusions } from "@/lib/exclusions"
 import { getModEditData, saveModEdit, type CatalogMod, type DeploymentDestination, type ModEditData } from "@/lib/imports"
 import { cleanRepositoryInput } from "@/lib/github"
 import { ErrorNotice } from "@/components/error-notice"
+import { Notice } from "@/components/notice"
 import { automaticConfig, configFile, isManifest } from "@/lib/config-files"
 
 const selectClass = "h-8 rounded-lg border border-input bg-card px-2 text-xs"
@@ -24,12 +25,13 @@ type EditModDialogProps = {
   notice: string | null
   onBusy: (busy: boolean) => void
   onError: (error: string | null) => void
+  onDismissNotice: () => void
   onCheckUpdate: (mod: CatalogMod) => void
   onSaved: (previousId: string, mod: CatalogMod) => void
   onClose: () => void
 }
 
-export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError, onCheckUpdate, onSaved, onClose }: EditModDialogProps) {
+export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError, onDismissNotice, onCheckUpdate, onSaved, onClose }: EditModDialogProps) {
   const [id, setId] = useState(mod.id)
   const [name, setName] = useState(mod.name)
   const [repository, setRepository] = useState(mod.repository ?? "")
@@ -44,6 +46,7 @@ export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError
   const [dirtyDependencies, setDirtyDependencies] = useState<Set<string>>(new Set())
   const [destinations, setDestinations] = useState<Record<string, DeploymentDestination[]>>({})
   const [dirtyDestinations, setDirtyDestinations] = useState<Set<string>>(new Set())
+  const [failedSave, setFailedSave] = useState(false)
 
   // Mounted once per edited mod: saving a new ID must not reload the drafts.
   useEffect(() => {
@@ -86,7 +89,6 @@ export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError
   async function save() {
     if (!data) return
     onBusy(true)
-    onError(null)
     try {
       const saved = { ...mod, id: id.trim(), name: name.trim(), repository: cleanRepositoryInput(repository) || null, sourceUrl: manualLink.trim() || null }
       setRepository(saved.repository ?? "")
@@ -104,6 +106,7 @@ export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError
         destinations: Object.fromEntries([...dirtyDestinations].map((key) => [key, destinations[key] ?? []])),
         ...(mod.source === "folder" && nextFolder !== (data.folderPath ?? null) ? { folderPath: nextFolder } : {}),
       })
+      onError(null)
       const next: ModEditData = {
         versions: data.versions,
         dependencies: Object.fromEntries(Object.entries(dependencies).map(([key, value]) => [key, parseDependencies(value)])),
@@ -117,24 +120,42 @@ export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError
       setData(next)
       setDirtyDependencies(new Set())
       setDirtyDestinations(new Set())
+      setFailedSave(false)
       onSaved(mod.id, saved)
-    } catch (error) { onError(errorMessage(error)) } finally { onBusy(false) }
+    } catch (error) { setFailedSave(true); onError(errorMessage(error)) } finally { onBusy(false) }
+  }
+
+  function revert() {
+    if (!data) return
+    setId(mod.id)
+    setName(mod.name)
+    setRepository(mod.repository ?? "")
+    setManualLink(mod.sourceUrl ?? "")
+    setFolderPath(data.folderPath ?? "")
+    setStrategy(data.strategy ?? null)
+    setExclusions(data.exclusions.join("\n"))
+    setDependencies(Object.fromEntries(Object.entries(data.dependencies).map(([key, value]) => [key, formatDependencies(value)])))
+    setDestinations(data.destinations ?? {})
+    setDirtyDependencies(new Set())
+    setDirtyDestinations(new Set())
+    setFailedSave(false)
+    onError(null)
   }
 
   return <Modal open title={`Edit: ${mod.name}`} description="Edit mod details and sources. Staged versions are immutable." onClose={() => { if (!busy) onClose() }}>
     <div className="space-y-5">
-      {error && <ErrorNotice message={error} />}
-      {notice && <p role="status" className="text-sm text-theme-accent-soft">{notice}</p>}
-      <section className="space-y-2">
-        <p className="text-sm font-medium">Mod details</p>
+      {error && <ErrorNotice source="Edit Mod" modId={mod.id} message={error} onDismiss={() => { onError(null); setFailedSave(false) }} onRevert={failedSave ? revert : undefined} />}
+      {notice && <Notice message={notice} onDismiss={onDismissNotice} />}
+      <section id="edit-details" tabIndex={-1} aria-labelledby="edit-details-title" className="scroll-mt-12 space-y-2 outline-none focus-visible:ring-1 focus-visible:ring-theme-accent/50">
+        <h3 id="edit-details-title" className="text-sm font-semibold">Mod details</h3>
         <div className="grid gap-2 sm:grid-cols-2">
           <label className="space-y-1 text-xs">Display name<Input value={name} onChange={(event) => setName(event.target.value)} /></label>
           <label className="space-y-1 text-xs">Mod ID<Input value={id} onChange={(event) => setId(event.target.value)} /></label>
         </div>
         <p className="text-xs text-muted-foreground">Changing the ID moves the managed staging folder and updates dependency references. Version labels stay fixed.</p>
       </section>
-      <section className="space-y-3">
-        <p className="text-sm font-medium">Sources</p>
+      <section id="edit-sources" tabIndex={-1} aria-labelledby="edit-sources-title" className="scroll-mt-12 space-y-3 border-t border-white/8 pt-4 outline-none focus-visible:ring-1 focus-visible:ring-theme-accent/50">
+        <h3 id="edit-sources-title" className="text-sm font-semibold">Sources</h3>
         {mod.source === "folder" && <div className="space-y-1">
           <label className="text-xs" htmlFor="folder-source">Source folder</label>
           <div className="flex gap-2">
@@ -156,15 +177,17 @@ export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError
         </div>
         <p className="text-xs text-muted-foreground">Choose either a Git repository or a manual source URL. Clear one to use the other. Manual links do not enable automatic update checks.</p>
       </section>
-      <section className="space-y-2">
-        <p className="text-sm font-medium">Dependencies</p>
+      <section id="edit-dependencies" tabIndex={-1} aria-labelledby="edit-dependencies-title" className="scroll-mt-12 space-y-2 border-t border-white/8 pt-4 outline-none focus-visible:ring-1 focus-visible:ring-theme-accent/50">
+        <h3 id="edit-dependencies-title" className="text-sm font-semibold">Dependencies</h3>
+        <p className="text-xs text-muted-foreground">Choose a staged version to edit its requirements.</p>
         {loading ? <p role="status" className="text-xs text-muted-foreground">Loading edit details...</p> : <>
           <label className="flex items-center gap-2 text-xs">Staged version<select aria-label="Edit dependencies for version" value={version} onChange={(event) => { setVersion(event.target.value); onError(null) }} className={selectClass}>{data?.versions.map((item) => <option key={item.version} value={item.version}>{item.version}</option>)}</select></label>
           <DependencyEditor value={dependencies[version] ?? ""} onChange={changeDependencies} />
         </>}
       </section>
-      <section className="space-y-2">
-        <p className="text-sm font-medium">Deployment settings</p>
+      <section id="edit-deployment" tabIndex={-1} aria-labelledby="edit-deployment-title" className="scroll-mt-12 space-y-2 border-t border-white/8 pt-4 outline-none focus-visible:ring-1 focus-visible:ring-theme-accent/50">
+        <h3 id="edit-deployment-title" className="text-sm font-semibold">Deployment</h3>
+        <p className="text-xs text-muted-foreground">Set the strategy for this mod and edit destinations and configuration flags for the staged version selected above.</p>
         <label className="flex items-center gap-2 text-xs">Deployment strategy<select aria-label="Mod deployment strategy" value={strategy ?? ""} onChange={(event) => setStrategy(event.target.value || null)} className={selectClass}>
           <option value="">Inherit global setting</option>
           <option value="auto">Auto: hard link, then copy</option>
@@ -180,7 +203,7 @@ export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError
           </div>)}
         </div>
       </section>
-      <label className="block space-y-1 text-xs"><span>Mod exclusions (one glob per line)</span><textarea data-scroll-overlay="mod-exclusions" value={exclusions} disabled={loading} onChange={(event) => setExclusions(event.target.value)} placeholder="plugins/locales/**" className="min-h-20 w-full rounded-lg border border-input bg-card px-3 py-2 text-sm" /></label>
+      <section id="edit-exclusions" tabIndex={-1} aria-labelledby="edit-exclusions-title" className="scroll-mt-12 space-y-2 border-t border-white/8 pt-4 outline-none focus-visible:ring-1 focus-visible:ring-theme-accent/50"><h3 id="edit-exclusions-title" className="text-sm font-semibold">Exclusions</h3><label className="block space-y-1 text-xs"><span>Mod exclusions (one glob per line)</span><textarea data-scroll-overlay="mod-exclusions" value={exclusions} disabled={loading} onChange={(event) => setExclusions(event.target.value)} placeholder="plugins/locales/**" className="min-h-20 w-full rounded-lg border border-input bg-card px-3 py-2 text-sm" /></label></section>
       <div className="flex justify-end"><Button disabled={busy || !data || !id.trim() || !name.trim()} onClick={() => void save()}>{busy ? "Saving..." : "Save changes"}</Button></div>
     </div>
   </Modal>

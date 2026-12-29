@@ -438,6 +438,7 @@ mod tests {
                 name: "Sample".into(),
                 version: "1".into(),
                 dependencies: Vec::new(),
+                exclusions: None,
                 destinations: inspection
                     .files
                     .iter()

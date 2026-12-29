@@ -17,6 +17,22 @@ The interface is not a source of truth. Views call commands and show their
 results or errors. See [AGENTS.md](AGENTS.md) for contributor rules and
 [TODO.md](TODO.md) for the roadmap.
 
+Edit Mod and Settings group controls under labeled headings. Library version cleanup
+uses the existing individual removal command after a single UI confirmation,
+preserving the selected and enabled versions. Each operation remains individually
+rollback-safe; partial failures are reported and the remaining list is refreshed.
+
+`ErrorNotice` and `ErrorRecorder` persist UI failures to `error_history` through
+the catalog command; repeated occurrences within one minute are grouped. The
+Activity Errors panel reads this separately from successful history, and can
+clear it without clearing that history. Success notices expire after eight
+seconds or when the user changes views; errors remain until dismissal or a
+successful retry. `FeedbackHost` renders them outside the layout flow, inside
+the current modal when applicable; global feedback is anchored above Launch Game
+in the sidebar. Failed Settings and Edit Mod saves can revert to their last
+saved drafts without issuing another backend mutation. The sidebar tracks unread errors using a
+local cursor; opening Activity marks the latest recorded occurrence as read.
+
 ## Commands
 
 ```sh
@@ -81,7 +97,8 @@ folder contains:
 
 `Catalog::connect` applies migrations in a transaction, after backing up the
 database. To add one, create the SQL file in `core/migrations/`, apply it in
-`Catalog::migrate`, and raise `SCHEMA_VERSION`. These database backups live
+`Catalog::migrate`, and raise `SCHEMA_VERSION`. The current schema is 18; error
+history is stored in `error_history`. These database backups live
 beside the catalog; `backups/` in the staging folder contains game originals.
 
 ## Imports
@@ -105,6 +122,11 @@ version. `paths::config_for` applies overrides before automatic detection;
 manual choices are reused by import decisions. Configuration detection includes
 common config extensions and likely text names such as `rv_config.txt`, but
 excludes manifests and documentation examples. This behavior ships in 1.1.2.
+
+`Inspection.metadata` distinguishes absent fields from explicitly empty ones.
+Updates preserve previous dependency and exclusion choices when metadata omits
+them; bulk updates pause when declared metadata changes. Manifest destinations
+and configuration file patterns are validated before inspection completes. This behavior ships in 1.2.0.
 
 ## Deployment
 
@@ -199,8 +221,10 @@ format check, and lint on Windows. Dependabot proposes updates monthly.
 2. Add a `## <version>` section to `CHANGELOG.md`. It becomes the release notes.
    Preview them with `node scripts/release-notes.mjs v<version>`.
 3. Merge to `main`, then push a `v<version>` tag.
-4. `.github/workflows/release.yml` repeats the checks, builds and attests the
-   portable app, and creates a draft release.
+4. `.github/workflows/release.yml` builds and attests the portable app and
+   creates a draft release. The PR/main **Checks** workflow runs the full test
+   suite, formatting, and lint; tags do not repeat it. Release builds cache
+   their Rust release artifacts separately from CI's debug artifacts.
 5. Test the app from the draft, then publish it.
 
 The portable EXE is the only application artifact; releases also include the

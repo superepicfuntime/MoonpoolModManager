@@ -10,9 +10,22 @@ export type HistoryItem = {
 
 export type DashboardSummary = { mods: number; enabled: number; recent: HistoryItem[] }
 export type VersionInfo = { version: string; status: string; importedAt: string }
+export type ErrorHistoryItem = { id: number; modId: string | null; source: string; message: string; createdAt: string; lastSeenAt: string; occurrences: number }
 
 export function getHistory(modId: string | null = null): Promise<HistoryItem[]> {
   return command<HistoryItem[]>("get_history", { modId })
+}
+
+export function getErrors(): Promise<ErrorHistoryItem[]> {
+  return command<ErrorHistoryItem[]>("get_errors")
+}
+
+export function recordError(source: string, message: string, modId?: string): Promise<void> {
+  return command<void>("record_error", { source, message, modId: modId ?? null })
+}
+
+export function clearErrors(): Promise<void> {
+  return command<void>("clear_errors")
 }
 
 export function getDashboard(): Promise<DashboardSummary> {

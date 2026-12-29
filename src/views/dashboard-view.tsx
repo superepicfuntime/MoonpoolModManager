@@ -32,7 +32,7 @@ import type { ViewId } from "@/types"
 import type { PendingImport } from "@/types"
 import { checkVise, downloadVise, VISE_REPOSITORY } from "@/lib/vise"
 import { errorMessage } from "@/lib/errors"
-import { ErrorNotice } from "@/components/error-notice"
+import { ErrorNotice, ErrorRecorder } from "@/components/error-notice"
 
 type DashboardViewProps = {
   onNavigate: (view: ViewId) => void
@@ -88,7 +88,9 @@ export function DashboardView({ onNavigate, settings, updateCount, checkingUpdat
 
   return (
     <div className="space-y-6">
-      {error && <ErrorNotice message={error} />}
+      {error && <ErrorNotice source="Dashboard" message={error} onDismiss={() => setError(null)} />}
+      {updateError && !failedChecks.some(([, check]) => check.error === updateError) && <ErrorRecorder source="Updates" message={updateError} />}
+      {failedChecks.map(([id, check]) => <ErrorRecorder key={id} source="Updates" modId={id} message={check.error!} />)}
 
       <section className={showSetup ? "grid items-start gap-4 xl:grid-cols-[1.55fr_1fr]" : "grid gap-4"}>
         {showSetup && <Card className="overflow-hidden border-white/7 bg-card/70">

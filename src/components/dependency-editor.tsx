@@ -2,8 +2,9 @@ import { Plus, Trash2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { dependencyBounds, dependencyRange } from "@/lib/dependencies"
 
-type DependencyEditorProps = {
+export type DependencyEditorProps = {
   value: string
   onChange: (value: string) => void
 }
@@ -11,11 +12,13 @@ type DependencyEditorProps = {
 export function DependencyEditor({ value, onChange }: DependencyEditorProps) {
   const rows = value ? value.split("\n") : [""]
 
-  function update(index: number, field: "id" | "range", next: string) {
+  function update(index: number, field: "id" | "minimum" | "maximum" | "minOperator" | "maxOperator", next: string) {
     const updated = [...rows]
     const [id = "", ...range] = (updated[index] ?? "").split("|")
     const nextId = field === "id" ? next : id
-    const nextRange = field === "range" ? next : range.join("|")
+    const current = range.join("|")
+    const bounds = dependencyBounds(current)
+    const nextRange = field === "id" || (bounds.advanced && (field === "minOperator" || field === "maxOperator")) ? current : dependencyRange(field === "minimum" ? next : bounds.minimum, field === "maximum" ? next : bounds.maximum, field === "minOperator" ? next : bounds.minOperator, field === "maxOperator" ? next : bounds.maxOperator)
     updated[index] = nextId || nextRange ? `${nextId}|${nextRange}` : ""
     onChange(updated.join("\n"))
   }
@@ -23,9 +26,13 @@ export function DependencyEditor({ value, onChange }: DependencyEditorProps) {
   return <div className="space-y-2">
     {rows.map((row, index) => {
       const [id = "", ...range] = row.split("|")
-      return <div key={index} className="grid gap-2 md:grid-cols-[1fr_1fr_auto]">
+      const current = range.join("|")
+      const bounds = dependencyBounds(current)
+      const existing = bounds.advanced ? `Existing range: ${current}. Enter a minimum or maximum to replace it.` : undefined
+      return <div key={index} className="grid gap-2 md:grid-cols-[1fr_1fr_1fr_auto]">
         <Input aria-label={`Dependency ${index + 1} mod ID`} value={id} onChange={(event) => update(index, "id", event.target.value)} placeholder="example-mod" />
-        <Input aria-label={`Dependency ${index + 1} version range`} value={range.join("|")} onChange={(event) => update(index, "range", event.target.value)} placeholder=">=1.2.0 <2.0.0" />
+        <div className="flex gap-1"><select aria-label={`Dependency ${index + 1} minimum comparison`} value={bounds.minOperator} onChange={(event) => update(index, "minOperator", event.target.value)} className="h-8 rounded-lg border border-input bg-card px-1 text-xs"><option value=">=">&gt;=</option><option value=">">&gt;</option></select><Input aria-label={`Dependency ${index + 1} minimum version`} aria-description={existing} title={existing} value={bounds.minimum} onChange={(event) => update(index, "minimum", event.target.value)} placeholder="Minimum" /></div>
+        <div className="flex gap-1"><select aria-label={`Dependency ${index + 1} maximum comparison`} value={bounds.maxOperator} onChange={(event) => update(index, "maxOperator", event.target.value)} className="h-8 rounded-lg border border-input bg-card px-1 text-xs"><option value="<=">&lt;=</option><option value="<">&lt;</option></select><Input aria-label={`Dependency ${index + 1} maximum version`} aria-description={existing} title={existing} value={bounds.maximum} onChange={(event) => update(index, "maximum", event.target.value)} placeholder="Maximum" /></div>
         <Button type="button" variant="ghost" size="icon" aria-label={`Remove dependency ${index + 1}`} onClick={() => onChange(rows.filter((_, rowIndex) => rowIndex !== index).join("\n"))}><Trash2 /></Button>
       </div>
     })}

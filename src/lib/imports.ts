@@ -13,7 +13,10 @@ export type ImportFile = {
   optional: boolean
   autoExcluded: boolean
   exclusionReason: string | null
+  config?: boolean
 }
+
+export type ModMetadata = { dependencies?: Dependency[]; exclusions?: string[]; configFiles?: string[]; destinations?: Record<string, string> }
 
 export type Inspection = {
   token: string
@@ -26,6 +29,7 @@ export type Inspection = {
   files: ImportFile[]
   dependencies: Dependency[]
   loader: boolean
+  metadata?: ModMetadata | null
 }
 
 export type CatalogMod = {
@@ -55,6 +59,7 @@ export type StageRequest = {
   version: string
   destinations: Array<{ path: string; destination: string | null; exclude: boolean; configOverride?: boolean | null }>
   dependencies: Dependency[]
+  exclusions?: string[]
 }
 
 export type ImportDecision = { destination: string | null; exclude: boolean; configOverride?: boolean | null }

@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils"
 import { version } from "../../../package.json"
 import type { Settings } from "@/lib/settings"
 import type { ViewId } from "@/types"
+import { FeedbackSlot } from "@/components/feedback"
 
 const navigation = [
   { id: "dashboard", label: "Dashboard", icon: Gauge },
@@ -33,6 +34,7 @@ type AppSidebarProps = {
   updateCount: number
   checkingUpdates: boolean
   pendingDeployments: number
+  newErrors: number
   gameAvailable: boolean
   gameRunning: boolean
   launching: boolean
@@ -46,6 +48,7 @@ export function AppSidebar({
   updateCount,
   checkingUpdates,
   pendingDeployments,
+  newErrors,
   gameAvailable,
   gameRunning,
   launching,
@@ -72,6 +75,9 @@ export function AppSidebar({
               variant="ghost"
               size="lg"
               aria-current={isActive ? "page" : undefined}
+              aria-label={id === "activity" ? "Activity" : undefined}
+              aria-describedby={id === "activity" && newErrors ? "activity-errors-description" : undefined}
+              title={id === "activity" && newErrors ? `${newErrors} new error${newErrors === 1 ? "" : "s"}` : undefined}
               className={cn(
                 "h-10 w-full justify-start gap-3 px-3 text-muted-foreground",
                 isActive &&
@@ -81,13 +87,14 @@ export function AppSidebar({
             >
               <Icon className={cn("size-4", isActive && "text-theme-accent")} />
               {label}
+              {id === "activity" && newErrors > 0 && <><span aria-hidden="true" className="ml-auto grid min-w-5 place-items-center rounded-full bg-destructive/20 px-1 text-xs text-destructive">{newErrors > 99 ? "99+" : newErrors}</span><span id="activity-errors-description" className="sr-only">{newErrors} new error{newErrors === 1 ? "" : "s"}</span></>}
             </Button>
           )
         })}
       </nav>
 
       <div className="mt-auto px-2">
-        <Button variant="outline" className="mb-4 h-16 w-full justify-start gap-3 rounded-xl border-white/7 bg-white/[0.025] px-3 text-sm hover:bg-white/[0.045]" disabled={!gameAvailable || launching || gameRunning} title={gameRunning ? "The game is already running" : gameAvailable ? "Launch GTA VI" : "Configure a game executable in Settings"} onClick={onLaunch}><Play className="size-6 text-theme-accent" />{gameRunning ? "Game Running" : launching ? "Launching..." : "Launch Game"}</Button>
+        <div className="relative"><FeedbackSlot /><Button variant="outline" className="mb-4 h-16 w-full justify-start gap-3 rounded-xl border-white/7 bg-white/[0.025] px-3 text-sm hover:bg-white/[0.045]" disabled={!gameAvailable || launching || gameRunning} title={gameRunning ? "The game is already running" : gameAvailable ? "Launch GTA VI" : "Configure a game executable in Settings"} onClick={onLaunch}><Play className="size-6 text-theme-accent" />{gameRunning ? "Game Running" : launching ? "Launching..." : "Launch Game"}</Button></div>
         <Separator className="mb-4 bg-white/6" />
         <button
           className="w-full rounded-xl border border-white/7 bg-white/[0.025] p-3 text-left transition-colors hover:bg-white/[0.045]"

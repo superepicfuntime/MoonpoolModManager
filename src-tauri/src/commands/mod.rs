@@ -17,7 +17,7 @@ use crate::core::git_sources::GitClient;
 use crate::core::github::GithubClient;
 use crate::core::github::{Release, UpdateResult};
 use crate::core::github_auth::{self, GithubAuthStatus};
-use crate::core::history::{DashboardSummary, HistoryItem, VersionInfo};
+use crate::core::history::{DashboardSummary, ErrorHistoryItem, HistoryItem, VersionInfo};
 use crate::core::import::{CatalogMod, ImportDecision, Inspection, SourceKind, StageRequest};
 use crate::core::launch::{GameLaunch, GameLaunchSettings};
 use crate::core::settings::Settings;
@@ -397,6 +397,28 @@ pub fn get_history(
     mod_id: Option<String>,
 ) -> Result<Vec<HistoryItem>, CommandError> {
     with_catalog(&state, |catalog| catalog.history(mod_id))
+}
+
+#[tauri::command(async)]
+pub fn record_error(
+    state: State<'_, CatalogState>,
+    source: String,
+    message: String,
+    mod_id: Option<String>,
+) -> Result<(), CommandError> {
+    with_catalog(&state, |catalog| {
+        catalog.record_error(source, message, mod_id)
+    })
+}
+
+#[tauri::command(async)]
+pub fn get_errors(state: State<'_, CatalogState>) -> Result<Vec<ErrorHistoryItem>, CommandError> {
+    with_catalog(&state, Catalog::errors)
+}
+
+#[tauri::command(async)]
+pub fn clear_errors(state: State<'_, CatalogState>) -> Result<(), CommandError> {
+    with_catalog(&state, Catalog::clear_errors)
 }
 
 #[tauri::command(async)]
