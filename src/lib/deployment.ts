@@ -15,6 +15,7 @@ export type PlanFile = {
   remove: boolean
   excluded: boolean
   changed?: boolean
+  automatic?: boolean
 }
 
 export type DeploymentPlan = { modId: string; version: string; files: PlanFile[]; warnings: DependencyWarning[]; directories?: string[] }

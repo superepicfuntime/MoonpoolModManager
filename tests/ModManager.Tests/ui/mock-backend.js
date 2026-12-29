@@ -113,7 +113,7 @@
     save_mod_edit: ({ edit }) => { Object.assign(find(edit.modId), { id: edit.id, name: edit.name, repository: edit.repository, sourceUrl: edit.sourceUrl }) },
     inspect_import: ({ path, source }) => ({ token: "token", source, originalName: path.split("\\").pop(), sourcePath: path, id: "new-mod", name: "New Mod", version: state.inspectionVersion, loader: false, dependencies: [], metadata: state.inspectionMetadata, files: state.inspectionFiles ?? [
       { path: "plugins/new.asi", destination: "plugins/new.asi", suggestedDestination: null, size: 10, sha256: "a", metadata: false, optional: false, autoExcluded: false, exclusionReason: null },
-      { path: "docs/readme.txt", destination: null, suggestedDestination: null, size: 5, sha256: "b", metadata: false, optional: true, autoExcluded: true, exclusionReason: "documentation" },
+      { path: "docs/readme.txt", destination: null, suggestedDestination: null, size: 5, sha256: "b", metadata: false, optional: true, autoExcluded: true, automatic: true, exclusionReason: "documentation" },
     ] }),
     inspect_loader: ({ path }) => ({ token: "loader-token", source: "archive", originalName: path.split("\\").pop(), sourcePath: path, id: "vise", name: "VISE", version: state.loaderVersion, loader: true, dependencies: [], metadata: null, files: [{ path: "xinput1_4.dll", destination: "xinput1_4.dll", suggestedDestination: null, size: 10, sha256: "a", metadata: false, optional: false, autoExcluded: false, exclusionReason: null }] }),
     get_import_decisions: () => ({}),

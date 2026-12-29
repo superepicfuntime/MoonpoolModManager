@@ -110,17 +110,58 @@ pub(super) fn matching_pattern(
 pub(super) fn automatic(path: &str) -> Option<&'static str> {
     let lower = path.replace('\\', "/").to_ascii_lowercase();
     let parts = lower.split('/').collect::<Vec<_>>();
+    let name = parts.last().copied().unwrap_or_default();
+    if asset(name) {
+        return None;
+    }
+    if matches!(
+        name.rsplit('.').next(),
+        Some("cmd" | "bat" | "ps1" | "vbs" | "wsf")
+    ) || matches!(name.rsplit('.').next(), Some("sh" | "py" | "js"))
+        && ["install", "installer", "setup", "uninstall", "uninstaller"]
+            .iter()
+            .any(|word| {
+                let stem = name.split('.').next().unwrap_or_default();
+                stem == *word
+                    || stem.starts_with(&format!("{word}-"))
+                    || stem.starts_with(&format!("{word}_"))
+            })
+    {
+        return Some("installation script");
+    }
     if parts
         .iter()
         .any(|part| matches!(*part, ".git" | ".github" | "__macosx" | "docs" | "examples"))
     {
         return Some("documentation or repository metadata");
     }
-    let name = parts.last().copied().unwrap_or_default();
+    let stem = name.split('.').next().unwrap_or_default();
     if matches!(name, "thumbs.db" | ".ds_store")
-        || name.starts_with("readme")
-        || name.starts_with("license")
-        || name.starts_with("changelog")
+        || [
+            "readme",
+            "license",
+            "licence",
+            "changelog",
+            "changes",
+            "third-party",
+            "third_party",
+            "thirdparty",
+            "notice",
+            "notices",
+            "contributing",
+            "authors",
+            "credits",
+            "security",
+            "code_of_conduct",
+            "code-of-conduct",
+        ]
+        .iter()
+        .any(|word| {
+            stem == *word
+                || stem.starts_with(&format!("{word}-"))
+                || stem.starts_with(&format!("{word}_"))
+        })
+        || name.starts_with("third-party-notices")
         || name.ends_with(".sha256")
         || name.ends_with(".bak")
         || name.ends_with(".tmp")
@@ -128,6 +169,71 @@ pub(super) fn automatic(path: &str) -> Option<&'static str> {
         return Some("backup, checksum, or documentation file");
     }
     None
+}
+
+pub(super) fn asset(name: &str) -> bool {
+    matches!(
+        name.rsplit('.').next(),
+        Some(
+            "png"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "webp"
+                | "svg"
+                | "ico"
+                | "bmp"
+                | "tif"
+                | "tiff"
+                | "dds"
+                | "tga"
+                | "hdr"
+                | "exr"
+                | "ktx"
+                | "ktx2"
+                | "fbx"
+                | "obj"
+                | "mtl"
+                | "gltf"
+                | "glb"
+                | "dae"
+                | "blend"
+                | "3ds"
+                | "stl"
+                | "ply"
+                | "mdl"
+                | "mesh"
+                | "ydr"
+                | "ytd"
+                | "yft"
+                | "ybn"
+                | "ytyp"
+                | "ypt"
+                | "wav"
+                | "wave"
+                | "mp3"
+                | "ogg"
+                | "oga"
+                | "flac"
+                | "aac"
+                | "m4a"
+                | "wma"
+                | "opus"
+                | "aif"
+                | "aiff"
+                | "bank"
+                | "wem"
+                | "mp4"
+                | "webm"
+                | "mov"
+                | "avi"
+                | "mkv"
+                | "ttf"
+                | "otf"
+                | "woff"
+                | "woff2"
+        )
+    )
 }
 
 pub(super) fn patterns(
@@ -209,5 +315,35 @@ mod tests {
         assert!(automatic("__MACOSX/._file").is_some());
         assert!(automatic("plugins/config.ini").is_none());
         assert!(automatic("scripts/main.luau").is_none());
+    }
+
+    #[test]
+    fn installation_scripts_and_documentation_are_excluded_but_assets_are_not() {
+        for path in [
+            "install.cmd",
+            "wrapper/SETUP.BAT",
+            "scripts/install.ps1",
+            "setup.sh",
+            "wrapper/THIRD-PARTY-NOTICES.md",
+            "LICENSE.txt",
+            "CHANGELOG.md",
+            "README",
+            "docs/guide.txt",
+        ] {
+            assert!(automatic(path).is_some(), "{path}");
+        }
+        for path in [
+            "assets/logo.png",
+            "docs/screenshot.jpg",
+            "examples/model.glb",
+            "assets/sound.ogg",
+            "plugins/textures/skin.dds",
+            "scripts/main.luau",
+            "scripts/install-data.json",
+            "plugins/config.ini",
+            "assets/readme.png",
+        ] {
+            assert!(automatic(path).is_none(), "{path}");
+        }
     }
 }

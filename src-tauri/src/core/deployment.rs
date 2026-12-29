@@ -67,6 +67,8 @@ pub struct PlanFile {
     pub excluded: bool,
     #[serde(default)]
     pub changed: bool,
+    #[serde(default)]
+    pub automatic: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -218,6 +220,7 @@ impl Catalog {
                     remove: false,
                     excluded: true,
                     changed: false,
+                    automatic: false,
                 });
                 continue;
             }
@@ -247,8 +250,9 @@ impl Catalog {
             } else {
                 true
             };
-            let automatic = if !record.explicit {
-                super::exclusions::automatic(&record.destination)
+            let automatic = if !record.explicit && !record.exclusion_override {
+                super::exclusions::automatic(&record.relative)
+                    .or_else(|| super::exclusions::automatic(&record.destination))
             } else {
                 None
             };
@@ -300,6 +304,7 @@ impl Catalog {
                 remove,
                 excluded,
                 changed: if excluded { remove } else { changed },
+                automatic: automatic.is_some(),
             });
         }
         for stale in stale_owned(&connection, &mod_id)? {
@@ -321,6 +326,7 @@ impl Catalog {
                         remove: true,
                         excluded: false,
                         changed: true,
+                        automatic: false,
                     });
                     continue;
                 }
@@ -346,6 +352,7 @@ impl Catalog {
                 remove: true,
                 excluded: false,
                 changed: true,
+                automatic: false,
             });
         }
         let loader = connection

@@ -71,7 +71,12 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for tests and architecture.
   traversal, encrypted archives, and multipart RAR files are rejected.
 - Known folders such as `plugins/` and `scripts/` are mapped automatically.
   Documentation and other non-runtime files are excluded unless you choose a
-  destination for them.
+  destination for them. Installation scripts (`.cmd`, `.bat`, `.ps1`, and
+  recognized setup scripts) and documentation such as README, LICENSE,
+  THIRD-PARTY and CHANGELOG files are hidden by default; use **Show
+  automatically excluded files** to inspect or explicitly include them.
+  Image, model, sound, and other asset files are kept even in documentation
+  folders unless an explicit exclusion applies.
 - Staged versions are read-only and never change. Updates reuse your earlier
   destinations and exclusions. If a staged file is changed outside Moonpool,
   **Review / reset staging** can restore it only from a matching known-good copy.

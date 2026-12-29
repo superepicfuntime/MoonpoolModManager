@@ -2,11 +2,17 @@ import type { ImportFile } from "./imports"
 
 export function importDirectories(files: ImportFile[]): string[] {
   const directories = new Set<string>()
-  for (const file of files) {
+  for (const file of files.filter((file) => !file.automatic)) {
     const parts = file.path.split("/")
     for (let index = 1; index < parts.length; index++) directories.add(parts.slice(0, index).join("/"))
   }
+
   return [...directories].sort((a, b) => a.localeCompare(b))
+}
+
+export function visibleImportFile(file: ImportFile, showExcluded: boolean, showAutomatic: boolean, files: Record<string, boolean>, directories: Record<string, boolean>): boolean {
+  if (file.automatic && !showAutomatic) return files[file.path] === false || directoryOverride(file.path, directories) === false || Boolean(file.destination)
+  return (showExcluded && !file.automatic) || showAutomatic && file.automatic || (!importFileExcluded(file, files, directories) && (!file.optional || files[file.path] === false || directoryOverride(file.path, directories) === false))
 }
 
 export function directoryOverride(path: string, overrides: Record<string, boolean>): boolean | undefined {

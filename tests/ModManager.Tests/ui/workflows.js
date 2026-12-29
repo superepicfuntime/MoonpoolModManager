@@ -568,6 +568,28 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal((await calls("discard_import")).length, 1, "discarded reviews")
       equal((await calls("stage_import"))[0].request.destinations.map((item) => item.destination), ["plugins/new.asi", null], "destinations")
     },
+    async "automatic exclusions stay hidden unless revealed and explicit overrides remain visible"() {
+      await button("Add Mod", page.getByRole("navigation")).click()
+      await mock({ picked: "D:\\mods\\new", inspectionFiles: [
+        { path: "plugins/mod.asi", destination: "plugins/mod.asi", suggestedDestination: null, size: 10, sha256: "a", metadata: false, optional: false, autoExcluded: false, exclusionReason: null },
+        { path: "install.cmd", destination: null, suggestedDestination: null, size: 5, sha256: "b", metadata: false, optional: true, autoExcluded: true, automatic: true, exclusionReason: "installation script" },
+        { path: "docs/logo.png", destination: "docs/logo.png", suggestedDestination: null, size: 5, sha256: "c", metadata: false, optional: false, autoExcluded: false, exclusionReason: null },
+        { path: "manual.txt", destination: null, suggestedDestination: null, size: 5, sha256: "d", metadata: false, optional: true, autoExcluded: true, automatic: false, exclusionReason: "manual glob" },
+      ] })
+      await page.getByRole("button", { name: /Local folder/ }).click()
+      await button("Choose folder").click()
+      await seen("plugins/mod.asi")
+      await seen("docs/logo.png")
+      equal(await page.getByText("install.cmd", { exact: true }).count(), 0, "automatic script is hidden")
+      await button("Show automatically excluded files (1)").click()
+      await seen("install.cmd")
+      const file = page.locator('[data-scroll-overlay="import-files"] > div').filter({ hasText: "install.cmd" })
+      await file.getByRole("checkbox", { name: "Exclude", exact: true }).uncheck()
+      await button("Hide automatically excluded files (1)").click()
+      await seen("install.cmd")
+      await button("Show excluded files (1)").click()
+      await seen("manual.txt")
+    },
     async "config detection and manual overrides are available in import review"() {
       await button("Add Mod", page.getByRole("navigation")).click()
       await mock({ picked: "D:\\mods\\new", inspectionFiles: [
