@@ -5,7 +5,6 @@ import { AppTopbar } from "@/components/layout/app-topbar"
 import { AddModView } from "@/views/add-mod-view"
 import { DashboardView } from "@/views/dashboard-view"
 import { LibraryView, type DeployTarget } from "@/views/library-view"
-import { SettingsView } from "@/views/settings-view"
 import { getGameLaunch, getSettings, getSetupAttention, launchGame, saveGameLaunch, saveSettings, type GameLaunch, type GameLaunchSettings, type Settings } from "@/lib/settings"
 import type { PendingImport, ViewId } from "@/types"
 import { classifyImportPath, folderHasChanges, getFolderUpdates, listMods, type FolderUpdate } from "@/lib/imports"
@@ -23,6 +22,7 @@ import { latestError, readErrorCursor, unreadErrors } from "@/lib/error-attentio
 
 const ActivityView = lazy(() => import("@/views/activity-view").then((module) => ({ default: module.ActivityView })))
 const SetupWizard = lazy(() => import("@/components/setup-wizard").then((module) => ({ default: module.SetupWizard })))
+const SettingsView = lazy(() => import("@/views/settings-view").then((module) => ({ default: module.SettingsView })))
 
 function App() {
   const appUpdate = useAppUpdate()
@@ -240,13 +240,13 @@ function App() {
               <ErrorNotice source={activeView === "settings" ? "Settings" : "Application"} message={error} onDismiss={() => { setError(null); setFolderError(null) }} className="mb-6" />
             )}
             {visited.has("dashboard") && (
-              <div hidden={activeView !== "dashboard"}><DashboardView onNavigate={navigate} settings={settings} setupAttention={setupAttention} viseUpdate={["newer","manual"].includes(updates[loaderId]?.comparison ?? "")} viseVersion={updates[loaderId]?.release?.tag ?? null} updateCount={Object.values(updates).filter((update) => update.comparison === "newer" || update.comparison === "manual").length + folderUpdateCount} checkingUpdates={checkingUpdates} updateError={updateError} updateChecks={updateChecks} onCheckUpdates={() => { void refreshUpdates(); void appUpdate.check() }} onUpdateChecks={() => void refreshUpdateChecks()} loading={loading} onOpenImport={(pending) => { setPendingImport(pending); navigate("add-mod") }} revision={catalogRevision} /></div>
+              <div hidden={activeView !== "dashboard"}><DashboardView onNavigate={navigate} settings={settings} setupAttention={setupAttention} viseUpdate={["newer","manual"].includes(updates[loaderId]?.comparison ?? "")} viseVersion={updates[loaderId]?.release?.tag ?? null} updateCount={Object.values(updates).filter((update) => update.comparison === "newer" || update.comparison === "manual").length + folderUpdateCount} checkingUpdates={checkingUpdates} updateError={updateError} updateChecks={updateChecks} onCheckUpdates={() => { void refreshUpdates(); void appUpdate.check() }} onUpdateChecks={() => void refreshUpdateChecks()} onCatalogChange={() => void refreshCatalogUpdates()} loading={loading} revision={catalogRevision} /></div>
             )}
             {visited.has("library") && <div hidden={activeView !== "library"}><LibraryView onOpenImport={(pending) => { setPendingImport(pending); navigate("add-mod") }} updates={updates} updateChecks={updateChecks} folderChanges={folderChanges} onFolderChanges={setFolderChanges} onUpdatesChecked={(results) => { setUpdates((current) => ({ ...current, ...results })); void refreshUpdateChecks() }} onUpdateChecks={() => void refreshUpdateChecks()} onCheckAppUpdates={() => void appUpdate.check()} onCatalogChange={() => void refreshCatalogUpdates("library")} revision={libraryRevision} searchRequest={librarySearchRequest} deployTarget={deployTarget} /></div>}
             {activeView === "add-mod" && <AddModView stagingConfigured={Boolean(settings.stagingPath)} onSettings={() => navigate("settings")} onStaged={() => navigate("library")} onDeploy={(modId, version) => { navigate("library"); setDeployTarget((current) => ({ modId, version, request: (current?.request ?? 0) + 1 })) }} onCatalogChange={() => void refreshCatalogUpdates("external")} pendingImport={pendingImport} onPendingConsumed={consumePending} />}
             {visited.has("activity") && <div hidden={activeView !== "activity"}><Suspense fallback={<p role="status" className="text-sm text-muted-foreground">Loading activity...</p>}><ActivityView revision={catalogRevision} /></Suspense></div>}
             {visited.has("settings") && (
-              <div hidden={activeView !== "settings"}><SettingsView settings={settings} onSave={persistSettings} folderError={wizard ? null : folderError} onDismissFolderError={() => { setFolderError(null); setError(null) }} saving={saving} loading={loading} onOpenImport={(pending) => { setPendingImport(pending); navigate("add-mod") }} onOpenWizard={() => setWizard(true)} gameLaunch={gameLaunch} onSaveGameLaunch={persistGameLaunch} onCatalogChange={() => void refreshCatalogUpdates()} onUpdateChecks={() => void refreshUpdateChecks()} revision={catalogRevision} appUpdate={appUpdate} /></div>
+              <div hidden={activeView !== "settings"}><Suspense fallback={<p role="status" className="text-sm text-muted-foreground">Loading settings...</p>}><SettingsView settings={settings} onSave={persistSettings} folderError={wizard ? null : folderError} onDismissFolderError={() => { setFolderError(null); setError(null) }} saving={saving} loading={loading} onOpenWizard={() => setWizard(true)} gameLaunch={gameLaunch} onSaveGameLaunch={persistGameLaunch} onCatalogChange={() => void refreshCatalogUpdates()} onUpdateChecks={() => void refreshUpdateChecks()} revision={catalogRevision} appUpdate={appUpdate} /></Suspense></div>
             )}
           </main>
         </div>

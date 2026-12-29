@@ -1,4 +1,4 @@
-import { command } from "@/lib/settings"
+import { command } from "./settings.ts"
 
 export type ReleaseAsset = { id: number; name: string; url: string; size: number; supported: boolean; reason: string | null }
 export type Release = { tag: string; name: string; url: string; assets: ReleaseAsset[]; prerelease?: boolean }
@@ -35,6 +35,15 @@ export function updateCheckLabel(check: UpdateCheck | undefined): string {
   if (!check) return "Never checked"
   const date = new Date(check.checkedAt)
   return `Last checked: ${Number.isNaN(date.getTime()) ? check.checkedAt : date.toLocaleString()}`
+}
+
+export function shortUpdateCheckLabel(check: UpdateCheck | undefined): string {
+  if (!check) return "Never checked"
+  const date = new Date(check.checkedAt)
+  if (Number.isNaN(date.getTime())) return `Last checked: ${check.checkedAt}`
+  const today = new Date()
+  const sameDay = date.toDateString() === today.toDateString()
+  return `Last checked: ${sameDay ? date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : date.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`
 }
 
 export function downloadGithub(repository: string, assetId: number, filename: string): Promise<string> {

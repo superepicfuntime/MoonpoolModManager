@@ -6,13 +6,14 @@ import type { Release, ReleaseAsset } from "@/lib/github"
 type GithubReleaseProps = {
   release: Release
   busy: boolean
+  preferred?: ReleaseAsset
   onDownload: (asset: ReleaseAsset) => void
 }
 
-export function GithubRelease({ release, busy, onDownload }: GithubReleaseProps) {
+export function GithubRelease({ release, busy, preferred, onDownload }: GithubReleaseProps) {
   const supported = release.assets.filter((asset) => asset.supported)
   const [selectedId, setSelectedId] = useState<number | null>(null)
-  const selected = preferredReleaseAsset(supported, selectedId)
+  const selected = preferredReleaseAsset(supported, selectedId) ?? preferred
   return <div className="space-y-3">
     <div><p className="text-sm font-medium">{release.name || release.tag}</p><p className="text-xs text-muted-foreground">Tag: {release.tag}. Nothing is staged until you review it.</p></div>
     {supported.length === 0 && <p className="text-sm text-muted-foreground">This release has no supported .zip, .vmod, .7z, or .rar assets.</p>}

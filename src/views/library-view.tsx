@@ -11,7 +11,9 @@ import { discardImport, folderHasChanges, getFolderUpdates, getImportDecisions, 
 import { applyDeployment, disableMod, getOwnershipConflicts, getStagingIssues, planDeployment, resetStaging, verifyDeployments, type DeploymentPlan, type DeploymentResult, type OwnershipConflict, type Resolution, type StagingIssue } from "@/lib/deployment"
 import { getVersions, removeVersion, type VersionInfo } from "@/lib/history"
 import { removableVersions, removeOldVersions } from "@/lib/version-cleanup"
-import { checkModUpdates, downloadGithub, listModReleases, sourceLabel, type Release, type UpdateCheck, type UpdateResult } from "@/lib/github"
+import { checkModUpdates, downloadGithub, listModReleases, sourceLabel, type Release, type ReleaseAsset, type UpdateCheck, type UpdateResult } from "@/lib/github"
+import { viseAsset } from "@/lib/vise"
+import { stageVise } from "@/lib/vise-update"
 import { GithubRelease } from "@/components/github-release"
 import type { PendingImport } from "@/types"
 import { dependencyIssueLabel, getDependencies, getDependencyIssues, setDependencies, type DependencySuggestion, type DependencyWarning } from "@/lib/dependencies"
@@ -498,6 +500,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
   function openUpdate(mod: CatalogMod) {
     const result = updates[mod.id]
     if (!result?.release) { void checkUpdate(mod); return }
+    if (mod.loader && viseAsset(result.release)) { void updateVise(mod, result.release); return }
     setSourceMod(mod)
     setUpdate(result)
     setReleases(result.release ? [result.release] : [])
@@ -506,6 +509,17 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
     setPlan(null)
     setVersionMod(null)
     setEditingMod(null)
+  }
+
+  async function updateVise(mod: CatalogMod, release: Release, selected?: ReleaseAsset) {
+    setBusy(true)
+    setError(null)
+    try {
+      const result = await stageVise(release, mod, selected)
+      setNotice(`Staged VISE ${result.version}. Deploy it from Library when ready.`)
+      setSourceMod(null)
+      await recheck()
+    } catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
   }
 
   async function loadReleases(modId: string, include: boolean) {
@@ -562,8 +576,9 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
       } catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
   }
 
-  async function downloadUpdate(asset: { id: number; name: string }) {
+  async function downloadUpdate(asset: ReleaseAsset) {
       if (!update?.release || !sourceMod) { setError("Select an update before downloading."); return }
+      if (sourceMod.loader) { await updateVise(sourceMod, update.release, asset); return }
       setSourceMod(null)
       onOpenImport({ asset, modId: sourceMod.id, name: sourceMod.name, repository: update.repository, version: update.release.tag, loader: sourceMod.loader })
   }

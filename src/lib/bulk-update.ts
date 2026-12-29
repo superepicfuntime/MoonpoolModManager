@@ -5,6 +5,7 @@ import type { UpdateResult } from "./github"
 import type { CatalogMod, ImportDecision, Inspection, StageRequest } from "./imports"
 import { importVersion } from "./versions.ts"
 import { metadataChanges, type PreviousMetadata } from "./metadata.ts"
+import { viseAsset } from "./vise.ts"
 
 export type UpdateTarget = { mod: CatalogMod; update: UpdateResult }
 export type UpdateProgress = { status: "running" | "staged" | "failed"; detail: string }
@@ -20,10 +21,10 @@ export type UpdateOperations = {
 }
 
 /** Stages one update with the mod's earlier choices, or throws if it needs a decision. */
-export async function stageUpdate({ mod, update }: UpdateTarget, operations: UpdateOperations): Promise<CatalogMod> {
+export async function stageUpdate({ mod, update }: UpdateTarget, operations: UpdateOperations, selectedAsset?: import("./github").ReleaseAsset): Promise<CatalogMod> {
   const release = update.release
   if (!release) throw new Error("No release was found.")
-  const asset = preferredReleaseAsset(release.assets, null)
+  const asset = selectedAsset ?? (mod.loader ? viseAsset(release) : preferredReleaseAsset(release.assets, null))
   if (!asset) throw new Error(release.assets.some((item) => item.supported) ? "This release has several packages. Review it to choose one." : "This release has no supported package.")
   const inspection = await resolvePendingImport({ asset, repository: update.repository, version: release.tag, loader: mod.loader }, operations)
   try {

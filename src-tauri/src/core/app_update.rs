@@ -16,6 +16,8 @@ use super::github::{GithubClient, ReleaseAsset};
 
 pub const REPOSITORY: &str = "superepicfuntime/MoonpoolModManager";
 const HELPER: &str = "--moonpool-finish-update";
+const READY: &str = "--moonpool-update-ready";
+const STABLE_EXECUTABLE: &str = "Moonpool.exe";
 const MAX_CHECKSUMS: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,11 +61,19 @@ impl Updater {
         if version <= current || !version.pre.is_empty() || !version.build.is_empty() {
             return Ok(None);
         }
-        let name = format!("Moonpool_{version}_x64-portable.exe");
         let asset = release
             .assets
             .iter()
-            .find(|asset| asset.name == name && asset.size > 0 && asset.size <= 256 * 1024 * 1024)
+            .find(|asset| {
+                asset.name == STABLE_EXECUTABLE && asset.size > 0 && asset.size <= 256 * 1024 * 1024
+            })
+            .or_else(|| {
+                release.assets.iter().find(|asset| {
+                    asset.name == legacy_executable(&version)
+                        && asset.size > 0
+                        && asset.size <= 256 * 1024 * 1024
+                })
+            })
             .ok_or_else(|| {
                 error("the release does not contain a supported Windows x64 portable executable")
             })?;
@@ -88,7 +98,8 @@ impl Updater {
         if version <= current
             || !version.pre.is_empty()
             || !version.build.is_empty()
-            || update.asset.name != format!("Moonpool_{version}_x64-portable.exe")
+            || (update.asset.name != STABLE_EXECUTABLE
+                && update.asset.name != legacy_executable(&version))
             || update.checksums.name != "SHA256SUMS.txt"
             || update.asset.size == 0
             || update.asset.size > 256 * 1024 * 1024
@@ -171,6 +182,9 @@ impl Updater {
             .ok_or_else(|| error("the application folder is unavailable"))?;
         let backup = parent.join(format!(".moonpool-backup-{}.exe", Uuid::new_v4()));
         let staged = parent.join(format!(".moonpool-update-{}.exe", Uuid::new_v4()));
+        let ready = self
+            .directory
+            .join(format!("launch-{}.ready", Uuid::new_v4()));
         let mut target = File::create_new(&staged)?;
         let mut source = File::open(&prepared.path)?;
         if let Err(error) = std::io::copy(&mut source, &mut target) {
@@ -199,6 +213,7 @@ impl Updater {
         }
         let failure = self.directory.join("last-error.txt");
         let _ = fs::remove_file(&failure);
+        fs::write(&ready, format!("pending\n{}", backup.display()))?;
         let mut command = Command::new(&helper);
         command
             .arg(HELPER)
@@ -206,6 +221,7 @@ impl Updater {
             .arg(&staged)
             .arg(&backup)
             .arg(&failure)
+            .arg(&ready)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -217,6 +233,7 @@ impl Updater {
         if let Err(error) = command.spawn() {
             let _ = fs::remove_dir_all(helper.parent().unwrap());
             let _ = fs::remove_file(&staged);
+            let _ = fs::remove_file(&ready);
             return Err(error.into());
         }
         Ok(())
@@ -263,6 +280,85 @@ impl Updater {
         }
         Ok(())
     }
+
+    pub fn confirm_launch(&self) -> Result<(), CoreError> {
+        let Some(path) = std::env::args_os()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .windows(2)
+            .find_map(|args| (args[0] == READY).then(|| PathBuf::from(&args[1])))
+        else {
+            if let Ok(current) = std::env::current_exe() {
+                cleanup_confirmed_backups(&self.directory, &current)?;
+            }
+            return Ok(());
+        };
+        if !valid_marker(&self.directory, &path) {
+            return Err(error("invalid Moonpool update confirmation path"));
+        }
+        let pending = fs::read_to_string(&path)?;
+        let backup = pending
+            .strip_prefix("pending\n")
+            .ok_or_else(|| error("the Moonpool update confirmation was not pending"))?;
+        fs::write(
+            path,
+            format!("ready\n{backup}\n{}", env!("CARGO_PKG_VERSION")),
+        )?;
+        Ok(())
+    }
+}
+
+fn legacy_executable(version: &Version) -> String {
+    format!("Moonpool_{version}_x64-portable.exe")
+}
+
+fn valid_marker(directory: &Path, path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    let id = name
+        .strip_prefix("launch-")
+        .and_then(|name| name.strip_suffix(".ready"));
+    path.parent() == Some(directory) && id.is_some_and(|id| Uuid::parse_str(id).is_ok())
+}
+
+fn cleanup_confirmed_backups(directory: &Path, current: &Path) -> Result<(), CoreError> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let path = entry?.path();
+        if !valid_marker(directory, &path) {
+            continue;
+        }
+        let content = fs::read_to_string(&path)?;
+        let Some(backup) = content
+            .strip_prefix("ready\n")
+            .and_then(|value| value.lines().next())
+        else {
+            continue;
+        };
+        let backup = Path::new(backup);
+        let name = backup
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        let id = name
+            .strip_prefix(".moonpool-backup-")
+            .and_then(|name| name.strip_suffix(".exe"));
+        if backup.parent() != current.parent() || id.is_none_or(|id| Uuid::parse_str(id).is_err()) {
+            continue;
+        }
+        if fs::symlink_metadata(backup).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+            continue;
+        }
+        remove_backup(backup)?;
+        fs::remove_file(path)?;
+    }
+    Ok(())
 }
 
 fn remove_download(path: &Path) {
@@ -312,15 +408,53 @@ pub fn helper_requested() -> bool {
 
 pub fn finish() -> Result<(), CoreError> {
     let arguments: Vec<_> = std::env::args_os().skip(2).collect();
-    if arguments.len() != 4 {
+    if arguments.len() != 5 {
         return Err(error("invalid update helper arguments"));
     }
     let current = PathBuf::from(&arguments[0]);
     let staged = PathBuf::from(&arguments[1]);
     let backup = PathBuf::from(&arguments[2]);
     let failure = PathBuf::from(&arguments[3]);
-    if let Err(error) = replace(&current, &staged, &backup) {
-        if let Ok(mut file) = File::create(&failure) {
+    let ready = PathBuf::from(&arguments[4]);
+    finish_update(
+        &current,
+        &staged,
+        &backup,
+        (&failure, &ready),
+        |current, ready| {
+            let mut command = Command::new(current);
+            command.arg(READY).arg(ready);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x00000008);
+            }
+            command.spawn().map_err(CoreError::from)
+        },
+        |child| {
+            child
+                .try_wait()
+                .map(|status| status.is_none())
+                .map_err(CoreError::from)
+        },
+        |child| {
+            let _ = child.kill();
+        },
+    )
+}
+
+fn finish_update<T>(
+    current: &Path,
+    staged: &Path,
+    backup: &Path,
+    state: (&Path, &Path),
+    launch: impl FnOnce(&Path, &Path) -> Result<T, CoreError>,
+    mut running: impl FnMut(&mut T) -> Result<bool, CoreError>,
+    abort: impl FnOnce(&mut T),
+) -> Result<(), CoreError> {
+    let (failure, ready) = state;
+    if let Err(error) = replace(current, staged, backup) {
+        if let Ok(mut file) = File::create(failure) {
             let _ = writeln!(
                 file,
                 "Moonpool could not replace the portable app: {error}. {} Close other running copies and retry, or download the release manually.",
@@ -332,24 +466,72 @@ pub fn finish() -> Result<(), CoreError> {
             );
         }
         if !backup.exists() {
-            let _ = fs::remove_file(&staged);
+            let _ = fs::remove_file(staged);
         }
-        let _ = Command::new(&current).spawn();
+        let _ = Command::new(current).spawn();
         return Err(error);
     }
-    if let Err(error) = Command::new(&current).spawn() {
+    let result = (|| {
+        let mut child = launch(current, ready)?;
+        let started = Instant::now();
+        loop {
+            if fs::read_to_string(ready).is_ok_and(|content| content.starts_with("ready\n")) {
+                break;
+            }
+            if !running(&mut child)? {
+                return Err(error("the updated application exited before it was ready"));
+            }
+            if started.elapsed() >= Duration::from_secs(30) {
+                abort(&mut child);
+                return Err(error("the updated application did not become ready"));
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
         if let Err(rollback) =
-            fs::rename(&current, &staged).and_then(|()| fs::rename(&backup, &current))
+            fs::rename(current, staged).and_then(|()| fs::rename(backup, current))
         {
             return Err(error_message(format!(
                 "{error}; could not restore the previous version: {rollback}"
             )));
         }
-        return Err(error.into());
+        let _ = fs::write(
+            failure,
+            format!("Moonpool restored the previous version: {error}"),
+        );
+        let _ = fs::remove_file(ready);
+        let _ = Command::new(current).spawn();
+        return Err(error);
     }
-    let _ = fs::remove_file(backup);
+    if let Err(error) = remove_backup(backup) {
+        let _ = fs::write(
+            failure,
+            format!(
+                "Moonpool launched, but could not remove the previous executable at {}: {error}",
+                backup.display()
+            ),
+        );
+        return Err(error);
+    }
     let _ = fs::remove_file(staged);
+    let _ = fs::remove_file(ready);
     Ok(())
+}
+
+fn remove_backup(backup: &Path) -> Result<(), CoreError> {
+    let started = Instant::now();
+    loop {
+        match fs::remove_file(backup) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) if started.elapsed() < Duration::from_secs(5) => {
+                thread::sleep(Duration::from_millis(200))
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 fn error_message(value: String) -> CoreError {
@@ -416,12 +598,100 @@ mod tests {
     }
 
     #[test]
+    fn removes_backup_only_after_the_replacement_confirms_launch() {
+        let directory = tempfile::tempdir().unwrap();
+        let current = directory.path().join("Moonpool.exe");
+        let staged = directory.path().join("staged.exe");
+        let backup = directory
+            .path()
+            .join(format!(".moonpool-backup-{}.exe", Uuid::new_v4()));
+        let failure = directory.path().join("failure.txt");
+        let ready = directory.path().join("launch.ready");
+        fs::write(&current, b"old").unwrap();
+        fs::write(&staged, b"new").unwrap();
+        let mut checked = 0;
+        finish_update(
+            &current,
+            &staged,
+            &backup,
+            (&failure, &ready),
+            |_, ready| {
+                assert_eq!(fs::read(&backup).unwrap(), b"old");
+                fs::write(ready, "pending").unwrap();
+                Ok(())
+            },
+            |_| {
+                checked += 1;
+                if checked == 2 {
+                    fs::write(&ready, "ready\nbackup").unwrap();
+                }
+                Ok(true)
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(checked, 2);
+        assert_eq!(fs::read(&current).unwrap(), b"new");
+        assert!(!backup.exists());
+        assert!(!ready.exists());
+    }
+
+    #[test]
+    fn restores_the_previous_executable_when_the_replacement_exits_before_ready() {
+        let directory = tempfile::tempdir().unwrap();
+        let current = directory.path().join("Moonpool.exe");
+        let staged = directory.path().join("staged.exe");
+        let backup = directory.path().join("backup.exe");
+        let failure = directory.path().join("failure.txt");
+        let ready = directory.path().join("launch.ready");
+        fs::write(&current, b"old").unwrap();
+        fs::write(&staged, b"new").unwrap();
+        let error = finish_update(
+            &current,
+            &staged,
+            &backup,
+            (&failure, &ready),
+            |_, _| Ok(()),
+            |_| Ok(false),
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("exited before it was ready"));
+        assert_eq!(fs::read(&current).unwrap(), b"old");
+        assert_eq!(fs::read(&staged).unwrap(), b"new");
+        assert!(!backup.exists());
+        assert!(fs::read_to_string(failure).unwrap().contains("restored"));
+    }
+
+    #[test]
+    fn cleans_only_confirmed_backups_beside_the_current_executable() {
+        let directory = tempfile::tempdir().unwrap();
+        let updates = directory.path().join("updates");
+        fs::create_dir(&updates).unwrap();
+        let current = directory.path().join("Moonpool.exe");
+        let backup = directory
+            .path()
+            .join(format!(".moonpool-backup-{}.exe", Uuid::new_v4()));
+        let unrelated = directory
+            .path()
+            .join(format!(".moonpool-backup-{}.exe", Uuid::new_v4()));
+        fs::write(&backup, b"old").unwrap();
+        fs::write(&unrelated, b"unrelated").unwrap();
+        let ready = updates.join(format!("launch-{}.ready", Uuid::new_v4()));
+        fs::write(&ready, format!("ready\n{}", backup.display())).unwrap();
+        cleanup_confirmed_backups(&updates, &current).unwrap();
+        assert!(!backup.exists());
+        assert!(!ready.exists());
+        assert!(unrelated.exists());
+    }
+
+    #[test]
     fn checks_release_assets_and_rejects_a_bad_download_hash() {
         let directory = tempfile::tempdir().unwrap();
         let updater = Updater::new(directory.path().join("updates"));
         let mut server = mockito::Server::new();
         let version = "99.0.0";
-        let filename = format!("Moonpool_{version}_x64-portable.exe");
+        let filename = STABLE_EXECUTABLE;
         let sums = format!("{}  {filename}", "0".repeat(64));
         let release = serde_json::json!({
             "tag_name": format!("v{version}"), "name": "Moonpool", "html_url": "https://github.com/superepicfuntime/MoonpoolModManager/releases/tag/v99.0.0", "prerelease": false,
@@ -483,5 +753,45 @@ mod tests {
         assert!(updater.prepared.lock().unwrap().is_some());
         sums_mock.assert();
         executable.assert();
+    }
+
+    #[test]
+    fn prefers_the_stable_executable_and_accepts_legacy_releases() {
+        let directory = tempfile::tempdir().unwrap();
+        let updater = Updater::new(directory.path().join("updates"));
+        let mut server = mockito::Server::new();
+        let version = "99.0.0";
+        let legacy = legacy_executable(&Version::parse(version).unwrap());
+        let release = serde_json::json!({
+            "tag_name": format!("v{version}"), "name": "Moonpool", "html_url": "https://github.com/superepicfuntime/MoonpoolModManager/releases", "prerelease": false,
+            "assets": [
+                {"id": 1, "name": legacy, "browser_download_url": "https://github.com/owner/repo/legacy.exe", "size": 3},
+                {"id": 2, "name": STABLE_EXECUTABLE, "browser_download_url": "https://github.com/owner/repo/Moonpool.exe", "size": 3},
+                {"id": 3, "name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/owner/repo/SHA256SUMS.txt", "size": 3}
+            ]
+        });
+        let endpoint = "/repos/superepicfuntime/MoonpoolModManager/releases/latest";
+        let latest = server
+            .mock("GET", endpoint)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(release.to_string())
+            .create();
+        let client = GithubClient::with_base(&format!("{}/", server.url()), None).unwrap();
+        assert_eq!(
+            updater.check(&client).unwrap().unwrap().asset.name,
+            STABLE_EXECUTABLE
+        );
+        latest.assert();
+        let mut legacy_release = release;
+        legacy_release["assets"].as_array_mut().unwrap().remove(1);
+        let latest = server
+            .mock("GET", endpoint)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(legacy_release.to_string())
+            .create();
+        assert_eq!(updater.check(&client).unwrap().unwrap().asset.name, legacy);
+        latest.assert();
     }
 }

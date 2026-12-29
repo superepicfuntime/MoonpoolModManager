@@ -20,10 +20,11 @@ import {
 import { Input } from "@/components/ui/input"
 import { exportCatalog, exportConfiguration, getStrategy, importCatalog, importConfiguration, openLogs, setStrategy, type DeploymentStrategy, type GameLaunch, type GameLaunchSettings, type Settings } from "@/lib/settings"
 import { getExclusions, parseExclusions, setExclusions } from "@/lib/exclusions"
-import { githubAuthStatus, githubLogin, githubLogout, type GithubAuthStatus, type Release } from "@/lib/github"
-import { checkVise, downloadVise } from "@/lib/vise"
+import { githubAuthStatus, githubLogin, githubLogout, type GithubAuthStatus, type Release, type ReleaseAsset } from "@/lib/github"
+import { checkVise, viseAsset } from "@/lib/vise"
+import { stageVise } from "@/lib/vise-update"
+import { GithubRelease } from "@/components/github-release"
 import { listMods, statusLabel, type CatalogMod } from "@/lib/imports"
-import type { PendingImport } from "@/types"
 import { errorMessage } from "@/lib/errors"
 import { AppUpdateCard, type AppUpdateState } from "@/components/app-update"
 import { ErrorNotice } from "@/components/error-notice"
@@ -36,7 +37,6 @@ type SettingsViewProps = {
   onDismissFolderError: () => void
   saving: boolean
   loading: boolean
-  onOpenImport: (pending: PendingImport) => void
   onOpenWizard: () => void
   gameLaunch: GameLaunch | null
   onSaveGameLaunch: (settings: GameLaunchSettings) => Promise<void>
@@ -46,7 +46,7 @@ type SettingsViewProps = {
   appUpdate: AppUpdateState
 }
 
-export function SettingsView({ settings, onSave, folderError, onDismissFolderError, saving, loading, onOpenImport, onOpenWizard, gameLaunch, onSaveGameLaunch, onCatalogChange, onUpdateChecks, revision = 0, appUpdate }: SettingsViewProps) {
+export function SettingsView({ settings, onSave, folderError, onDismissFolderError, saving, loading, onOpenWizard, gameLaunch, onSaveGameLaunch, onCatalogChange, onUpdateChecks, revision = 0, appUpdate }: SettingsViewProps) {
   const [stagingPath, setStagingPath] = useState(settings.stagingPath ?? "")
   const [gamePath, setGamePath] = useState(settings.gamePath ?? "")
   const [pickerError, setPickerError] = useState<string | null>(null)
@@ -57,6 +57,7 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
   const [loader, setLoader] = useState<CatalogMod | null>(null)
   const [loaderRelease, setLoaderRelease] = useState<Release | null>(null)
   const [loaderBusy, setLoaderBusy] = useState(false)
+  const [chooseLoaderAsset, setChooseLoaderAsset] = useState(false)
   const [strategy, setStrategyValue] = useState<DeploymentStrategy>("auto")
   const [savedStrategy, setSavedStrategy] = useState<DeploymentStrategy>("auto")
   const [strategyMessage, setStrategyMessage] = useState<string | null>(null)
@@ -239,13 +240,18 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
     } catch (error) { setPickerError(errorMessage(error)) } finally { setLoaderBusy(false); onUpdateChecks() }
   }
 
-  async function downloadLoader() {
+  async function downloadLoader(selected?: ReleaseAsset) {
     if (!loaderRelease) return
     setLoaderBusy(true)
     clearPickerError()
     try {
-      const path = await downloadVise(loaderRelease)
-      onOpenImport({ path, modId: loader?.id ?? "vise", name: loader?.name ?? "VISE", repository: "letilav0/VISE", version: loaderRelease.tag, loader: true })
+      if (!selected && !viseAsset(loaderRelease)) { setChooseLoaderAsset(true); return }
+      const result = await stageVise(loaderRelease, loader, selected)
+      setLoader(result)
+      setLoaderRelease(null)
+      setChooseLoaderAsset(false)
+      onCatalogChange()
+      setConfigurationMessage(`Staged VISE ${result.version}. Deploy it from Library when ready.`)
     } catch (error) { setPickerError(errorMessage(error)) } finally { setLoaderBusy(false) }
   }
 
@@ -344,7 +350,7 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
       </SettingsSection>
       <SettingsSection id="settings-mods" title="Mods & updates" description="Check for Moonpool and native mod loader releases.">
       <AppUpdateCard state={appUpdate} settings />
-      <Card size="sm" className="border-white/7 bg-card/70"><CardContent className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-sm font-medium">Native Mod Loader · VISE</p><p className="text-xs text-muted-foreground">{loader ? `${loader.version} · ${statusLabel(loader.status)}` : "Not staged"}</p></div><div className="flex gap-2"><Button size="sm" variant="outline" disabled={loaderBusy} onClick={() => void checkLoader()}>{loaderBusy ? "Checking..." : "Check Release"}</Button>{loaderRelease && <Button size="sm" disabled={loaderBusy || !settings.stagingPath} onClick={() => void downloadLoader()} className="bg-theme-accent text-theme-accent-foreground">Download & Review {loaderRelease.tag}</Button>}</div></CardContent></Card>
+      <Card size="sm" className="border-white/7 bg-card/70"><CardContent className="space-y-3"><div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-sm font-medium">Native Mod Loader · VISE</p><p className="text-xs text-muted-foreground">{loader ? `${loader.version} · ${statusLabel(loader.status)}` : "Not staged"}</p></div><div className="flex gap-2"><Button size="sm" variant="outline" disabled={loaderBusy} onClick={() => void checkLoader()}>{loaderBusy ? "Checking..." : "Check Release"}</Button>{loaderRelease && <><Button size="sm" disabled={loaderBusy || !settings.stagingPath} onClick={() => void downloadLoader()} className="bg-theme-accent text-theme-accent-foreground">{viseAsset(loaderRelease) ? loader ? `Update VISE ${loaderRelease.tag}` : `Install VISE ${loaderRelease.tag}` : "Choose asset"}</Button>{loaderRelease.assets.filter((asset) => asset.supported).length > 1 && <Button size="sm" variant="outline" onClick={() => setChooseLoaderAsset((current) => !current)}>{chooseLoaderAsset ? "Hide assets" : "Choose another asset"}</Button>}</>}</div></div>{loaderRelease && (chooseLoaderAsset || !viseAsset(loaderRelease)) && <GithubRelease release={loaderRelease} preferred={viseAsset(loaderRelease)} busy={loaderBusy} onDownload={(asset) => void downloadLoader(asset)} />}</CardContent></Card>
       </SettingsSection>
       <SettingsSection id="settings-integrations" title="Integrations" description="Connect to GitHub for private repositories and higher API limits.">
       <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>GitHub Authentication</CardTitle><CardDescription>Use your system GitHub CLI account for private repositories and higher API limits.</CardDescription></CardHeader><CardContent className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-sm font-medium">{githubAuth?.authenticated ? githubAuth.login ? `Signed in as ${githubAuth.login}` : "Signed in through the environment" : !githubAuth ? "Checking GitHub CLI..." : githubAuth.available ? "Not signed in" : "GitHub CLI not detected"}</p><p className="text-xs text-muted-foreground">{!githubAuth || githubAuth.available ? "Sign-in opens your browser; credentials are managed by GitHub CLI." : "Install GitHub CLI (gh) to use system sign-in."}</p></div><div className="flex gap-2">{githubAuth?.authenticated && githubAuth.source !== "environment" ? <Button variant="outline" disabled={authBusy} onClick={() => void signOutGithub()}>Sign Out</Button> : <Button variant="outline" disabled={authBusy || !githubAuth?.available || githubAuth.authenticated} onClick={() => void authenticateGithub()}>{authBusy ? "Waiting for browser..." : "Sign In with GitHub"}</Button>}</div></CardContent></Card>

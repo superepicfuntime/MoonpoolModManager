@@ -45,12 +45,18 @@ impl Catalog {
                 continue;
             };
             let path_value = PathBuf::from(&path);
+            let mut existing =
+                connection.prepare("SELECT version FROM mod_versions WHERE mod_id=?1")?;
+            let versions = existing
+                .query_map([&id], |row| row.get::<_, String>(0))?
+                .collect::<Result<HashSet<_>, _>>()?;
+            drop(existing);
             let mut update = FolderUpdate {
                 path,
                 changed: Vec::new(),
                 added: Vec::new(),
                 removed: Vec::new(),
-                suggested_version: suggested_version(&version),
+                suggested_version: suggested_version(&version, &versions),
                 error: None,
             };
             match compare(&connection, &id, version_id, &path_value) {
@@ -221,20 +227,27 @@ fn compare(
     })
 }
 
-fn suggested_version(version: &str) -> Option<String> {
+fn suggested_version(version: &str, existing: &HashSet<String>) -> Option<String> {
     if let Ok(mut parsed) = semver::Version::parse(version.trim_start_matches(['v', 'V'])) {
-        if !parsed.pre.is_empty() || !parsed.build.is_empty() {
-            return None;
+        parsed.pre = semver::Prerelease::EMPTY;
+        parsed.build = semver::BuildMetadata::EMPTY;
+        loop {
+            parsed.patch = parsed.patch.checked_add(1)?;
+            let candidate = parsed.to_string();
+            if !existing.contains(&candidate) && !existing.contains(&format!("v{candidate}")) {
+                return Some(candidate);
+            }
         }
-        parsed.patch = parsed.patch.checked_add(1)?;
-        return Some(parsed.to_string());
     }
     if version.bytes().all(|byte| byte.is_ascii_digit()) {
-        return version
-            .parse::<u64>()
-            .ok()?
-            .checked_add(1)
-            .map(|next| next.to_string());
+        let mut value = version.parse::<u64>().ok()?;
+        loop {
+            value = value.checked_add(1)?;
+            let candidate = value.to_string();
+            if !existing.contains(&candidate) {
+                return Some(candidate);
+            }
+        }
     }
     None
 }
@@ -303,6 +316,19 @@ mod tests {
         assert_eq!(
             catalog.folder_updates().unwrap()["sample"].removed,
             ["plugins/a.asi"]
+        );
+    }
+
+    #[test]
+    fn suggests_the_next_unused_patch_version() {
+        let versions = HashSet::from(["1.0.0".into(), "1.0.1".into(), "v1.0.2".into()]);
+        assert_eq!(
+            suggested_version("1.0.0", &versions).as_deref(),
+            Some("1.0.3")
+        );
+        assert_eq!(
+            suggested_version("1.0.0-rc1", &HashSet::new()).as_deref(),
+            Some("1.0.1")
         );
     }
 

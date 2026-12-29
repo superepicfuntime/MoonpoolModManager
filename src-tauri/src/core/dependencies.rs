@@ -356,7 +356,7 @@ pub(super) fn parse_metadata(value: &Value) -> Result<Vec<Dependency>, CoreError
     Ok(dependencies)
 }
 
-fn bounds(min: Option<&str>, max: Option<&str>) -> Option<String> {
+pub(super) fn bounds(min: Option<&str>, max: Option<&str>) -> Option<String> {
     match (min, max) {
         (Some(min), Some(max)) => Some(format!(">={min}, <={max}")),
         (Some(min), None) => Some(format!(">={min}")),

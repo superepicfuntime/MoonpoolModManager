@@ -251,7 +251,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Settings").click()
       await button("Check for Moonpool updates").click()
       await seen("Moonpool is up to date.")
-      await mock({ appUpdate: { version: "9.0.0", url: "https://github.com/superepicfuntime/MoonpoolModManager/releases/tag/v9.0.0", asset: { id: 1, name: "Moonpool_9.0.0_x64-portable.exe", size: 100 }, checksums: { id: 2, name: "SHA256SUMS.txt", size: 70 } } })
+      await mock({ appUpdate: { version: "9.0.0", url: "https://github.com/superepicfuntime/MoonpoolModManager/releases/tag/v9.0.0", asset: { id: 1, name: "Moonpool.exe", size: 100 }, checksums: { id: 2, name: "SHA256SUMS.txt", size: 70 } } })
       await button("Check for Moonpool updates").click()
       await seen("Moonpool 9.0.0 is available")
       await mock({ failures: { download_app_update: "checksum mismatch" } })
@@ -490,6 +490,56 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Check Updates").click()
       await page.waitForFunction((count) => window.__MOCK__.calls.filter((call) => call.name === "check_app_update").length > count, libraryBefore)
     },
+    async "dashboard shows a short last check inside the Updates card"() {
+      await mock({ checks: { active: { checkedAt: new Date().toISOString(), error: null } } })
+      await button("Check updates").click()
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-slot="card"]')].some((card) => card.textContent.includes("Updates") && card.textContent.includes("Last checked:")))
+      const card = page.locator('[data-slot="card"]').filter({ has: page.getByText("Updates", { exact: true }) })
+      check(await card.getByText(/Last checked: \d/).isVisible(), "short timestamp is in Updates")
+      check(await card.getByText(/Last checked:/).getAttribute("title").then((title) => title.includes("Last checked:")), "full timestamp remains available")
+    },
+    async "folder review increments a duplicate parsed version"() {
+      await mock({ inspectionVersion: "1.0.0", versionLists: { folder: [{ version: "1.0.0", status: "enabled", importedAt: "2026-01-01" }, { version: "1.0.1", status: "staged", importedAt: "2026-01-02" }] } })
+      await library()
+      await button("Review source changes", row("Folder Mod")).click()
+      await seen("Review folder")
+      equal(await page.getByRole("textbox", { name: "Version", exact: true }).inputValue(), "1.0.2", "duplicate parsed version and existing patch are skipped")
+    },
+    async "explicit VISE updates stage the Windows asset without review"() {
+      const release = { tag: "v2.0.0", name: "VISE 2", url: "https://github.com/letilav0/VISE/releases/v2.0.0", prerelease: false, assets: [{ id: 10, name: "VISE v2.0.0 for Windows.zip", url: "https://github.com/letilav0/VISE/windows.zip", size: 10, supported: true, reason: null }, { id: 11, name: "VISE v2.0.0 for Linux.zip", url: "https://github.com/letilav0/VISE/linux.zip", size: 10, supported: true, reason: null }] }
+      await mock({ repositoryRelease: release })
+      await button("Install VISE").click()
+      await seen("Staged VISE 2.0.0. Deploy it from Library when ready.")
+      equal((await calls("stage_import"))[0].request.id, "vise", "VISE staged directly")
+      equal((await calls("download_git"))[0].assetId, 10, "Windows asset selected")
+      equal(await dialog().count(), 0, "no review dialog")
+    },
+    async "Library VISE updates stage directly only when explicitly requested"() {
+      const release = { tag: "v2.0.0", name: "VISE 2", url: "https://github.com/letilav0/VISE/releases/v2.0.0", prerelease: false, assets: [{ id: 10, name: "VISE v2.0.0 for Windows.zip", url: "https://github.com/letilav0/VISE/windows.zip", size: 10, supported: true, reason: null }] }
+      await page.evaluate((release) => {
+        window.__MOCK__.mods.push({ id: "vise", name: "VISE", version: "1.0.0", source: "archive", status: "enabled", repository: null, sourceUrl: null, addedAt: "2026-01-01", loader: true })
+        window.__MOCK__.updates.vise = { repository: "letilav0/VISE", release, comparison: "newer" }
+        window.__MOCK__.repositoryRelease = release
+      }, release)
+      await button("Check updates").click()
+      await library()
+      equal(await calls("stage_import"), [], "checking does not stage automatically")
+      await button("Update to v2.0.0", row("VISE")).click()
+      await seen("Staged VISE 2.0.0. Deploy it from Library when ready.")
+      equal((await calls("stage_import"))[0].request.id, "vise", "explicit update stages directly")
+    },
+    async "VISE remembers an explicitly selected asset for future updates"() {
+      const release = { tag: "v2.0.0", name: "VISE 2", url: "https://github.com/letilav0/VISE/releases/v2.0.0", prerelease: false, assets: [{ id: 10, name: "VISE v2.0.0 for Windows.zip", url: "https://github.com/letilav0/VISE/windows.zip", size: 10, supported: true, reason: null }, { id: 11, name: "VISE v2.0.0 custom Windows.zip", url: "https://github.com/letilav0/VISE/custom.zip", size: 10, supported: true, reason: null }] }
+      await mock({ repositoryRelease: release })
+      await button("Settings").click()
+      await button("Check Release").click()
+      await button("Choose another asset").click()
+      await page.getByRole("button", { name: /custom Windows/ }).click()
+      await button("Download & Review").click()
+      await seen("Staged VISE 2.0.0. Deploy it from Library when ready.")
+      equal(await page.evaluate(() => localStorage.getItem("modmanager.vise-asset")), "vise {version} custom windows.zip", "asset pattern remembered")
+      equal((await calls("download_git"))[0].assetId, 11, "explicit asset used")
+    },
     async "update review rereads metadata and shows changed dependencies and exclusions"() {
       await mock({ inspectionMetadata: { dependencies: [{ id: "new-base", range: ">=2.0.0" }], exclusions: ["docs/**"] }, editDependencies: { active: { "1.0.0": [{ id: "old-base", range: null }] } }, editExclusions: { active: ["old/**"] } })
       await library()
@@ -587,6 +637,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal(await dialog().getByRole("navigation").count(), 0, "no edit section shortcuts")
       await button("Close", dialog()).click()
       await button("Settings").click()
+      await page.getByRole("heading", { name: "Folders", exact: true }).waitFor()
       for (const name of ["Folders", "Launch", "Deployment", "Mods & updates", "Integrations", "Backup & restore", "Troubleshooting"]) check(await page.getByRole("heading", { name }).isVisible(), `settings section ${name}`)
       equal(await page.getByRole("heading", { name: "Folders & launch" }).count(), 0, "combined folders and launch header removed")
       equal(await page.getByRole("navigation", { name: "Settings sections" }).count(), 0, "no settings section shortcuts")

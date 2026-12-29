@@ -22,7 +22,8 @@ import { cn } from "@/lib/utils"
 import { discardImport, getImportDecisions, getModEditData, inspectImport, inspectLoader, listMods, stageImport, type CatalogMod, type Inspection, type SourceKind } from "@/lib/imports"
 import { Input } from "@/components/ui/input"
 import { GithubRelease } from "@/components/github-release"
-import { importVersion } from "@/lib/versions"
+import { folderVersion, importVersion } from "@/lib/versions"
+import { getVersions } from "@/lib/history"
 import { checkRepository, cleanRepositoryInput, downloadGithub, setRepository, type Release, type ReleaseAsset } from "@/lib/github"
 import type { PendingImport } from "@/types"
 import { formatDependencies, parseDependencies } from "@/lib/dependencies"
@@ -172,7 +173,10 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       setInspection(result)
       setId(pendingImport.modId ?? result.id ?? "")
       setName(pendingImport.name ?? result.name ?? "")
-      setVersion(pendingImport.source === "folder" ? result.version && result.version !== pendingImport.currentVersion ? result.version : pendingImport.version : importVersion(result.version, pendingImport.version))
+      if (pendingImport.source === "folder") {
+        const versions = pendingImport.modId ? (await getVersions(pendingImport.modId)).map((item) => item.version) : []
+        setVersion(folderVersion(result.version, pendingImport.currentVersion, pendingImport.version, versions))
+      } else setVersion(importVersion(result.version, pendingImport.version))
       if (pendingImport.source) setSource(pendingImport.source)
       await applyDecisions(result, pendingImport.modId ?? result.id)
       setExcludedDirs({})

@@ -144,6 +144,13 @@ pub fn run() {
             commands::get_exclusions,
             commands::set_exclusions
         ])
-        .run(context)
-        .expect("error while running tauri application");
+        .build(context)
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Ready)
+                && let Err(error) = app.state::<core::app_update::Updater>().confirm_launch()
+            {
+                log::warn!("could not confirm Moonpool update launch: {error}");
+            }
+        });
 }
