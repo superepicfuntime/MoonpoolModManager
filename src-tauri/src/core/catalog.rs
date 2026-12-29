@@ -24,7 +24,8 @@ const MOD_LOADER: &str = include_str!("migrations/014_mod_loader.sql");
 const JOURNAL_PROGRESS: &str = include_str!("migrations/015_journal_progress.sql");
 const UPDATE_CHECKS: &str = include_str!("migrations/016_update_checks.sql");
 const CONFIG_OVERRIDES: &str = include_str!("migrations/017_config_overrides.sql");
-const SCHEMA_VERSION: i64 = 17;
+const ERROR_HISTORY: &str = include_str!("migrations/018_error_history.sql");
+const SCHEMA_VERSION: i64 = 18;
 static MAINTENANCE: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
@@ -171,6 +172,10 @@ impl Catalog {
         if version < 17 {
             transaction.execute_batch(CONFIG_OVERRIDES)?;
             transaction.pragma_update(None, "user_version", 17)?;
+        }
+        if version < 18 {
+            transaction.execute_batch(ERROR_HISTORY)?;
+            transaction.pragma_update(None, "user_version", 18)?;
         }
         transaction.commit()?;
         Ok(())
@@ -411,6 +416,7 @@ mod tests {
         connection
             .execute("ALTER TABLE version_files DROP COLUMN config_override", [])
             .unwrap();
+        connection.execute("DROP TABLE error_history", []).unwrap();
         connection.pragma_update(None, "user_version", 13).unwrap();
         drop(connection);
         migration.connect().unwrap();
@@ -492,6 +498,7 @@ mod tests {
         connection
             .execute("ALTER TABLE version_files DROP COLUMN config_override", [])
             .unwrap();
+        connection.execute("DROP TABLE error_history", []).unwrap();
         connection.pragma_update(None, "user_version", 10).unwrap();
         drop(connection);
         let connection = catalog.connect().unwrap();

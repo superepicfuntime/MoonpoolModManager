@@ -1,11 +1,14 @@
-import { Clock3 } from "lucide-react"
+import { CircleAlert, Clock3 } from "lucide-react"
 import { useEffect, useState } from "react"
+import { ask } from "@tauri-apps/plugin-dialog"
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { actionLabel, getHistory, historyTime, type HistoryItem } from "@/lib/history"
+import { Button } from "@/components/ui/button"
+import { actionLabel, clearErrors, getErrors, getHistory, historyTime, type ErrorHistoryItem, type HistoryItem } from "@/lib/history"
 import { listMods, type CatalogMod } from "@/lib/imports"
 import { errorMessage } from "@/lib/errors"
 import { ErrorNotice } from "@/components/error-notice"
+import { errorGuidance } from "@/lib/error-guidance"
 
 export function ActivityView({ revision = 0 }: { revision?: number }) {
   const [items, setItems] = useState<HistoryItem[]>([])
@@ -14,6 +17,11 @@ export function ActivityView({ revision = 0 }: { revision?: number }) {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [knownIds, setKnownIds] = useState<string[]>([])
+  const [errors, setErrors] = useState<ErrorHistoryItem[]>([])
+  const [errorHistoryError, setErrorHistoryError] = useState<string | null>(null)
+  const [loadingErrors, setLoadingErrors] = useState(true)
+  const [clearing, setClearing] = useState(false)
+  const [expandedErrors, setExpandedErrors] = useState<Record<number, boolean>>({})
 
   useEffect(() => {
     listMods().then(setMods).catch((error: unknown) => setError(errorMessage(error)))
@@ -26,8 +34,46 @@ export function ActivityView({ revision = 0 }: { revision?: number }) {
     return () => { active = false }
   }, [modId, revision])
 
+  useEffect(() => {
+    let active = true
+    setLoadingErrors(true)
+    const refresh = () => { getErrors().then((result) => { if (active) { setErrors(result); setErrorHistoryError(null) } }).catch((error: unknown) => { if (active) setErrorHistoryError(errorMessage(error)) }).finally(() => { if (active) setLoadingErrors(false) }) }
+    refresh()
+    window.addEventListener("moonpool:errors", refresh)
+    window.addEventListener("focus", refresh)
+    return () => { active = false; window.removeEventListener("moonpool:errors", refresh); window.removeEventListener("focus", refresh) }
+  }, [revision])
+
+  async function clear() {
+    try {
+      if (!await ask("Clear the saved error history? This does not change your mods or clear successful activity.", { title: "Clear error history?", kind: "warning", okLabel: "Clear errors", cancelLabel: "Cancel" })) return
+      setClearing(true)
+      await clearErrors()
+      setErrors([])
+      setExpandedErrors({})
+      setErrorHistoryError(null)
+      window.dispatchEvent(new Event("moonpool:errors"))
+    } catch (error) { setErrorHistoryError(errorMessage(error)) } finally { setClearing(false) }
+  }
+
   return <div className="space-y-6">
-    {error && <ErrorNotice message={error} />}
+    {error && <ErrorNotice source="Activity" message={error} onDismiss={() => setError(null)} />}
+    <Card size="sm" className="border-white/7 bg-card/70">
+      <CardHeader className="gap-3 border-b border-white/6 pb-2 sm:flex-row sm:items-center sm:justify-between">
+        <div><CardTitle className="flex items-center gap-2"><CircleAlert className="size-4 text-destructive" />Errors</CardTitle><CardDescription className="text-xs">Recent errors are saved here, even after dismissal or restart.</CardDescription></div>
+        <div className="flex gap-2">{errors.length > 1 && <Button size="sm" variant="outline" onClick={() => setExpandedErrors(Object.fromEntries(errors.map((item) => [item.id, !errors.every((entry, index) => expandedErrors[entry.id] ?? index === 0)])))}>{errors.every((item, index) => expandedErrors[item.id] ?? index === 0) ? "Collapse all" : "Expand all"}</Button>}<Button size="sm" variant="outline" disabled={clearing || !errors.length} onClick={() => void clear()}>{clearing ? "Clearing..." : "Clear errors"}</Button></div>
+      </CardHeader>
+      <CardContent>
+        {errorHistoryError && <ErrorNotice source="Activity" message={errorHistoryError} record={false} onDismiss={() => setErrorHistoryError(null)} />}
+        {loadingErrors && <p role="status" className="py-6 text-center text-sm text-muted-foreground">Loading errors...</p>}
+        {errors.map((item, index) => <div key={item.id} className="space-y-1 border-b border-white/5 py-2 text-xs last:border-0">
+          <div className="flex flex-wrap items-center gap-2"><span className="font-medium">{item.source}{item.modId ? ` · ${mods.find((mod) => mod.id === item.modId)?.name ?? item.modId}` : ""}</span><time className="text-muted-foreground" title={item.createdAt}>{historyTime(item.lastSeenAt)}</time>{item.occurrences > 1 && <span className="text-muted-foreground">{item.occurrences} occurrences</span>}</div>
+          <p className="whitespace-pre-wrap break-words text-destructive">{item.message}</p>
+          <details open={expandedErrors[item.id] ?? index === 0} onToggle={(event) => { const open = event.currentTarget.open; if (open !== (expandedErrors[item.id] ?? index === 0)) setExpandedErrors((current) => ({ ...current, [item.id]: open })) }} className="text-muted-foreground"><summary className="cursor-pointer text-foreground">Details & possible fixes</summary><div className="mt-2 space-y-2"><p>First seen: {historyTime(item.createdAt)}. Last seen: {historyTime(item.lastSeenAt)}.{item.modId ? ` Mod ID: ${item.modId}.` : ""}</p><ul className="list-inside list-disc">{errorGuidance(item.source, item.message).map((guidance) => <li key={guidance}>{guidance}</li>)}</ul></div></details>
+        </div>)}
+        {!loadingErrors && !errorHistoryError && errors.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">No errors recorded.</p>}
+      </CardContent>
+    </Card>
     <Card size="sm" className="border-white/7 bg-card/70">
       <CardHeader className="gap-3 border-b border-white/6 pb-2 sm:flex-row sm:items-center sm:justify-between">
         <div><CardTitle className="flex items-center gap-2"><Clock3 className="size-4 text-muted-foreground" />Profile History</CardTitle><CardDescription className="text-xs">Imports, deployments, settings, and rollbacks.</CardDescription></div>

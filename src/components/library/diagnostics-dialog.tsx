@@ -4,6 +4,7 @@ import { dependencyIssueLabel, type DependencySuggestion, type DependencyWarning
 import type { OwnershipConflict } from "@/lib/deployment"
 import type { CatalogMod } from "@/lib/imports"
 import { ErrorNotice } from "@/components/error-notice"
+import { Notice } from "@/components/notice"
 
 type DiagnosticsDialogProps = {
   ownership: OwnershipConflict[]
@@ -16,16 +17,17 @@ type DiagnosticsDialogProps = {
   onReview: (mod: CatalogMod, version: string) => void
   onDeploy: (mod: CatalogMod, version: string) => void
   onUse: (mod: CatalogMod, warning: DependencyWarning, suggestion: DependencySuggestion) => void
+  onDismissNotice: () => void
   onClose: () => void
 }
 
-export function DiagnosticsDialog({ ownership, issues, mods, loading, error, notice, onEdit, onReview, onDeploy, onUse, onClose }: DiagnosticsDialogProps) {
+export function DiagnosticsDialog({ ownership, issues, mods, loading, error, notice, onEdit, onReview, onDeploy, onUse, onDismissNotice, onClose }: DiagnosticsDialogProps) {
   const find = (id: string) => mods.find((mod) => mod.id === id)
   const dependencyMods = mods.filter((mod) => issues[mod.id]?.length)
   return <Modal open title="Conflicts & Dependencies" description="Review overlapping destinations and compatible staged versions before deploying. Nothing changes until you choose an action." onClose={onClose}>
     <div className="space-y-5">
-      {error && <ErrorNotice message={error} />}
-      {notice && <p role="status" className="text-sm text-theme-accent-soft">{notice}</p>}
+      {error && <ErrorNotice source="Library diagnostics" message={error} />}
+      {notice && <Notice message={notice} onDismiss={onDismissNotice} />}
       {loading && <p role="status" className="text-sm text-muted-foreground">Checking ownership and dependencies…</p>}
       <section className="space-y-2">
         <h3 className="text-sm font-semibold">Overlapping file ownership</h3>

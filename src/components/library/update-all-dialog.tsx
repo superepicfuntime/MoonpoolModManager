@@ -5,7 +5,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Modal } from "@/components/ui/modal"
 import type { UpdateProgress, UpdateTarget } from "@/lib/bulk-update"
 import type { CatalogMod } from "@/lib/imports"
-import { ErrorNotice } from "@/components/error-notice"
+import { ErrorNotice, ErrorRecorder } from "@/components/error-notice"
 
 type UpdateAllDialogProps = {
   targets: UpdateTarget[]
@@ -26,7 +26,7 @@ export function UpdateAllDialog({ targets, selected, progress, running, error, s
   const allSelected = remaining.length > 0 && selectedCount === remaining.length
 
   return <Modal open title={selectedOnly ? "Update Selected Mods" : "Update All Mods"} description="Downloads and stages the selected updates with each mod's earlier destinations and exclusions. Game files do not change until you deploy." onClose={() => { if (!running) onClose() }}>
-    {error && <ErrorNotice message={error} className="mb-3" />}
+    {error && <ErrorNotice source="Library bulk updates" message={error} className="mb-3" />}
     {remaining.length > 0 && <label className="mb-3 flex items-center gap-2 text-sm">
       <Checkbox checked={allSelected} indeterminate={selectedCount > 0 && !allSelected} disabled={running} onChange={(event) => onSelect(Object.fromEntries(remaining.map(({ mod }) => [mod.id, event.target.checked])))} />
       Select all updates
@@ -41,7 +41,7 @@ export function UpdateAllDialog({ targets, selected, progress, running, error, s
           </label>
           {state?.status === "running" && <span role="status" className="flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle className="size-4 animate-spin text-theme-accent" />{state.detail}</span>}
           {state?.status === "staged" && <span className="text-xs text-theme-accent-soft">{state.detail}</span>}
-          {state?.status === "failed" && <div className="flex items-center gap-2 text-right"><p className="text-xs text-destructive">{state.detail}</p><Button size="sm" variant="outline" disabled={running} onClick={() => onReview(mod)}>Review</Button></div>}
+          {state?.status === "failed" && <div className="flex items-center gap-2 text-right"><ErrorRecorder source="Library bulk updates" modId={mod.id} message={state.detail} /><p className="text-xs text-destructive">{state.detail}</p><Button size="sm" variant="outline" disabled={running} onClick={() => onReview(mod)}>Review</Button></div>}
         </div>
       })}
     </div>

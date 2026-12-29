@@ -19,20 +19,23 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
-import { discardImport, getImportDecisions, inspectImport, inspectLoader, stageImport, type CatalogMod, type Inspection, type SourceKind } from "@/lib/imports"
+import { discardImport, getImportDecisions, getModEditData, inspectImport, inspectLoader, listMods, stageImport, type CatalogMod, type Inspection, type SourceKind } from "@/lib/imports"
 import { Input } from "@/components/ui/input"
 import { GithubRelease } from "@/components/github-release"
 import { importVersion } from "@/lib/versions"
 import { checkRepository, cleanRepositoryInput, downloadGithub, setRepository, type Release, type ReleaseAsset } from "@/lib/github"
 import type { PendingImport } from "@/types"
 import { formatDependencies, parseDependencies } from "@/lib/dependencies"
-import { DependencyEditor } from "@/components/dependency-editor"
+import { DependencyEditor } from "@/components/lazy-dependency-editor"
 import { Checkbox } from "@/components/ui/checkbox"
 import { clearImportFiles, directoryOverride, importDirectories, importDirectoryState, importFileExcluded, setImportDirectory } from "@/lib/import-exclusions"
 import { resolvePendingImport } from "@/lib/pending-import"
 import { errorMessage } from "@/lib/errors"
 import { ErrorNotice } from "@/components/error-notice"
+import { Notice } from "@/components/notice"
 import { automaticConfig, configFile, isManifest } from "@/lib/config-files"
+import { metadataChanges, type PreviousMetadata } from "@/lib/metadata"
+import { parseExclusions } from "@/lib/exclusions"
 
 type SourceId = SourceKind | "github"
 
@@ -90,6 +93,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
   const [success, setSuccess] = useState<CatalogMod | null>(null)
   const inspectionToken = useRef<string | null>(null)
   const pendingRequest = useRef<{ key: string; promise: Promise<Inspection>; active: boolean; discarded: boolean } | null>(null)
+  const repositoryRequest = useRef(0)
   const [repository, setRepositoryValue] = useState("")
   const [release, setRelease] = useState<Release | null>(null)
   const [linkedRepository, setLinkedRepository] = useState<string | null>(null)
@@ -98,6 +102,8 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
   const [excludedFiles, setExcludedFiles] = useState<Record<string, boolean>>({})
   const [excludedDirs, setExcludedDirs] = useState<Record<string, boolean>>({})
   const [configOverrides, setConfigOverrides] = useState<Record<string, boolean>>({})
+  const [modExclusions, setModExclusions] = useState<string | null>(null)
+  const [metadataChangesList, setMetadataChangesList] = useState<string[]>([])
   const [showExcluded, setShowExcluded] = useState(false)
   const [pendingFailed, setPendingFailed] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -105,7 +111,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
   async function applyDecisions(result: Inspection, modId: string | null) {
     const destinations = Object.fromEntries(result.files.map((file) => [file.path, file.destination ?? ""]))
     const exclusions: Record<string, boolean> = {}
-    const configs: Record<string, boolean> = {}
+    const configs: Record<string, boolean> = Object.fromEntries(result.files.filter((file) => file.config).map((file) => [file.path, true]))
     if (modId) {
       try {
         const decisions = await getImportDecisions(modId, result.files.map((file) => file.path))
@@ -119,6 +125,18 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
     setDestinations(destinations)
     setExcludedFiles(exclusions)
     setConfigOverrides(configs)
+    const previous = await previousMetadata(modId)
+    setDependencyText(formatDependencies(result.metadata?.dependencies ?? previous?.dependencies ?? result.dependencies))
+    setModExclusions(result.metadata?.exclusions ? result.metadata.exclusions.join("\n") : previous ? previous.exclusions.join("\n") : null)
+    setMetadataChangesList(previous ? metadataChanges(result, previous) : [])
+  }
+
+  async function previousMetadata(modId: string | null): Promise<PreviousMetadata | undefined> {
+    if (!modId) return undefined
+    const mod = (await listMods()).find((item) => item.id.toLowerCase() === modId.toLowerCase())
+    if (!mod) return undefined
+    const data = await getModEditData(mod.id)
+    return { dependencies: data.dependencies[mod.version] ?? [], exclusions: data.exclusions, destinations: data.destinations[mod.version] ?? [] }
   }
 
   useEffect(() => () => {
@@ -133,7 +151,6 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
     if (!pendingImport) return
     let active = true
     setBusy(true)
-    setError(null)
     setPendingFailed(false)
     const key = JSON.stringify(pendingImport)
     let request = pendingRequest.current
@@ -158,28 +175,31 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       setVersion(pendingImport.source === "folder" ? result.version && result.version !== pendingImport.currentVersion ? result.version : pendingImport.version : importVersion(result.version, pendingImport.version))
       if (pendingImport.source) setSource(pendingImport.source)
       await applyDecisions(result, pendingImport.modId ?? result.id)
-      setDependencyText(formatDependencies(result.dependencies))
       setExcludedDirs({})
       setLinkedRepository(pendingImport.repository || null)
       setLinkedVersion(pendingImport.source === "folder" ? null : pendingImport.version)
       // Consuming the import deactivates this effect, so the finally below would skip this.
       setBusy(false)
+      setError(null)
       onPendingConsumed()
     }).catch((error: unknown) => { if (active) { setError(errorMessage(error)); setPendingFailed(true) } }).finally(() => { if (active) setBusy(false) })
     return () => { active = false; if (pendingRequest.current === current) current.active = false }
   }, [pendingImport, onPendingConsumed, retry])
 
   async function choose() {
-    setError(null)
     setSuccess(null)
+    let request = 0
     try {
       if (source === "github") {
         setBusy(true)
+        request = ++repositoryRequest.current
         const cleaned = cleanRepositoryInput(repository)
         if (cleaned !== repository) setRepositoryValue(cleaned)
         const result = await checkRepository(cleaned)
+        if (request !== repositoryRequest.current) return
         setRelease(result)
         if (!result) setError("No stable release found, or the repository is unavailable.")
+        else setError(null)
         return
       }
       const selection = await open({
@@ -197,10 +217,10 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       setName(result.name ?? "")
       setVersion(result.version ?? "")
       await applyDecisions(result, result.id)
-      setDependencyText(formatDependencies(result.dependencies))
+      setError(null)
       setExcludedDirs({})
     } catch (error) {
-      setError(errorMessage(error))
+      if (!request || request === repositoryRequest.current) setError(errorMessage(error))
     } finally {
       setBusy(false)
     }
@@ -208,7 +228,6 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
 
   async function download(asset: ReleaseAsset) {
       setBusy(true)
-      setError(null)
       try {
         const path = await downloadGithub(cleanRepositoryInput(repository), asset.id, asset.name)
         const result = await inspectImport(path, "archive")
@@ -218,7 +237,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
         setName(result.name ?? "")
         setVersion(importVersion(result.version, release?.tag))
         await applyDecisions(result, result.id)
-        setDependencyText(formatDependencies(result.dependencies))
+        setError(null)
         setLinkedRepository(cleanRepositoryInput(repository))
         setLinkedVersion(release?.tag ?? null)
       } catch (error) {
@@ -239,6 +258,8 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       setLinkedRepository(null)
       setLinkedVersion(null)
       setDependencyText("")
+      setModExclusions(null)
+      setMetadataChangesList([])
       setExcludedFiles({})
       setExcludedDirs({})
       setShowExcluded(false)
@@ -254,12 +275,12 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
   async function stage() {
     if (!inspection) return
     setBusy(true)
-    setError(null)
     try {
       const result = await stageImport({
         token: inspection.token, id: id.trim(), name: name.trim(), version: version.trim(),
         destinations: inspection.files.map((file) => ({ path: file.path, destination: isExcluded(file.path) ? null : destinations[file.path]?.trim() || null, exclude: file.path in excludedFiles ? excludedFiles[file.path] : directoryOverride(file.path, excludedDirs) === true, configOverride: configOverrides[file.path] ?? null })),
         dependencies: parseDependencies(dependencyText),
+        ...(modExclusions !== null ? { exclusions: parseExclusions(modExclusions) } : {}),
       })
       inspectionToken.current = null
       setSuccess(result)
@@ -267,12 +288,15 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       if (linkedRepository && inspection.source !== "folder") {
         try { await setRepository(result.id, linkedRepository) } catch (error) { setError(`Staged successfully, but the repository could not be linked: ${errorMessage(error)}`) }
       }
+      if (!linkedRepository || inspection.source === "folder") setError(null)
       onCatalogChange()
       setRepositoryValue("")
       setRelease(null)
       setLinkedRepository(null)
       setLinkedVersion(null)
       setDependencyText("")
+      setModExclusions(null)
+      setMetadataChangesList([])
       setExcludedFiles({})
       setExcludedDirs({})
       setShowExcluded(false)
@@ -295,16 +319,16 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
   }
 
   function toggleConfig(path: string, checked: boolean) {
-    const automatic = automaticConfig(destinations[path] || path)
+    const automatic = inspection?.files.find((file) => file.path === path)?.config || automaticConfig(destinations[path] || path)
     setConfigOverrides((current) => { const next = { ...current }; if (checked === automatic) delete next[path]; else next[path] = checked; return next })
   }
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
-      {error && <ErrorNotice message={error} />}
+      {error && <ErrorNotice source="Add Mod" message={error} onDismiss={() => setError(null)} />}
       {pendingImport && !pendingFailed && <div role="status" className="rounded-xl border border-theme-accent/20 bg-theme-accent/8 px-4 py-3 text-sm text-theme-accent-soft">{pendingImport.source === "folder" ? "Inspecting changed folder files..." : pendingImport.asset ? "Downloading and inspecting the selected update..." : "Inspecting the selected update..."}</div>}
       {pendingFailed && pendingImport && <div className="flex gap-2"><Button variant="outline" onClick={() => { pendingRequest.current = null; setRetry((current) => current + 1) }}>Retry Download & Review</Button><Button variant="ghost" onClick={() => { pendingRequest.current = null; setPendingFailed(false); onPendingConsumed() }}>Cancel</Button></div>}
-      {success && <div role="status" className="flex items-center justify-between gap-3 rounded-xl border border-theme-accent/20 bg-theme-accent/8 px-4 py-3"><p className="text-sm text-theme-accent-soft">Staged {success.name} {success.version}. It has not been deployed.</p><div className="flex gap-2"><Button variant="outline" onClick={onStaged}>View Library</Button><Button onClick={() => onDeploy(success.id, success.version)}>Deploy</Button></div></div>}
+      {success && <Notice summary={`Staged ${success.name} ${success.version}.`} message={`Staged ${success.name} ${success.version}. It has not been deployed.`} onDismiss={() => setSuccess(null)}><div className="flex gap-2"><Button variant="outline" onClick={onStaged}>View Library</Button><Button onClick={() => onDeploy(success.id, success.version)}>Deploy</Button></div></Notice>}
       {!stagingConfigured && <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.035] px-4 py-3"><p className="text-sm">Choose a staging folder before importing.</p><Button variant="outline" onClick={onSettings}>Open Settings</Button></div>}
       <div className="flex items-center justify-center gap-2">
         <Step number="1" label="Choose source" active={!inspection && !pendingImport} />
@@ -335,7 +359,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
                       ? "border-theme-accent/30 bg-theme-accent/[0.045] shadow-[0_0_0_1px_color-mix(in_oklch,var(--theme-accent)_6%,transparent)]"
                       : "border-white/8 bg-white/[0.02] hover:border-white/14 hover:bg-white/[0.035]",
                   )}
-                  onClick={() => { setSource(id); setRelease(null); setError(null); if (id !== "github") { setLinkedRepository(null); setLinkedVersion(null) } }}
+                  onClick={() => { repositoryRequest.current++; setSource(id); setRelease(null); setError(null); if (id !== "github") { setLinkedRepository(null); setLinkedVersion(null) } }}
                   aria-pressed={selected}
                 >
                   {selected && (
@@ -356,9 +380,9 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
             })}
           </div>
 
-          {source === "github" && <div className="mt-5 space-y-4"><label className="block space-y-1 text-xs"><span>Git repository</span><Input value={repository} onChange={(event) => { setRepositoryValue(event.target.value); setRelease(null) }} placeholder="owner/repo or https://gitlab.com/group/project" /></label>{release && <GithubRelease key={release.url} release={release} busy={busy} onDownload={(asset) => void download(asset)} />}</div>}
+          {source === "github" && <div className="mt-5 space-y-4"><label className="block space-y-1 text-xs"><span>Git repository</span><Input value={repository} onChange={(event) => { repositoryRequest.current++; setRepositoryValue(event.target.value); setRelease(null) }} placeholder="owner/repo or https://gitlab.com/group/project" /></label>{release && <GithubRelease key={release.url} release={release} busy={busy} onDownload={(asset) => void download(asset)} />}</div>}
 
-          <div className="mt-6 flex items-start gap-3 rounded-xl border border-sky-300/10 bg-sky-300/[0.035] p-4">
+          {(source !== "github" || !release) && <div className="mt-6 flex items-start gap-3 rounded-xl border border-sky-300/10 bg-sky-300/[0.035] p-4">
             <Info className="mt-0.5 size-4 shrink-0 text-sky-200" />
             <div>
               <p className="text-sm font-medium">Review Mod Identity</p>
@@ -366,7 +390,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
                 Confirm ID, name, and version when metadata is missing.
               </p>
             </div>
-          </div>
+          </div>}
 
           <div className="mt-6 flex justify-end">
             <Button
@@ -393,6 +417,9 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
             <label className="space-y-1 text-xs"><span>Version</span><Input value={version} onChange={(event) => setVersion(event.target.value)} placeholder="1.0.0" /></label>
           </div>
           {inspection.source === "folder" && inspection.id === null && inspection.name === null && <p className="text-xs text-theme-accent-soft">This folder has no reliable mod identity. Enter a mod ID and display name before staging.</p>}
+          {metadataChangesList.length > 0 && <p role="status" className="text-xs text-theme-accent-soft">Metadata changed: {metadataChangesList.join(", ")}. Review before staging.</p>}
+          {inspection.metadata?.destinations && <p className="text-xs text-muted-foreground">Manifest destinations: {Object.entries(inspection.metadata.destinations).map(([path, destination]) => `${path} → ${destination}`).join("; ")}</p>}
+          {inspection.metadata?.configFiles?.length ? <p className="text-xs text-muted-foreground">Manifest configs: {inspection.metadata.configFiles.join(", ")}</p> : null}
           <div className="space-y-2">
             <p className="text-sm font-medium">Game Destinations</p>
             {importDirectories(inspection.files).map((directory) => {
@@ -403,11 +430,12 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
             <div data-scroll-overlay="import-files" className="max-h-[340px] space-y-1 overflow-y-auto pr-1">
             {inspection.files.filter((file) => showExcluded || (!isExcluded(file.path) && (!file.optional || excludedFiles[file.path] === false || directoryOverride(file.path, excludedDirs) === false))).map((file) => <div key={file.path} className="grid gap-2 rounded-lg border border-white/7 bg-white/[0.02] p-2 md:grid-cols-[1fr_1.3fr]">
               <div className="min-w-0"><p className="truncate text-xs font-medium" title={file.path}>{file.path}</p><p className="mt-1 text-[10px] text-muted-foreground">{file.exclusionReason ? `Automatically excluded: ${file.exclusionReason}` : file.optional ? "Not deployed by default (non-runtime)" : file.metadata ? "Metadata; deployment optional" : `${file.size.toLocaleString()} bytes`}</p></div>
-              <div className="flex gap-2"><Input aria-label={`Destination for ${file.path}`} value={isExcluded(file.path) ? "" : destinations[file.path] ?? ""} disabled={isExcluded(file.path)} onChange={(event) => setDestinations((current) => ({ ...current, [file.path]: event.target.value }))} placeholder={file.metadata || file.optional ? "Not deployed" : "Choose a game-relative destination"} />{file.suggestedDestination && <Button variant="outline" size="sm" onClick={() => { setExcludedFiles((current) => ({ ...current, [file.path]: false })); setDestinations((current) => ({ ...current, [file.path]: file.suggestedDestination! })) }}>Use Suggested</Button>}<label className="flex items-center gap-1 whitespace-nowrap text-xs"><Checkbox checked={isExcluded(file.path)} onChange={(event) => setExcludedFiles((current) => ({ ...current, [file.path]: event.target.checked }))} />Exclude</label><label className="flex items-center gap-1 whitespace-nowrap text-xs" title="Configuration files are copied only when missing and are never overwritten or removed."><Checkbox aria-label={`Configuration file: ${file.path}`} checked={configFile(destinations[file.path] || file.path, configOverrides[file.path])} disabled={isExcluded(file.path) || file.metadata || isManifest(file.path) || isManifest(destinations[file.path] ?? "")} onChange={(event) => toggleConfig(file.path, event.target.checked)} />Config{configOverrides[file.path] != null ? " (manual)" : automaticConfig(destinations[file.path] || file.path) ? " (auto)" : ""}</label></div>
+              <div className="flex gap-2"><Input aria-label={`Destination for ${file.path}`} value={isExcluded(file.path) ? "" : destinations[file.path] ?? ""} disabled={isExcluded(file.path)} onChange={(event) => setDestinations((current) => ({ ...current, [file.path]: event.target.value }))} placeholder={file.metadata || file.optional ? "Not deployed" : "Choose a game-relative destination"} />{file.suggestedDestination && <Button variant="outline" size="sm" onClick={() => { setExcludedFiles((current) => ({ ...current, [file.path]: false })); setDestinations((current) => ({ ...current, [file.path]: file.suggestedDestination! })) }}>Use Suggested</Button>}<label className="flex items-center gap-1 whitespace-nowrap text-xs"><Checkbox checked={isExcluded(file.path)} onChange={(event) => setExcludedFiles((current) => ({ ...current, [file.path]: event.target.checked }))} />Exclude</label><label className="flex items-center gap-1 whitespace-nowrap text-xs" title="Configuration files are copied only when missing and are never overwritten or removed."><Checkbox aria-label={`Configuration file: ${file.path}`} checked={configFile(destinations[file.path] || file.path, configOverrides[file.path] ?? (file.config ? true : null))} disabled={isExcluded(file.path) || file.metadata || isManifest(file.path) || isManifest(destinations[file.path] ?? "")} onChange={(event) => toggleConfig(file.path, event.target.checked)} />Config{configOverrides[file.path] != null && configOverrides[file.path] !== file.config ? " (manual)" : file.config || automaticConfig(destinations[file.path] || file.path) ? " (auto)" : ""}</label></div>
             </div>)}
             </div>
           </div>
           <div className="space-y-2"><p className="text-sm font-medium">Dependencies (Optional)</p><DependencyEditor value={dependencyText} onChange={setDependencyText} /><p className="text-xs text-muted-foreground">Missing or incompatible dependencies warn during deployment; they do not block it.</p></div>
+          {modExclusions !== null && <label className="block space-y-1 text-xs"><span>Mod metadata exclusions (one glob per line)</span><textarea aria-label="Mod metadata exclusions" value={modExclusions} onChange={(event) => setModExclusions(event.target.value)} className="min-h-20 w-full rounded-lg border border-input bg-card p-2 text-sm" /></label>}
           <div className="flex justify-end gap-2">
             <Button variant="outline" disabled={busy} onClick={() => void discard()}><X data-icon="inline-start" />Discard</Button>
             <Button disabled={busy || !id.trim() || !name.trim() || !version.trim()} onClick={() => void stage()} className="bg-theme-accent text-theme-accent-foreground hover:bg-theme-accent-hover">{busy ? "Staging..." : "Stage mod"}</Button>

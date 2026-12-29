@@ -1,4 +1,4 @@
-import { command } from "@/lib/settings"
+import { command } from "./settings.ts"
 
 export type Dependency = { id: string; range: string | null }
 export type DependencySuggestion = { modId: string; name: string; version: string; status: string }
@@ -33,4 +33,29 @@ export function parseDependencies(text: string): Dependency[] {
     const [id, ...range] = line.split("|")
     return { id: id.trim(), range: range.join("|").trim() || null }
   })
+}
+
+export type DependencyBounds = { minimum: string; maximum: string; minOperator: ">=" | ">"; maxOperator: "<=" | "<"; advanced: boolean }
+
+export function dependencyBounds(range: string): DependencyBounds {
+  const bounds: DependencyBounds = { minimum: "", maximum: "", minOperator: ">=", maxOperator: "<=", advanced: false }
+  if (!range.trim()) return bounds
+  const tokens = range.trim().split(/[\s,]+/).filter(Boolean)
+  const values = { ...bounds }
+  for (const token of tokens) {
+    const match = /^(>=|>|<=|<)(\S+)$/.exec(token)
+    if (!match) return { ...bounds, advanced: true }
+    if (match[1] === ">=" || match[1] === ">") {
+      if (values.minimum) return { ...bounds, advanced: true }
+      values.minimum = match[2]; values.minOperator = match[1]
+    } else if (match[1] === "<=" || match[1] === "<") {
+      if (values.maximum) return { ...bounds, advanced: true }
+      values.maximum = match[2]; values.maxOperator = match[1]
+    } else return { ...bounds, advanced: true }
+  }
+  return values
+}
+
+export function dependencyRange(minimum: string, maximum: string, minOperator = ">=", maxOperator = "<="): string {
+  return [minimum.trim() ? `${minOperator}${minimum.trim()}` : "", maximum.trim() ? `${maxOperator}${maximum.trim()}` : ""].filter(Boolean).join(", ")
 }

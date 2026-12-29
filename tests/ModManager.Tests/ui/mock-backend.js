@@ -34,6 +34,10 @@
     ownership: [],
     inspectionFiles: null,
     editDestinations: {},
+    editDependencies: {},
+    editExclusions: {},
+    versionLists: {},
+    inspectionMetadata: null,
     folders: { folder: { path: "D:\\mods\\folder", changed: ["folder.asi"], added: [], removed: [], suggestedVersion: "1.0.1", error: null } },
     staging: { folder: [{ relative: "folder.asi", destination: "plugins/folder.asi", status: "changed", expectedHash: "aaa", currentHash: "bbb" }] },
     updates: { active: { repository: "owner/active", release, comparison: "newer" } },
@@ -44,16 +48,18 @@
       { id: 2, modId: "active", action: "mod_enabled", detail: "Enabled active 1.0.0", createdAt: "2026-01-02T00:00:00.000Z" },
       { id: 1, modId: null, action: "settings_saved", detail: "Updated staging and game folders", createdAt: "2026-01-01T00:00:00.000Z" },
     ],
+    errors: [],
     delays: {},
     failures: {},
     confirm: true,
     picked: null,
     appUpdate: null,
     appUpdateError: null,
+    repositoryRelease: null,
     calls: [],
   }
   const find = (id) => state.mods.find((item) => item.id === id)
-  const versions = (id) => [{ version: find(id).version, status: find(id).status, importedAt: "2026-01-01T00:00:00.000Z" }, ...(id === "active" ? [{ version: "0.9.0", status: "disabled", importedAt: "2025-12-01T00:00:00.000Z" }] : [])]
+  const versions = (id) => state.versionLists[id] ?? [{ version: find(id).version, status: find(id).status, importedAt: "2026-01-01T00:00:00.000Z" }, ...(id === "active" ? [{ version: "0.9.0", status: "disabled", importedAt: "2025-12-01T00:00:00.000Z" }] : [])]
 
   const commands = {
     get_settings: () => state.settings,
@@ -73,9 +79,17 @@
     github_auth_status: () => ({ available: true, authenticated: false, login: null, source: null }),
     get_dashboard: () => ({ mods: state.mods.length, enabled: state.mods.filter((item) => item.status === "enabled").length, recent: state.history }),
     get_history: ({ modId }) => state.history.filter((item) => !modId || item.modId === modId),
+    get_errors: () => state.errors,
+    record_error: ({ source, message, modId }) => {
+      const existing = state.errors.find((item) => item.source === source && item.message === message && item.modId === modId)
+      if (existing) { existing.occurrences++; existing.lastSeenAt = new Date().toISOString() }
+      else state.errors.unshift({ id: state.errors.length + 1, source, message, modId, createdAt: new Date().toISOString(), lastSeenAt: new Date().toISOString(), occurrences: 1 })
+    },
+    clear_errors: () => { state.errors = [] },
     list_mods: () => state.mods,
     open_mod_folder: () => null,
     get_versions: ({ modId }) => versions(modId),
+    remove_version: ({ modId, version }) => { state.versionLists[modId] = versions(modId).filter((item) => item.version !== version) },
     get_dependency_issues: () => state.issues,
     get_dependencies: ({ modId }) => state.dependencies[modId] ?? [],
     set_dependencies: ({ modId, dependencies }) => { state.dependencies[modId] = dependencies; state.issues[modId] = (state.issues[modId] ?? []).filter((warning) => dependencies.some((dependency) => dependency.id === warning.id)) },
@@ -86,16 +100,16 @@
     get_update_checks: () => state.checks,
     check_mod_updates: ({ modId }) => { state.checks[modId] = { checkedAt: new Date().toISOString(), error: null }; return state.updates[modId] ?? { repository: "", release: null, comparison: "none" } },
     list_mod_releases: () => [release],
-    check_repository: () => null,
+    check_repository: () => state.repositoryRelease,
     staging_issues: ({ modId }) => state.staging[modId] ?? [],
     reset_staging: ({ modId }) => { const count = state.staging[modId].length; state.staging[modId] = []; return count },
     plan_deployment: ({ modId, version }) => ({ modId, version, files: [file(`plugins/${modId}.asi`)], warnings: [], ...state.plans[modId] }),
     apply_deployment: ({ request }) => { find(request.modId).status = "enabled"; state.verification[request.modId] = []; return { hardLinks: 1, copies: 0, symlinks: 0, removed: 0 } },
     disable_mod: ({ modId }) => { find(modId).status = "disabled" },
     remove_mod: ({ modId }) => { state.mods = state.mods.filter((item) => item.id !== modId) },
-    mod_edit_data: ({ modId }) => ({ versions: versions(modId), dependencies: Object.fromEntries(versions(modId).map((item) => [item.version, []])), exclusions: [], strategy: null, destinations: state.editDestinations[modId] ?? { "1.0.0": [{ path: `${modId}.asi`, destination: `plugins/${modId}.asi` }] }, folderPath: find(modId).source === "folder" ? "D:\\mods\\folder" : null }),
+    mod_edit_data: ({ modId }) => ({ versions: versions(modId), dependencies: state.editDependencies[modId] ?? Object.fromEntries(versions(modId).map((item) => [item.version, []])), exclusions: state.editExclusions[modId] ?? [], strategy: null, destinations: state.editDestinations[modId] ?? { "1.0.0": [{ path: `${modId}.asi`, destination: `plugins/${modId}.asi` }] }, folderPath: find(modId).source === "folder" ? "D:\\mods\\folder" : null }),
     save_mod_edit: ({ edit }) => { Object.assign(find(edit.modId), { id: edit.id, name: edit.name, repository: edit.repository, sourceUrl: edit.sourceUrl }) },
-    inspect_import: ({ path, source }) => ({ token: "token", source, originalName: path.split("\\").pop(), sourcePath: path, id: "new-mod", name: "New Mod", version: "2.0.0", loader: false, dependencies: [], files: state.inspectionFiles ?? [
+    inspect_import: ({ path, source }) => ({ token: "token", source, originalName: path.split("\\").pop(), sourcePath: path, id: "new-mod", name: "New Mod", version: "2.0.0", loader: false, dependencies: [], metadata: state.inspectionMetadata, files: state.inspectionFiles ?? [
       { path: "plugins/new.asi", destination: "plugins/new.asi", suggestedDestination: null, size: 10, sha256: "a", metadata: false, optional: false, autoExcluded: false, exclusionReason: null },
       { path: "docs/readme.txt", destination: null, suggestedDestination: null, size: 5, sha256: "b", metadata: false, optional: true, autoExcluded: true, exclusionReason: "documentation" },
     ] }),
@@ -115,6 +129,7 @@
 
   localStorage.setItem("modmanager.setup-complete", "1")
   localStorage.removeItem("modmanager.library-sort")
+  localStorage.removeItem("modmanager.activity-errors-seen")
   sessionStorage.clear()
   window.__MOCK__ = state
   state.emit = (event, payload) => callbacks.get(state.listeners[event])?.({ event, payload })
@@ -126,7 +141,7 @@
       state.calls.push({ name, args: clone(args) })
       if (state.delays[name]) await wait(state.delays[name])
       const failure = state.failures[name]
-      const message = typeof failure === "object" ? failure[args.modId ?? args.request?.modId ?? args.request?.id] : failure
+      const message = typeof failure === "object" ? failure[name === "remove_version" ? args.version : args.modId ?? args.request?.modId ?? args.request?.id] : failure
       if (message) { if (name === "check_mod_updates") state.checks[args.modId] = { checkedAt: new Date().toISOString(), error: message }; throw { code: "mock", message } }
       if (!commands[name]) throw { code: "mock", message: `Unmocked command: ${name}` }
       return clone(commands[name](args) ?? null)

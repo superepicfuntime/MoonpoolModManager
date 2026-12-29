@@ -38,3 +38,22 @@ test("update all stages every selected mod with its earlier choices and reports 
   assert.deepEqual(reports.offline, { status: "failed", detail: "no connection" })
   assert.equal(reports.last.status, "staged")
 })
+
+test("metadata changes require review and absent metadata preserves previous dependencies", async () => {
+  const staged = []
+  const discarded = []
+  const operations = {
+    download: async () => "archive",
+    inspect: async () => ({ token: "token", version: "1.1.0", files: [], dependencies: [], metadata: { dependencies: [{ id: "new", range: null }] } }),
+    inspectLoader: async () => { throw new Error("not a loader") },
+    decisions: async () => ({}),
+    previous: async () => ({ dependencies: [{ id: "old", range: null }], exclusions: [] }),
+    stage: async (request) => { staged.push(request); return { id: request.id, version: request.version } },
+    discard: async (token) => { discarded.push(token) },
+  }
+  assert.equal(await stageUpdates([target("first")], operations, () => {}), 0)
+  assert.deepEqual(discarded, ["token"])
+  operations.inspect = async () => ({ token: "token2", version: "1.1.0", files: [], dependencies: [], metadata: null })
+  assert.equal(await stageUpdates([target("first")], operations, () => {}), 1)
+  assert.deepEqual(staged[0].dependencies, [{ id: "old", range: null }])
+})

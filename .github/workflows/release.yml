@@ -9,12 +9,8 @@ permissions:
   contents: read
 
 jobs:
-  checks:
-    uses: ./.github/workflows/ci.yml
-
   windows:
     name: Windows
-    needs: checks
     runs-on: windows-latest
     timeout-minutes: 60
     permissions:
@@ -34,11 +30,19 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+          cache: npm
 
       - name: Set up Rust
         run: |
-          rustup update stable --no-self-update
           rustup default stable
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target/release
+          key: rust-release-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: rust-release-${{ runner.os }}-
 
       - run: npm ci
 

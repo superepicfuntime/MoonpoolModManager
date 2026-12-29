@@ -8,7 +8,7 @@ import { getStrategy, setStrategy, type DeploymentStrategy, type Settings } from
 import { errorMessage } from "@/lib/errors"
 import { ErrorNotice } from "@/components/error-notice"
 
-export function SetupWizard({ open: visible, settings, onClose, onSave }: { open: boolean; settings: Settings; onClose: () => void; onSave: (settings: Settings) => Promise<boolean> }) {
+export function SetupWizard({ open: visible, settings, folderError, onDismissFolderError, onClose, onSave }: { open: boolean; settings: Settings; folderError: string | null; onDismissFolderError: () => void; onClose: () => void; onSave: (settings: Settings) => Promise<boolean> }) {
   const [step, setStep] = useState(0)
   const [staging, setStaging] = useState(settings.stagingPath ?? "")
   const [game, setGame] = useState(settings.gamePath ?? "")
@@ -36,9 +36,16 @@ export function SetupWizard({ open: visible, settings, onClose, onSave }: { open
 
   function skip() { localStorage.setItem("modmanager.setup-complete", "1"); onClose() }
 
+  function revert() {
+    setStaging(settings.stagingPath ?? "")
+    setGame(settings.gamePath ?? "")
+    onDismissFolderError()
+  }
+
   return <Modal open={visible} title="Set up Moonpool Mod Manager" description={`Step ${step + 1} of 3`} onClose={skip}>
     <div className="space-y-4">
-      {error && <ErrorNotice message={error} />}
+      {error && <ErrorNotice source="Setup" message={error} onDismiss={() => setError(null)} />}
+      {folderError && <ErrorNotice source="Setup" message={folderError} onDismiss={onDismissFolderError} onRevert={revert} />}
       {step === 0 && <div className="space-y-3"><p className="text-sm text-muted-foreground">Choose a staging folder for immutable mod versions and backups.</p><div className="flex gap-2"><Input aria-label="Wizard staging folder" value={staging} onChange={(event) => setStaging(event.target.value)} placeholder="Choose staging folder" /><Button variant="outline" onClick={() => void browse("staging")}>Browse</Button></div></div>}
       {step === 1 && <div className="space-y-3"><p className="text-sm text-muted-foreground">Choose the game folder that receives deployed files.</p><div className="flex gap-2"><Input aria-label="Wizard game folder" value={game} onChange={(event) => setGame(event.target.value)} placeholder="Choose game folder" /><Button variant="outline" onClick={() => void browse("game")}>Browse</Button></div></div>}
       {step === 2 && <div className="space-y-3"><p className="text-sm text-muted-foreground">Choose how files are deployed. Auto is recommended.</p><select aria-label="Wizard deployment strategy" value={strategy} onChange={(event) => setStrategyValue(event.target.value as DeploymentStrategy)} className="h-9 rounded-lg border border-input bg-card px-3 text-sm"><option value="auto">Auto: hard link when possible, otherwise copy</option><option value="hard_link">Hard links only</option><option value="copy">Copy only</option></select></div>}

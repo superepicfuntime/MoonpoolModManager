@@ -1,4 +1,4 @@
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use super::catalog::Catalog;
@@ -30,6 +30,18 @@ pub struct VersionInfo {
     pub imported_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ErrorHistoryItem {
+    pub id: i64,
+    pub mod_id: Option<String>,
+    pub source: String,
+    pub message: String,
+    pub created_at: String,
+    pub last_seen_at: String,
+    pub occurrences: i64,
+}
+
 impl Catalog {
     pub fn history(&self, mod_id: Option<String>) -> Result<Vec<HistoryItem>, CoreError> {
         let connection = self.connect()?;
@@ -50,6 +62,56 @@ impl Catalog {
     pub fn versions(&self, mod_id: String) -> Result<Vec<VersionInfo>, CoreError> {
         let connection = self.connect()?;
         versions(&connection, &mod_id)
+    }
+
+    pub fn record_error(
+        &self,
+        source: String,
+        message: String,
+        mod_id: Option<String>,
+    ) -> Result<(), CoreError> {
+        if source.trim().is_empty() || message.trim().is_empty() {
+            return Err(CoreError::Catalog(
+                "error source and message are required".into(),
+            ));
+        }
+        if let Some(id) = &mod_id {
+            super::paths::id(id)?;
+        }
+        let mut connection = self.connect()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let updated = transaction.execute("UPDATE error_history SET last_seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), occurrences=occurrences+1 WHERE id=(SELECT id FROM error_history WHERE profile_id=1 AND source=?1 AND message=?2 AND mod_id IS ?3 AND julianday('now')-julianday(last_seen_at)<1.0/1440 ORDER BY last_seen_at DESC LIMIT 1)", params![source, message, mod_id])?;
+        if updated == 0 {
+            transaction.execute(
+                "INSERT INTO error_history (profile_id,source,message,mod_id) VALUES (1,?1,?2,?3)",
+                params![source, message, mod_id],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn errors(&self) -> Result<Vec<ErrorHistoryItem>, CoreError> {
+        let connection = self.connect()?;
+        let mut query = connection.prepare("SELECT id,mod_id,source,message,created_at,last_seen_at,occurrences FROM error_history WHERE profile_id=1 ORDER BY last_seen_at DESC,id DESC LIMIT 100")?;
+        let rows = query.query_map([], |row| {
+            Ok(ErrorHistoryItem {
+                id: row.get(0)?,
+                mod_id: row.get(1)?,
+                source: row.get(2)?,
+                message: row.get(3)?,
+                created_at: row.get(4)?,
+                last_seen_at: row.get(5)?,
+                occurrences: row.get(6)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+    }
+
+    pub fn clear_errors(&self) -> Result<(), CoreError> {
+        self.connect()?
+            .execute("DELETE FROM error_history WHERE profile_id=1", [])?;
+        Ok(())
     }
 }
 
@@ -111,5 +173,49 @@ mod tests {
             .unwrap();
         drop(connection);
         assert_eq!(catalog.history(None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn persists_errors_separately_and_combines_only_recent_duplicates() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(root.path()));
+        catalog
+            .record_error(
+                "Library".into(),
+                "could not deploy".into(),
+                Some("sample".into()),
+            )
+            .unwrap();
+        catalog
+            .record_error(
+                "Library".into(),
+                "could not deploy".into(),
+                Some("sample".into()),
+            )
+            .unwrap();
+        catalog
+            .record_error("Settings".into(), "could not deploy".into(), None)
+            .unwrap();
+        let reopened = Catalog::new(catalog_path(root.path()));
+        let errors = reopened.errors().unwrap();
+        assert_eq!(errors.len(), 2);
+        assert!(errors.iter().any(|item| item.source == "Settings"));
+        let repeated = errors.iter().find(|item| item.source == "Library").unwrap();
+        assert_eq!(repeated.mod_id.as_deref(), Some("sample"));
+        assert_eq!(repeated.occurrences, 2);
+        assert!(reopened.history(None).unwrap().is_empty());
+        let connection = reopened.connect().unwrap();
+        connection.execute("UPDATE error_history SET last_seen_at='2000-01-01T00:00:00.000Z' WHERE source='Library'", []).unwrap();
+        drop(connection);
+        reopened
+            .record_error(
+                "Library".into(),
+                "could not deploy".into(),
+                Some("sample".into()),
+            )
+            .unwrap();
+        assert_eq!(reopened.errors().unwrap().len(), 3);
+        reopened.clear_errors().unwrap();
+        assert!(reopened.errors().unwrap().is_empty());
     }
 }

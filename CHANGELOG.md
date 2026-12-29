@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0
+
+- Re-read mod metadata during updates and flag changed dependencies, exclusions, destinations, and configuration files for review; preserve earlier choices when metadata is absent. Dependency ranges now have separate minimum and maximum fields.
+- Manual mod update checks also check for new Moonpool releases. Remove old staged versions together with one confirmation; the selected and any enabled versions are kept.
+- Organize Edit Mod and Settings into labeled sections, add a separate Launch section, and place Run Setup Wizard beside Save Folders. Hide the identity callout when Git release assets are shown.
+- Add persistent, expandable errors in Activity with possible fixes and a sidebar badge for new errors. Failed Settings and Edit Mod saves offer Revert to restore the last saved values.
+- Show compact feedback above Launch Game: up to two notifications, with full error details available. Success messages clear automatically; errors remain until dismissed or a retry succeeds.
+
+Includes the unpublished 1.1.3 changes.
+
 ## 1.1.2
 
 Includes the changes prepared for 1.1.1, which was not published.

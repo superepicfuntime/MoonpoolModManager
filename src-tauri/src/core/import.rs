@@ -73,6 +73,17 @@ pub struct ImportFile {
     pub auto_excluded: bool,
     #[serde(default)]
     pub exclusion_reason: Option<String>,
+    #[serde(default)]
+    pub config: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModMetadata {
+    pub dependencies: Option<Vec<Dependency>>,
+    pub exclusions: Option<Vec<String>>,
+    pub config_files: Option<Vec<String>>,
+    pub destinations: Option<HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,6 +100,8 @@ pub struct Inspection {
     pub dependencies: Vec<Dependency>,
     #[serde(default)]
     pub loader: bool,
+    #[serde(default)]
+    pub metadata: Option<ModMetadata>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,6 +134,8 @@ pub struct StageRequest {
     pub destinations: Vec<Destination>,
     #[serde(default)]
     pub dependencies: Vec<Dependency>,
+    #[serde(default)]
+    pub exclusions: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -325,6 +340,7 @@ impl Catalog {
             } else {
                 read_metadata(&payload, &files)?
             };
+            let metadata_fields = metadata.fields();
             let generic_folder =
                 source == SourceKind::Folder && generic_folder_name(&original_name);
             let inferred_id = if loader {
@@ -356,18 +372,29 @@ impl Catalog {
                     file.destination = plugins_exist.then_some(suggested.clone());
                     file.suggested_destination = Some(suggested);
                 } else {
-                    file.destination = metadata
-                        .package
+                    file.destination = metadata_fields
                         .as_ref()
-                        .and_then(|(prefix, id)| {
-                            let path = file.path.strip_prefix(prefix).unwrap_or(&file.path);
-                            if prefix.is_empty() || file.path.starts_with(prefix) {
-                                Some(format!("packages/{id}/{path}"))
-                            } else {
-                                None
-                            }
+                        .and_then(|fields| fields.destinations.as_ref())
+                        .and_then(|destinations| {
+                            destinations
+                                .iter()
+                                .find(|(path, _)| path.eq_ignore_ascii_case(&file.path))
+                                .map(|(_, destination)| destination.clone())
                         })
-                        .or_else(|| paths::known_destination(&file.path));
+                        .or_else(|| {
+                            metadata
+                                .package
+                                .as_ref()
+                                .and_then(|(prefix, id)| {
+                                    let path = file.path.strip_prefix(prefix).unwrap_or(&file.path);
+                                    if prefix.is_empty() || file.path.starts_with(prefix) {
+                                        Some(format!("packages/{id}/{path}"))
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .or_else(|| paths::known_destination(&file.path))
+                        });
                     if file.destination.is_none() && !file.metadata && is_native(&file.path) {
                         file.suggested_destination = Some(format!(
                             "plugins/{}",
@@ -378,6 +405,17 @@ impl Catalog {
                         ));
                     }
                 }
+                file.config = metadata_fields
+                    .as_ref()
+                    .and_then(|fields| fields.config_files.as_ref())
+                    .is_some_and(|patterns| {
+                        patterns.iter().any(|pattern| {
+                            metadata_matches(pattern, &file.path)
+                                || file.destination.as_deref().is_some_and(|destination| {
+                                    metadata_matches(pattern, destination)
+                                })
+                        })
+                    });
                 if !loader {
                     let global = super::exclusions::matching_pattern(
                         &global_exclusions.global,
@@ -395,8 +433,21 @@ impl Catalog {
                         &global_exclusions.mod_patterns,
                         &file.path,
                     )?);
+                    let manifest = if let Some(patterns) = metadata_fields
+                        .as_ref()
+                        .and_then(|fields| fields.exclusions.as_ref())
+                    {
+                        super::exclusions::matching_pattern(
+                            patterns,
+                            file.destination.as_deref().unwrap_or(&file.path),
+                        )?
+                        .or(super::exclusions::matching_pattern(patterns, &file.path)?)
+                    } else {
+                        None
+                    };
                     if let Some(reason) = global
                         .or(per_mod)
+                        .or(manifest)
                         .or_else(|| super::exclusions::automatic(&file.path).map(str::to_owned))
                     {
                         if file.suggested_destination.is_none() {
@@ -562,6 +613,7 @@ impl Catalog {
                 files,
                 dependencies,
                 loader,
+                metadata: metadata_fields,
             };
             fs::write(
                 token_root.join("inspection.json"),
@@ -601,6 +653,11 @@ impl Catalog {
         }
         paths::version(&request.version)?;
         dependencies::validate(&request.dependencies)?;
+        let exclusions = request
+            .exclusions
+            .as_ref()
+            .map(|patterns| super::exclusions::normalize(patterns.clone()))
+            .transpose()?;
         if request.name.trim().is_empty() || request.name.len() > 120 {
             return Err(invalid("mod name must be 1–120 characters"));
         }
@@ -756,6 +813,15 @@ impl Catalog {
             None
         };
         transaction.execute("INSERT INTO mods (id, name, source_type, source_reference, loader) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET name = excluded.name, loader = MAX(mods.loader, excluded.loader), source_reference = CASE WHEN mods.source_type='folder' AND excluded.source_type='folder' THEN excluded.source_reference ELSE mods.source_reference END", params![request.id, request.name, source_name(inspection.source), inspection.source_path, inspection.loader || request.id == "vise"])?;
+        if let Some(exclusions) = exclusions {
+            transaction.execute("DELETE FROM mod_exclusions WHERE mod_id=?1", [&request.id])?;
+            for pattern in exclusions {
+                transaction.execute(
+                    "INSERT INTO mod_exclusions (mod_id,pattern) VALUES (?1,?2)",
+                    params![request.id, pattern],
+                )?;
+            }
+        }
         let version_id = transaction.query_row("INSERT INTO mod_versions (mod_id, version, payload_path, original_archive_path) VALUES (?1, ?2, ?3, ?4) RETURNING id", params![request.id, request.version, format!("{}/{}/payload", request.id, request.version), archive], |row| row.get::<_, i64>(0))?;
         for dependency in &request.dependencies {
             transaction.execute("INSERT INTO version_dependencies (version_id, dependency_id, range) VALUES (?1, ?2, ?3)", params![version_id, dependency.id, dependency.range])?;
@@ -1379,6 +1445,7 @@ fn collect(root: &Path, current: &Path) -> Result<Vec<ImportFile>, CoreError> {
                 optional: false,
                 auto_excluded: false,
                 exclusion_reason: None,
+                config: false,
             });
         }
     }
@@ -1674,8 +1741,38 @@ struct Metadata {
     #[serde(rename = "dependencies")]
     raw_dependencies: Option<serde_json::Value>,
     depends: Option<serde_json::Value>,
+    #[serde(alias = "exclude")]
+    exclusions: Option<Vec<String>>,
+    #[serde(rename = "configFiles", alias = "config_files", alias = "configs")]
+    config_files: Option<Vec<String>>,
+    destinations: Option<HashMap<String, String>>,
+    #[serde(skip)]
+    found: bool,
     #[serde(skip)]
     package: Option<(String, String)>,
+}
+
+impl Metadata {
+    fn fields(&self) -> Option<ModMetadata> {
+        if !self.found {
+            return None;
+        }
+        Some(ModMetadata {
+            dependencies: (self.raw_dependencies.is_some() || self.depends.is_some())
+                .then(|| self.dependencies.clone()),
+            exclusions: self.exclusions.clone(),
+            config_files: self.config_files.clone(),
+            destinations: self.destinations.clone(),
+        })
+    }
+}
+
+fn metadata_matches(pattern: &str, path: &str) -> bool {
+    globset::GlobBuilder::new(pattern)
+        .literal_separator(true)
+        .case_insensitive(true)
+        .build()
+        .is_ok_and(|glob| glob.compile_matcher().is_match(path.replace('\\', "/")))
 }
 
 fn read_metadata(root: &Path, files: &[ImportFile]) -> Result<Metadata, CoreError> {
@@ -1701,6 +1798,19 @@ fn read_metadata(root: &Path, files: &[ImportFile]) -> Result<Metadata, CoreErro
     let contents = fs::read(root.join(paths::relative(&first.path)?))?;
     let mut metadata: Metadata = serde_json::from_slice(&contents)
         .map_err(|error| invalid(format!("invalid {}: {error}", first.path)))?;
+    metadata.found = true;
+    if let Some(patterns) = &metadata.exclusions {
+        metadata.exclusions = Some(super::exclusions::normalize(patterns.clone())?);
+    }
+    if let Some(patterns) = &metadata.config_files {
+        metadata.config_files = Some(super::exclusions::normalize(patterns.clone())?);
+    }
+    if let Some(destinations) = &metadata.destinations {
+        for (path, destination) in destinations {
+            paths::relative(path)?;
+            paths::relative(destination)?;
+        }
+    }
     if let Some(value) = metadata
         .raw_dependencies
         .as_ref()
@@ -1907,6 +2017,7 @@ mod tests {
             name: name.into(),
             version: version.into(),
             dependencies: inspection.dependencies.clone(),
+            exclusions: None,
             destinations: inspection
                 .files
                 .iter()
@@ -1974,6 +2085,52 @@ mod tests {
             catalog
                 .stage_import(request(&inspection, "sample", "Sample", "1.0.0"))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn rereads_metadata_dependencies_exclusions_destinations_and_config_files() {
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("metadata.zip");
+        archive(&source, &[
+            ("vmod.json", br#"{"id":"sample","name":"Sample","version":"1.0.0","dependencies":{"base":">=1.0.0"},"exclusions":["docs/**"],"configFiles":["plugins/data.bin"],"destinations":{"plugins/data.bin":"plugins/custom.bin"}}"#),
+            ("plugins/data.bin", b"data"),
+            ("docs/readme.txt", b"docs"),
+        ]);
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Archive)
+            .unwrap();
+        let metadata = inspection.metadata.clone().unwrap();
+        assert_eq!(metadata.dependencies.unwrap()[0].id, "base");
+        assert_eq!(metadata.exclusions.unwrap(), ["docs/**"]);
+        assert_eq!(
+            metadata.destinations.unwrap()["plugins/data.bin"],
+            "plugins/custom.bin"
+        );
+        let file = inspection
+            .files
+            .iter()
+            .find(|file| file.path == "plugins/data.bin")
+            .unwrap();
+        assert!(file.config);
+        assert_eq!(file.destination.as_deref(), Some("plugins/custom.bin"));
+        assert!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path == "docs/readme.txt")
+                .unwrap()
+                .auto_excluded
+        );
+        let mut request = request(&inspection, "sample", "Sample", "1.0.0");
+        request.exclusions = Some(vec!["docs/**".into()]);
+        catalog.stage_import(request).unwrap();
+        assert_eq!(
+            catalog
+                .exclusions(Some("sample".into()))
+                .unwrap()
+                .mod_patterns,
+            ["docs/**"]
         );
     }
 
@@ -2545,6 +2702,7 @@ mod tests {
                 name: "Sample".into(),
                 version: "1.0.0".into(),
                 dependencies: vec![],
+                exclusions: None,
                 destinations: inspection
                     .files
                     .iter()

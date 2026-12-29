@@ -6,7 +6,7 @@ import { Modal } from "@/components/ui/modal"
 import { dependencyIssueLabel } from "@/lib/dependencies"
 import type { DeploymentPlan } from "@/lib/deployment"
 import type { CatalogMod } from "@/lib/imports"
-import { ErrorNotice } from "@/components/error-notice"
+import { ErrorNotice, ErrorRecorder } from "@/components/error-notice"
 
 export type PlannedDeployment = { mod: CatalogMod; plan?: DeploymentPlan; error?: string }
 
@@ -40,14 +40,14 @@ export function DeployAllDialog({ open, plans, selected, applied, errors, error,
     const { id } = item.mod
     if (applied[id]) return <span className="text-xs text-theme-accent-soft">Deployed</span>
     const failure = errors[id] ?? item.error
-    if (failure) return <div className="text-right"><p className="text-xs text-destructive">{failure}</p><Button size="sm" variant="outline" disabled={errors[id] ? busy : planning} onClick={() => onReview(item.mod)}>Review error</Button></div>
+    if (failure) return <div className="text-right"><ErrorRecorder source="Library bulk deployment" modId={id} message={failure} /><p className="text-xs text-destructive">{failure}</p><Button size="sm" variant="outline" disabled={errors[id] ? busy : planning} onClick={() => onReview(item.mod)}>Review error</Button></div>
     if (!item.plan) return <span className="text-xs text-muted-foreground">Planning…</span>
     if (deployConflict(item)) return <Button size="sm" variant="outline" disabled={busy} onClick={() => onReview(item.mod)}>Review conflict</Button>
     return <span className="text-xs text-muted-foreground">Ready</span>
   }
 
   return <Modal open={open} title={selectedOnly ? "Deploy Selected Mods" : "Deploy All Mods"} description="Select staged mods. Review conflicts individually." onClose={() => { if (!busy || planning) onClose() }}>
-    {error && <ErrorNotice message={error} className="mb-3" />}
+    {error && <ErrorNotice source="Library bulk deployment" message={error} className="mb-3" />}
     {planning && <div role="status" className="mb-3 flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle className="size-4 animate-spin text-theme-accent" />Planning deployments… {progress.done}/{progress.total}</div>}
     {!planning && ready.length > 0 && <label className="mb-3 flex items-center gap-2 text-sm">
       <Checkbox checked={allSelected} indeterminate={selectedCount > 0 && !allSelected} disabled={busy} onChange={(event) => onSelect(Object.fromEntries(ready.map((item) => [item.mod.id, event.target.checked])))} />
