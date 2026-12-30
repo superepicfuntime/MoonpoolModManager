@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.1
+
+- Warn before launching when mods are staged but not deployed; cancel or launch anyway.
+- Fix false VISE updates for GTA6 Mods FR pages and prevent cached VISE releases from appearing for unrelated manual sources.
+- Allow LibertyCity imports without published versions; infer versions from filenames when possible and keep unsupported update checks in the Library without repeated errors.
+- Run Dashboard checks concurrently, include supported manual sources, and skip redundant asset selection for single-asset websites.
+- Avoid duplicate-ID warnings for folder updates and automatically add VISE as a dependency for VISE package mods.
+- Add a non-blocking disclaimer about verifying third-party mod authenticity and safety independently.
+
 ## 1.4.0
 
 - Automatically exclude installation scripts and common documentation files; hide built-in exclusions by default while keeping explicit overrides visible.

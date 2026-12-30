@@ -60,6 +60,12 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for tests and architecture.
 
 ## Adding mods
 
+Moonpool does not endorse or guarantee the authenticity or safety of any
+third-party mod or source. You are responsible for verifying both independently
+before downloading or installing a mod. Check the publisher, official project
+or source, and file details; use a trusted malware scanner where appropriate.
+Supporting a website or checking a release does not mean Moonpool has vetted it.
+
 | Source | Details |
 | --- | --- |
 | Git release | GitHub, GitLab, Gitea, Forgejo, and Codeberg, including self-hosted servers |
@@ -92,11 +98,16 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for tests and architecture.
   and prefers a linked Git repository when available. Public downloads are
   supported; if a site requires a browser challenge or sign-in, download there
   and import the archive yourself. If a page does not publish a mod version,
-  check it manually or link a Git repository. GTA6Modding is update-check only.
+  check it manually or link a Git repository. LibertyCity imports still work:
+  Moonpool infers a version from the filename when possible, otherwise you can
+  enter it in import review. Unsupported version checks remain marked in the
+  Library without generating repeated errors. GTA6Modding is update-check only.
+  LibertyCity filenames are checked for version information when no version is
+  published on the page.
 - **Check All** in Library checks all eligible mod sources and folders, plus
   Moonpool updates. When mods are selected, it checks the selection. The
-  Dashboard's **Check** checks linked Git repositories and VISE; use Library
-  to check supported manual mod websites.
+  Dashboard's **Check** also checks supported manual mod websites and VISE;
+  checks run concurrently.
 - Repository downloads are deleted once staged, because the version keeps its
   own copy of the archive. Abandoned downloads and import reviews are removed at
   startup after seven days.
@@ -122,7 +133,8 @@ directory level.
 Dependencies are optional; ranges use SemVer. You can also supply an array of
 dependency IDs or objects such as `{"id":"example-base","range":">=1.0.0"}`.
 For VISE packages, use `vise.mod.json` instead: Moonpool maps its files to
-`packages/<id>/`.
+`packages/<id>/` and automatically marks VISE as a dependency when no explicit
+VISE dependency is present.
 
 ## Deploying
 
@@ -208,7 +220,8 @@ minimum and maximum dependencies for `vise`.
 - Failed Settings and Edit Mod saves offer **Revert** to restore the last
   saved values without undoing successful operations.
 - **Launch Game** detects LARP, Vodka, and Tequila launchers near the game
-  folder, or uses an executable or Steam URL that you choose.
+  folder, or uses an executable or Steam URL that you choose. It warns before
+  launching when mods are staged but not deployed; you can cancel or launch anyway.
 - **VISE**, the native mod loader, can be installed and updated from the
   Dashboard or Settings. Explicit update requests stage the Windows asset
   without a review when it is known; an ambiguous asset still requires a

@@ -275,9 +275,9 @@ fn parse_page(url: &Url, html: &str) -> Result<Release, CoreError> {
     .or_else(|| {
         if !host.contains("libertycity.net") { return None; }
         let filename = capture(html, r#"(?is)class="filename"[^>]*>([^<]+)</"#)?;
-        let pattern = Regex::new(r"(?i)(?:^|[-_])v?(\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?)(?:[-_.]|$)").ok()?;
-        pattern.captures(&filename).and_then(|found| found.get(1)).map(|found| found.as_str().to_owned())
+        liberty_filename_version(&filename)
     })
+    .or_else(|| if host.contains("libertycity.net") { Some(String::new()) } else { None })
     .ok_or_else(|| web(format!("{} does not list a mod version; open the mod page to check manually or link a Git repository if available", url)))?;
     let mut release = Release {
         tag: version,
@@ -304,19 +304,73 @@ fn parse_page(url: &Url, html: &str) -> Result<Release, CoreError> {
             let download = url
                 .join(&decode(found.get(1).unwrap().as_str()))
                 .map_err(web)?;
+            let filename = capture(html, r#"(?is)class="filename"[^>]*>([^<]+)</"#)
+                .filter(|name| paths::component(name).is_ok())
+                .unwrap_or_else(|| "mod.zip".into());
             release
                 .assets
-                .push(asset(&download, "mod.zip".into(), 0, true, None));
+                .push(asset(&download, filename, 0, true, None));
         }
     }
     Ok(release)
 }
 
 fn page_git(html: &str) -> Option<String> {
-    let pattern = Regex::new(r#"(?i)https?://(?:www\.)?(?:github\.com|gitlab\.com|codeberg\.org|gitea\.com)/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"#).ok()?;
+    let pattern = Regex::new(r#"(?is)<a\b([^>]+)>(.*?)</a>"#).ok()?;
+    let href = Regex::new(r#"(?i)\bhref\s*=\s*["']([^"']+)["']"#).ok()?;
+    let mut fallback = None;
+    for link in pattern.captures_iter(html) {
+        let attributes = link.get(1)?.as_str();
+        let Some(url) = href
+            .captures(attributes)
+            .and_then(|found| found.get(1))
+            .and_then(|found| git_url(&decode(found.as_str())))
+        else {
+            continue;
+        };
+        let body = text(link.get(2)?.as_str());
+        let label = body.to_ascii_lowercase();
+        let is_dependency = label.contains("requirement")
+            || label.contains("dependency")
+            || label.contains("prerequisite")
+            || matches!(label.as_str(), "vise" | "vicehook" | "vice hook")
+            || (label.contains("github.com/letilav0/vise") && label.contains("/releases"))
+            || (label.contains("github.com/")
+                && label.contains("vicehook")
+                && label.contains("/releases"));
+        if is_dependency
+            || (url.to_ascii_lowercase().ends_with("/vise")
+                || url.to_ascii_lowercase().ends_with("/vicehook"))
+        {
+            continue;
+        }
+
+        if label.contains("source")
+            || label.contains("github")
+            || label.contains("gitlab")
+            || label.contains("repository")
+            || attributes.contains("github")
+            || attributes.contains("gitlab")
+            || label.is_empty()
+        {
+            return Some(url);
+        }
+        if fallback.is_none() {
+            fallback = Some(url);
+        }
+    }
+    fallback
+}
+
+fn liberty_filename_version(filename: &str) -> Option<String> {
+    let stem = std::path::Path::new(filename).file_stem()?.to_str()?;
+    let pattern =
+        Regex::new(r"(?i)(?:^|[-_])v?(\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?)(?:[-_.]|$)")
+            .ok()?;
     pattern
-        .find_iter(html)
-        .find_map(|found| git_url(&decode(found.as_str())))
+        .captures(stem)
+        .and_then(|found| found.get(1))
+        .map(|found| found.as_str().to_owned())
 }
 
 fn vise_page(url: &Url, data: Value) -> Result<Release, CoreError> {
@@ -491,14 +545,54 @@ mod tests {
     }
 
     #[test]
+    fn ignores_dependency_git_links_before_the_actual_mod_repository() {
+        let html = r#"<p>Requirements: <a href="https://github.com/letilav0/VISE/releases/latest">VISE</a></p><a href="https://github.com/crussong/four-wheel-motel" target="_blank"><span class="elementor-icon-list-icon"><svg></svg></span></a>"#;
+        assert_eq!(
+            page_git(html).as_deref(),
+            Some("https://github.com/crussong/four-wheel-motel")
+        );
+        assert_eq!(
+            page_git(r#"<a href="https://github.com/letilav0/VISE/releases/latest">VISE</a>"#),
+            None
+        );
+        assert_eq!(
+            page_git(
+                r#"<a href="https://github.com/letilav0/VISE/releases/latest">https://github.com/letilav0/VISE/releases/latest</a>"#
+            ),
+            None
+        );
+        for slug in [
+            "keep-it-professional-criminal-profile-rebalance",
+            "stable-relationship-slower-relationship-decay",
+        ] {
+            let html = r#"<p>Install VISE: <a href="https://github.com/letilav0/VISE/releases/latest">https://github.com/letilav0/VISE/releases/latest</a></p><div class="version1"><div>1.0.0</div></div>"#;
+            let url = Url::parse(&format!("https://gta6-mods.fr/en/{slug}/")).unwrap();
+            assert_eq!(page_git(html), None);
+            assert_eq!(parse_page(&url, html).unwrap().tag, "1.0.0");
+        }
+    }
+
+    #[test]
     fn missing_libertycity_version_is_actionable_and_filename_fallback_is_explicit() {
         let url = Url::parse("https://libertycity.net/files/gta-6/250733-fair-races.html").unwrap();
         let html = r#"<h1>Fair Races</h1><div class="filenote"></div><span class="filename">fair-races_1797788365_502038.zip</span>"#;
-        let error = parse_page(&url, html).unwrap_err().to_string();
-        assert!(error.contains("does not list a mod version"));
-        assert!(error.contains(url.as_str()));
+        let release = parse_page(&url, html).unwrap();
+        assert!(release.tag.is_empty());
+        assert_eq!(release.name, "Fair Races");
+        assert_eq!(release.assets.len(), 0);
+        let html = r##"<div class="filenote"></div><span class="filename">fair-races_1797788365_502038.zip</span><a data-href="/index.php?do=files&amp;op=showfile&amp;v2=0&amp;lid=123">Download</a>"##;
+        let release = parse_page(&url, html).unwrap();
+        assert_eq!(release.assets[0].name, "fair-races_1797788365_502038.zip");
         let html = r#"<div class="filenote"></div><span class="filename">example-v1.2.3_1797788365.zip</span>"#;
         assert_eq!(parse_page(&url, html).unwrap().tag, "1.2.3");
+        assert_eq!(
+            liberty_filename_version("example_1.2.3.zip"),
+            Some("1.2.3".into())
+        );
+        assert_eq!(
+            liberty_filename_version("fair-races_1797788365_502038.zip"),
+            None
+        );
     }
 
     #[test]

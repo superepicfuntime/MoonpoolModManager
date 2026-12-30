@@ -533,7 +533,17 @@ impl Catalog {
                     }
                 }
             }
-            let mut dependencies = metadata.dependencies;
+            let mut dependencies = metadata.dependencies.clone();
+            if metadata.package.is_some()
+                && !dependencies
+                    .iter()
+                    .any(|dependency| dependency.id.eq_ignore_ascii_case("vise"))
+            {
+                dependencies.push(Dependency {
+                    id: "vise".into(),
+                    range: None,
+                });
+            }
             let loader_mod = if !loader {
                 self.connect()
                     .and_then(|connection| loader_id(&connection))?
@@ -1851,7 +1861,8 @@ impl Metadata {
             dependencies: (self.raw_dependencies.is_some()
                 || self.depends.is_some()
                 || self.min_vise_version.is_some()
-                || self.max_vise_version.is_some())
+                || self.max_vise_version.is_some()
+                || self.package.is_some())
             .then(|| self.dependencies.clone()),
             exclusions: self.exclusions.clone(),
             config_files: self.config_files.clone(),
@@ -1963,6 +1974,16 @@ fn read_metadata(root: &Path, files: &[ImportFile]) -> Result<Metadata, CoreErro
             format!("{parent}/")
         };
         metadata.package = Some((prefix, id.clone()));
+        if !metadata
+            .dependencies
+            .iter()
+            .any(|dependency| dependency.id.eq_ignore_ascii_case("vise"))
+        {
+            metadata.dependencies.push(Dependency {
+                id: "vise".into(),
+                range: None,
+            });
+        }
     }
     Ok(metadata)
 }
@@ -2522,6 +2543,23 @@ mod tests {
                 .as_deref()
                 .is_some_and(|destination| destination.starts_with("packages/sample/"))
         }));
+        assert!(
+            inspection
+                .dependencies
+                .iter()
+                .any(|dependency| dependency.id == "vise")
+        );
+        assert!(
+            inspection
+                .metadata
+                .as_ref()
+                .unwrap()
+                .dependencies
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|dependency| dependency.id == "vise")
+        );
         let unknown = root.path().join("unknown");
         fs::create_dir(&unknown).unwrap();
         fs::write(unknown.join("file.txt"), b"text").unwrap();

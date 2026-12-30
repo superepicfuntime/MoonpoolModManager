@@ -8,7 +8,7 @@ import { LibraryView, type DeployTarget } from "@/views/library-view"
 import { getGameLaunch, getSettings, getSetupAttention, launchGame, saveGameLaunch, saveSettings, type GameLaunch, type GameLaunchSettings, type Settings } from "@/lib/settings"
 import type { PendingImport, ViewId } from "@/types"
 import { classifyImportPath, folderHasChanges, getFolderUpdates, listMods, type FolderUpdate } from "@/lib/imports"
-import { checkModUpdates, getCachedUpdates, getUpdateChecks, type UpdateCheck, type UpdateResult } from "@/lib/github"
+import { checkModUpdates, getCachedUpdates, getUpdateChecks, unsupportedUpdate, type UpdateCheck, type UpdateResult } from "@/lib/github"
 import { checkVise } from "@/lib/vise"
 import { OverlayScrollbars } from "@/components/overlay-scrollbars"
 import { coalesce } from "@/lib/coalesce"
@@ -19,6 +19,7 @@ import { useImportDrop } from "@/lib/use-import-drop"
 import { FeedbackHost } from "@/components/feedback"
 import { getErrors, type ErrorHistoryItem } from "@/lib/history"
 import { latestError, readErrorCursor, unreadErrors } from "@/lib/error-attention"
+import { ask } from "@tauri-apps/plugin-dialog"
 
 const ActivityView = lazy(() => import("@/views/activity-view").then((module) => ({ default: module.ActivityView })))
 const SetupWizard = lazy(() => import("@/components/setup-wizard").then((module) => ({ default: module.SetupWizard })))
@@ -154,12 +155,12 @@ function App() {
       const loader = mods.find((mod) => mod.loader || mod.id === "vise")
       setLoaderId(loader?.id ?? "vise")
       setPendingDeployments(mods.filter((mod) => mod.status === "staged").length)
-      const linked = mods.filter((mod) => mod.repository && mod.status !== "disabled")
+      const linked = mods.filter((mod) => (mod.repository || mod.sourceUrl || mod.loader || mod.id === "vise") && mod.status !== "disabled")
       const result: Record<string, UpdateResult> = {}
-      for (const mod of linked) {
-        checkedMods.current.set(mod.id, `${mod.repository}@${mod.version}`)
-        try { result[mod.id] = await checkModUpdates(mod.id) } catch (error) { setUpdateError(errorMessage(error)) }
-      }
+      await Promise.allSettled(linked.map(async (mod) => {
+        checkedMods.current.set(mod.id, `${mod.repository ?? mod.sourceUrl ?? "vise"}@${mod.version}`)
+        try { result[mod.id] = await checkModUpdates(mod.id) } catch (error) { const message = errorMessage(error); if (!unsupportedUpdate(message)) setUpdateError((current) => current ?? message) }
+      }))
       if (loader && !linked.some((mod) => mod.id === loader.id)) {
         try {
           const release = await checkVise()
@@ -189,8 +190,8 @@ function App() {
       setLoaderId(mods.find((mod) => mod.loader || mod.id === "vise")?.id ?? "vise")
       setPendingDeployments(mods.filter((mod) => mod.status === "staged").length)
       // Newly linked, enabled, or switched mods have no result for their current state.
-      for (const mod of mods.filter((mod) => mod.repository && mod.status !== "disabled")) {
-        const state = `${mod.repository}@${mod.version}`
+      for (const mod of mods.filter((mod) => (mod.repository || mod.sourceUrl) && mod.status !== "disabled")) {
+        const state = `${mod.repository ?? mod.sourceUrl}@${mod.version}`
         if (!startupChecked.current || checkedMods.current.get(mod.id) === state) continue
         checkedMods.current.set(mod.id, state)
         const update = await checkModUpdates(mod.id)
@@ -225,7 +226,11 @@ function App() {
 
   async function startGame() {
     setLaunching(true)
-    try { await launchGame(); setGameLaunch(await getGameLaunch()); setError(null) } catch (error) { setError(errorMessage(error)) } finally { setLaunching(false) }
+    try {
+      const staged = (await listMods()).filter((mod) => mod.status === "staged")
+      if (staged.length && !await ask(`${staged.length} mod${staged.length === 1 ? " is" : "s are"} staged but not deployed: ${staged.map((mod) => mod.name).join(", ")}. Launch anyway?`, { title: "Launch with undeployed mods?", kind: "warning", okLabel: "Launch anyway", cancelLabel: "Cancel" })) return
+      await launchGame(); setGameLaunch(await getGameLaunch()); setError(null)
+    } catch (error) { setError(errorMessage(error)) } finally { setLaunching(false) }
   }
 
   return (

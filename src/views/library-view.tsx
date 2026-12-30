@@ -11,7 +11,7 @@ import { discardImport, folderHasChanges, getFolderUpdates, getImportDecisions, 
 import { applyDeployment, disableMod, getOwnershipConflicts, getStagingIssues, planDeployment, resetStaging, verifyDeployments, type DeploymentPlan, type DeploymentResult, type OwnershipConflict, type Resolution, type StagingIssue } from "@/lib/deployment"
 import { getVersions, removeVersion, type VersionInfo } from "@/lib/history"
 import { removableVersions, removeOldVersions } from "@/lib/version-cleanup"
-import { checkModUpdates, downloadGithub, listModReleases, sourceLabel, type Release, type ReleaseAsset, type UpdateCheck, type UpdateResult } from "@/lib/github"
+import { checkModUpdates, downloadGithub, listModReleases, sourceLabel, unsupportedUpdate, type Release, type ReleaseAsset, type UpdateCheck, type UpdateResult } from "@/lib/github"
 import { viseAsset } from "@/lib/vise"
 import { stageVise } from "@/lib/vise-update"
 import { GithubRelease } from "@/components/github-release"
@@ -499,6 +499,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
         else if (editingMod) setNotice(result.comparison === "newer" || result.comparison === "manual" ? `Update available: ${result.release.tag}.` : `Latest stable release: ${result.release.tag}.`)
       } catch (error) {
         const message = errorMessage(error)
+        if (unsupportedUpdate(message)) { setError(null); return }
         if (editingMod) editCheckError.current = message
         setError(message)
       } finally { setBusy(false); onUpdateChecks() }
@@ -579,11 +580,12 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
         const failures: Array<{ id: string; name: string; message: string } | string> = results.flatMap((result, index) => result.status === "rejected" ? [{ id: linked[index].id, name: linked[index].name, message: errorMessage(result.reason) }] : [])
         if (foldersResult[0].status === "rejected") failures.push(errorMessage(foldersResult[0].reason))
         onUpdatesChecked(Object.fromEntries(successes))
-        setNotice(`${successes.filter(([, result]) => result.comparison === "newer" || result.comparison === "manual").length} mod update(s) and ${Object.values(relevant).filter(folderHasChanges).length} folder change(s) to review.`)
-        if (failures.length) {
-          const message = failures.map((failure) => typeof failure === "string" ? failure : `${failure.name}: ${failure.message}`).join("; ")
+        setNotice(`${successes.filter(([, result]) => result.release && (result.comparison === "newer" || result.comparison === "manual")).length} mod update(s) and ${Object.values(relevant).filter(folderHasChanges).length} folder change(s) to review.`)
+        const actionable = failures.filter((failure) => typeof failure === "string" || !unsupportedUpdate(failure.message))
+        if (actionable.length) {
+          const message = actionable.map((failure) => typeof failure === "string" ? failure : `${failure.name}: ${failure.message}`).join("; ")
           setError(message)
-          if (failures.every((failure) => typeof failure !== "string")) setBulkCheckErrors({ message, failures: failures.filter((failure): failure is { id: string; name: string; message: string } => typeof failure !== "string") })
+          if (actionable.every((failure) => typeof failure !== "string")) setBulkCheckErrors({ message, failures: actionable.filter((failure): failure is { id: string; name: string; message: string } => typeof failure !== "string") })
         }
         else setError(null)
       } catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
