@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sysinfo::{ProcessesToUpdate, System};
 use url::Url;
@@ -46,12 +46,11 @@ const GAMES: [&str; 6] = [
 impl Catalog {
     pub fn game_launch(&self) -> Result<GameLaunch, CoreError> {
         let connection = self.connect()?;
+        let key = super::profiles::launch_key(super::profiles::active_id(&connection)?);
         let saved: Option<String> = connection
-            .query_row(
-                "SELECT value FROM settings WHERE key='game_launch'",
-                [],
-                |row| row.get(0),
-            )
+            .query_row("SELECT value FROM settings WHERE key=?1", [&key], |row| {
+                row.get(0)
+            })
             .optional()?;
         let saved = saved
             .map(|value| serde_json::from_str::<GameLaunchSettings>(&value))
@@ -59,7 +58,7 @@ impl Catalog {
             .map_err(|error| CoreError::Catalog(error.to_string()))?
             .unwrap_or_default();
         let game = connection.query_row(
-            "SELECT game_path FROM profile_paths WHERE profile_id=1",
+            "SELECT game_path FROM profile_paths WHERE profile_id=(SELECT id FROM active_profile)",
             [],
             |row| row.get::<_, Option<String>>(0),
         )?;
@@ -107,7 +106,9 @@ impl Catalog {
         }
         let value = serde_json::to_string(&settings)
             .map_err(|error| CoreError::Catalog(error.to_string()))?;
-        self.connect()?.execute("INSERT INTO settings (key,value) VALUES ('game_launch',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [value])?;
+        let connection = self.connect()?;
+        let key = super::profiles::launch_key(super::profiles::active_id(&connection)?);
+        connection.execute("INSERT INTO settings (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, value])?;
         self.game_launch()
     }
 

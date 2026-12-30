@@ -277,7 +277,7 @@ impl Catalog {
             }
         }
         let staging: Option<String> = transaction.query_row(
-            "SELECT staging_path FROM profile_paths WHERE profile_id=1",
+            "SELECT staging_path FROM profile_paths WHERE profile_id=(SELECT id FROM active_profile)",
             [],
             |row| row.get(0),
         )?;
@@ -308,7 +308,7 @@ impl Catalog {
                 }
                 if let Some(Some(folder)) = folder_path {
                     let staging: Option<String> = transaction.query_row(
-                        "SELECT staging_path FROM profile_paths WHERE profile_id=1",
+                        "SELECT staging_path FROM profile_paths WHERE profile_id=(SELECT id FROM active_profile)",
                         [],
                         |row| row.get(0),
                     )?;
@@ -472,11 +472,11 @@ impl Catalog {
                     )?;
                 }
                 if old == id && previous_name == name {
-                    transaction.execute("INSERT INTO history (profile_id,mod_id,action,detail) VALUES (1,?1,'mod_edited',?2)", params![id, format!("Updated mod settings for {name}")])?;
+                    transaction.execute("INSERT INTO history (profile_id,mod_id,action,detail) VALUES ((SELECT id FROM active_profile),?1,'mod_edited',?2)", params![id, format!("Updated mod settings for {name}")])?;
                 }
             }
             if old != id || previous_name != name {
-                transaction.execute("INSERT INTO history (profile_id,mod_id,action,detail) VALUES (1,?1,'mod_edited',?2)", params![id, if old != id { format!("Renamed {previous_name} ({old}) to {name} ({id})") } else { format!("Renamed {previous_name} to {name}") }])?;
+                transaction.execute("INSERT INTO history (profile_id,mod_id,action,detail) VALUES ((SELECT id FROM active_profile),?1,'mod_edited',?2)", params![id, if old != id { format!("Renamed {previous_name} ({old}) to {name} ({id})") } else { format!("Renamed {previous_name} to {name}") }])?;
             }
             transaction.commit()?;
             Ok::<_, CoreError>(())

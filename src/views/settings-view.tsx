@@ -18,7 +18,7 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
-import { exportCatalog, exportConfiguration, getStrategy, importCatalog, importConfiguration, openLogs, setStrategy, type DeploymentStrategy, type GameLaunch, type GameLaunchSettings, type Settings } from "@/lib/settings"
+import { exportCatalog, exportConfiguration, getStrategy, importCatalog, importConfiguration, openLogs, removeProfile, saveProfile, setStrategy, type DeploymentProfile, type DeploymentStrategy, type GameLaunch, type GameLaunchSettings, type Settings } from "@/lib/settings"
 import { getExclusions, parseExclusions, setExclusions } from "@/lib/exclusions"
 import { githubAuthStatus, githubLogin, githubLogout, type GithubAuthStatus, type Release, type ReleaseAsset } from "@/lib/github"
 import { checkVise, viseAsset } from "@/lib/vise"
@@ -44,9 +44,13 @@ type SettingsViewProps = {
   onUpdateChecks: () => void
   revision?: number
   appUpdate: AppUpdateState
+  profiles: DeploymentProfile[]
+  onProfilesChange: () => void
+  onSwitchProfile: (id: number) => void
+  switching: boolean
 }
 
-export function SettingsView({ settings, onSave, folderError, onDismissFolderError, saving, loading, onOpenWizard, gameLaunch, onSaveGameLaunch, onCatalogChange, onUpdateChecks, revision = 0, appUpdate }: SettingsViewProps) {
+export function SettingsView({ settings, onSave, folderError, onDismissFolderError, saving, loading, onOpenWizard, gameLaunch, onSaveGameLaunch, onCatalogChange, onUpdateChecks, revision = 0, appUpdate, profiles, onProfilesChange, onSwitchProfile, switching }: SettingsViewProps) {
   const [stagingPath, setStagingPath] = useState(settings.stagingPath ?? "")
   const [gamePath, setGamePath] = useState(settings.gamePath ?? "")
   const [pickerError, setPickerError] = useState<string | null>(null)
@@ -70,6 +74,10 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
   const [configurationResult, setConfigurationResult] = useState<{ missing: string[]; deploymentPending?: string[] } | null>(null)
   const [githubAuth, setGithubAuth] = useState<GithubAuthStatus | null>(null)
   const [authBusy, setAuthBusy] = useState(false)
+  const [profileId, setProfileId] = useState<number | null>(null)
+  const [profileName, setProfileName] = useState("")
+  const [profileGame, setProfileGame] = useState("")
+  const [profileBusy, setProfileBusy] = useState(false)
 
   function clearPickerError() { setPickerError(null); setRevertKind(null) }
 
@@ -232,6 +240,30 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
     try { setGithubAuth(await githubLogout()) } catch (error) { setPickerError(errorMessage(error)) } finally { setAuthBusy(false) }
   }
 
+  function editProfile(profile: DeploymentProfile) {
+    setProfileId(profile.id); setProfileName(profile.name); setProfileGame(profile.gamePath ?? "")
+  }
+
+  async function persistProfile() {
+    setProfileBusy(true)
+    try {
+      await saveProfile(profileId, { name: profileName, gamePath: profileGame.trim() || null })
+      onProfilesChange()
+      onCatalogChange()
+      setProfileId(null); setProfileName(""); setProfileGame("")
+    } catch (error) { setPickerError(errorMessage(error)) }
+    finally { setProfileBusy(false) }
+  }
+
+  async function deleteProfile(profile: DeploymentProfile) {
+    try {
+      if (!await ask(`Remove the ${profile.name} profile? Its saved mod selection is removed; staged files are kept. Deployed mods must be disabled first.`, { title: "Remove deployment profile?", kind: "warning", okLabel: "Remove profile", cancelLabel: "Cancel" })) return
+      await removeProfile(profile.id)
+      if (profileId === profile.id) { setProfileId(null); setProfileName(""); setProfileGame("") }
+      onProfilesChange()
+    } catch (error) { setPickerError(errorMessage(error)) }
+  }
+
   async function checkLoader() {
     setLoaderBusy(true)
     clearPickerError()
@@ -285,6 +317,13 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
         />
       </section>
       <div className="flex items-center justify-end gap-3">{saved && <Notice compact message="Folders saved." />}<Button variant="outline" title="Review your folder setup." onClick={onOpenWizard}>Run Setup Wizard</Button><Button className="bg-theme-accent text-theme-accent-foreground hover:bg-theme-accent-hover" disabled={loading || saving} onClick={() => void save()}>{saving ? "Saving..." : "Save Folders"}</Button></div>
+      </SettingsSection>
+      <SettingsSection id="settings-profiles" title="Profiles" description="Keep separate mod selections for different runners or for the same game folder. Switching profiles asks before disabling or deploying mods.">
+      <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>Profiles</CardTitle><CardDescription>Staged versions are shared. A new profile with no game folder uses the current profile's folder and launcher settings.</CardDescription></CardHeader><CardContent className="space-y-3">
+        <div className="space-y-2">{profiles.map((profile) => <div key={profile.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/8 p-2"><div><p className="text-sm font-medium">{profile.name}{profile.active ? " · Active" : ""}</p><p className="text-xs text-muted-foreground">{profile.gamePath ?? "No game folder"} · {profile.modCount} selected mod{profile.modCount === 1 ? "" : "s"}</p></div><div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => editProfile(profile)}>Edit</Button><Button size="sm" variant="outline" disabled={profile.active || switching} onClick={() => onSwitchProfile(profile.id)}>Switch</Button><Button size="sm" variant="outline" disabled={profile.id === 1 || profile.active} onClick={() => void deleteProfile(profile)}>Remove</Button></div></div>)}</div>
+        <div className="grid gap-2 sm:grid-cols-2"><label className="space-y-1 text-xs"><span>Profile name</span><Input aria-label="Profile name" value={profileName} onChange={(event) => setProfileName(event.target.value)} /></label><label className="space-y-1 text-xs"><span>Game folder (optional)</span><Input aria-label="Profile folder" value={profileGame} onChange={(event) => setProfileGame(event.target.value)} placeholder="Use the current game folder for new profiles" /></label></div>
+        <div className="flex gap-2"><Button variant="outline" disabled={profileBusy || !profileName.trim()} onClick={() => void persistProfile()}>{profileBusy ? "Saving..." : profileId ? "Save profile" : "Create profile"}</Button>{profileId && <Button variant="outline" onClick={() => { setProfileId(null); setProfileName(""); setProfileGame("") }}>New profile</Button>}</div>
+      </CardContent></Card>
       </SettingsSection>
       <SettingsSection id="settings-launch" title="Launch" description="Configure how Moonpool starts the game.">
       <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>Launch Game</CardTitle><CardDescription>Auto-detects LARP, Vodka, or Tequila launchers in the game folder or its parents. An open launcher is not counted as a running game.</CardDescription></CardHeader><CardContent className="space-y-2"><label className="block space-y-1 text-xs"><span>Executable or Steam URL (leave blank to auto-detect)</span><div className="flex gap-2"><Input aria-label="Game executable or Steam URL" value={launchTarget} onChange={(event) => setLaunchTarget(event.target.value)} placeholder="steam://rungameid/123456" /><Button variant="outline" onClick={() => void browseLauncher()}>Browse</Button></div></label><label className="block space-y-1 text-xs"><span>Arguments</span><Input aria-label="Game launch arguments" value={launchArguments} onChange={(event) => setLaunchArguments(event.target.value)} placeholder="--play (automatic for known launchers)" /></label><p className="text-xs text-muted-foreground">{gameLaunch?.running ? "The game is already running." : gameLaunch?.error ?? (gameLaunch?.target ? `${gameLaunch.detected ? "Detected" : "Configured"}: ${gameLaunch.target}` : "No launcher detected. Choose an executable or enter a Steam URL.")}</p><div className="flex items-center gap-3"><Button variant="outline" onClick={() => void saveLaunch()}>Save Launch Settings</Button>{launchMessage && <Notice compact message={launchMessage} />}</div></CardContent></Card>

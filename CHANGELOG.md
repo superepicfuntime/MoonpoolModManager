@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.0
+
+- Add deployment profiles for separate game folders or multiple mod selections for the same runner; switching confirms before disabling old mods and deploying saved selections.
+- Share staged versions across profiles and keep launcher settings separate for different game folders.
+
 ## 1.4.4
 
 - Back up and restore mod sources, deployment status, per-file destinations and exclusions, configuration overrides, and conflict choices without deploying or moving game files.

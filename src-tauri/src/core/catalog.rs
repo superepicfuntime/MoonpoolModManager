@@ -33,7 +33,8 @@ const COMBINE_REPEAT_ERRORS: &str = include_str!("migrations/022_combine_repeat_
 const REPAIR_OWNERSHIP_PRIORITY: &str =
     include_str!("migrations/023_repair_ownership_priority.sql");
 const OWNERSHIP_SKIP: &str = include_str!("migrations/024_ownership_skip.sql");
-const SCHEMA_VERSION: i64 = 24;
+const DEPLOYMENT_PROFILES: &str = include_str!("migrations/025_deployment_profiles.sql");
+const SCHEMA_VERSION: i64 = 25;
 static MAINTENANCE: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
@@ -252,6 +253,13 @@ impl Catalog {
                 transaction.execute_batch(OWNERSHIP_SKIP)?;
             }
             transaction.pragma_update(None, "user_version", 24)?;
+        }
+        if version < 25 {
+            transaction.execute_batch(DEPLOYMENT_PROFILES)?;
+            if transaction.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='deployments')", [], |row| row.get::<_, bool>(0))? {
+                transaction.execute("INSERT OR IGNORE INTO profile_selections (profile_id,mod_id,version) SELECT d.profile_id,v.mod_id,v.version FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.status='enabled'", [])?;
+            }
+            transaction.pragma_update(None, "user_version", 25)?;
         }
         transaction.commit()?;
         Ok(())

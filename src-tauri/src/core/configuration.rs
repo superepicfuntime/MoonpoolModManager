@@ -117,7 +117,7 @@ impl Catalog {
         for (id, name, repository, source_url, source_type, loader) in rows {
             let exclusions = patterns(&connection, &id)?;
             let mut query = connection
-                .prepare("SELECT v.id,v.version,COALESCE(d.status,'staged') FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY v.id")?;
+                .prepare("SELECT v.id,v.version,COALESCE(d.status,'staged') FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 ORDER BY v.id")?;
             let versions = query
                 .query_map([&id], |row| {
                     Ok((
@@ -179,7 +179,7 @@ impl Catalog {
             )
             .optional()?
             .unwrap_or_else(|| "auto".into());
-        let mut query = connection.prepare("SELECT destination,mod_id,overrider_mod_id,restore FROM ownership_priority WHERE profile_id=1 ORDER BY destination,mod_id")?;
+        let mut query = connection.prepare("SELECT destination,mod_id,overrider_mod_id,restore FROM ownership_priority WHERE profile_id=(SELECT id FROM active_profile) ORDER BY destination,mod_id")?;
         let ownership = query
             .query_map([], |row| {
                 Ok(OwnershipRule {
@@ -370,10 +370,13 @@ impl Catalog {
         let mut connection = self.connect()?;
         let transaction = connection.transaction()?;
         transaction.execute("INSERT INTO settings (key,value) VALUES ('deployment_strategy',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [&config.strategy])?;
-        transaction.execute("DELETE FROM profile_exclusions WHERE profile_id=1", [])?;
+        transaction.execute(
+            "DELETE FROM profile_exclusions WHERE profile_id=(SELECT id FROM active_profile)",
+            [],
+        )?;
         for pattern in &config.global_exclusions {
             transaction.execute(
-                "INSERT INTO profile_exclusions (profile_id,pattern) VALUES (1,?1)",
+                "INSERT INTO profile_exclusions (profile_id,pattern) VALUES ((SELECT id FROM active_profile),?1)",
                 [pattern],
             )?;
         }
@@ -451,7 +454,7 @@ impl Catalog {
                     .filter(|version| version.status.as_deref() == Some("enabled"))
                     .map(|version| version.version.clone())
                     .collect::<Vec<_>>();
-                let mut query = transaction.prepare("SELECT v.version FROM mod_versions v JOIN deployments d ON d.version_id=v.id WHERE v.mod_id=?1 AND d.profile_id=1 AND d.status='enabled'")?;
+                let mut query = transaction.prepare("SELECT v.version FROM mod_versions v JOIN deployments d ON d.version_id=v.id WHERE v.mod_id=?1 AND d.profile_id=(SELECT id FROM active_profile) AND d.status='enabled'")?;
                 let current = query
                     .query_map([&mod_config.id], |row| row.get::<_, String>(0))?
                     .collect::<Result<Vec<_>, _>>()?;
@@ -577,7 +580,7 @@ impl Catalog {
             applied += 1;
         }
         if let Some(rules) = &config.ownership {
-            let mut query = transaction.prepare("SELECT destination,mod_id,overrider_mod_id FROM ownership_priority WHERE profile_id=1")?;
+            let mut query = transaction.prepare("SELECT destination,mod_id,overrider_mod_id FROM ownership_priority WHERE profile_id=(SELECT id FROM active_profile)")?;
             let existing = query
                 .query_map([], |row| {
                     Ok((
@@ -590,7 +593,7 @@ impl Catalog {
             drop(query);
             for (destination, owner, winner) in existing {
                 if available.contains(&owner) && available.contains(&winner) {
-                    transaction.execute("DELETE FROM ownership_priority WHERE profile_id=1 AND destination=?1 AND mod_id=?2", params![destination, owner])?;
+                    transaction.execute("DELETE FROM ownership_priority WHERE profile_id=(SELECT id FROM active_profile) AND destination=?1 AND mod_id=?2", params![destination, owner])?;
                 }
             }
             for rule in rules {
@@ -609,10 +612,10 @@ impl Catalog {
                     ));
                     continue;
                 };
-                transaction.execute("INSERT INTO ownership_priority (profile_id,destination,mod_id,overrider_mod_id,version_file_id,restore) VALUES (1,?1,?2,?3,?4,?5) ON CONFLICT(profile_id,destination,mod_id) DO UPDATE SET overrider_mod_id=excluded.overrider_mod_id,version_file_id=excluded.version_file_id,backup_id=NULL,restore=excluded.restore", params![rule.destination, rule.owner, rule.winner, file, rule.restore])?;
+                transaction.execute("INSERT INTO ownership_priority (profile_id,destination,mod_id,overrider_mod_id,version_file_id,restore) VALUES ((SELECT id FROM active_profile),?1,?2,?3,?4,?5) ON CONFLICT(profile_id,destination,mod_id) DO UPDATE SET overrider_mod_id=excluded.overrider_mod_id,version_file_id=excluded.version_file_id,backup_id=NULL,restore=excluded.restore", params![rule.destination, rule.owner, rule.winner, file, rule.restore])?;
             }
         }
-        transaction.execute("INSERT INTO history (profile_id,action,detail) VALUES (1,'configuration_imported','Imported portable mod configuration')", [])?;
+        transaction.execute("INSERT INTO history (profile_id,action,detail) VALUES ((SELECT id FROM active_profile),'configuration_imported','Imported portable mod configuration')", [])?;
         transaction.commit()?;
         Ok(ImportConfigurationResult {
             applied,
@@ -623,14 +626,14 @@ impl Catalog {
 }
 
 fn mod_status(connection: &Connection, id: &str) -> Result<String, CoreError> {
-    let status: String = connection.query_row("SELECT COALESCE((SELECT d.status FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=1 AND v.mod_id=?1 ORDER BY CASE d.status WHEN 'enabled' THEN 0 WHEN 'disabled' THEN 1 ELSE 2 END,v.imported_at DESC,v.id DESC LIMIT 1),'staged')", [id], |row| row.get(0))?;
+    let status: String = connection.query_row("SELECT COALESCE((SELECT d.status FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=(SELECT id FROM active_profile) AND v.mod_id=?1 ORDER BY CASE d.status WHEN 'enabled' THEN 0 WHEN 'disabled' THEN 1 ELSE 2 END,v.imported_at DESC,v.id DESC LIMIT 1),'staged')", [id], |row| row.get(0))?;
     Ok(status)
 }
 
 fn patterns(connection: &Connection, mod_id: &str) -> Result<Vec<String>, CoreError> {
     if mod_id.is_empty() {
         let mut query = connection.prepare(
-            "SELECT pattern FROM profile_exclusions WHERE profile_id=1 ORDER BY pattern",
+            "SELECT pattern FROM profile_exclusions WHERE profile_id=(SELECT id FROM active_profile) ORDER BY pattern",
         )?;
         query
             .query_map([], |row| row.get(0))?
@@ -793,7 +796,7 @@ mod tests {
             .unwrap();
         let data: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(data["schemaVersion"], 2);
-        assert_eq!(data["catalogVersion"], 24);
+        assert_eq!(data["catalogVersion"], 25);
         assert_eq!(data["mods"][1]["sourceUrl"], "https://example.com/sample");
         assert_eq!(data["mods"][1]["status"], "enabled");
         assert_eq!(data["mods"][1]["versions"][0]["status"], "enabled");

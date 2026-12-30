@@ -755,6 +755,16 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal((await calls("import_configuration")).at(-1), { path: "D:\\backup.json", confirm: true }, "confirmed import")
       equal(await calls("apply_deployment"), [], "configuration import never deploys")
     },
+    async "deployment profiles can be created and switched with confirmation"() {
+      await button("Settings").click()
+      await page.getByRole("textbox", { name: "Profile name" }).fill("Alternate")
+      await button("Create profile").click()
+      await page.getByLabel("Deployment profile", { exact: true }).locator("option").filter({ hasText: "Alternate" }).waitFor({ state: "attached" })
+      await page.getByLabel("Deployment profile", { exact: true }).selectOption({ label: "Alternate" })
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "switch_profile"))
+      equal((await calls("switch_profile")).at(-1), { id: 2, confirm: true }, "profile switch is confirmed")
+      await seen("Alternate · Active")
+    },
     async "settings show save failures and successes"() {
       await button("Settings").click()
       await mock({ failures: { save_settings: "Invalid game folder: the selected path is not a folder" } })

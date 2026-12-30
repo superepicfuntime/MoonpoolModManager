@@ -474,7 +474,7 @@ impl Catalog {
         if mod_disabled(&connection, &mod_id)? {
             return Ok(Vec::new());
         }
-        let version: String = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| row.get(0))?;
+        let version: String = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| row.get(0))?;
         let releases = if super::web_sources::website(&repository) {
             let web = super::web_sources::WebSources::new()?;
             if let Some(git) = web.git_repository(&repository)? {
@@ -556,7 +556,7 @@ impl Catalog {
             connection.execute("DELETE FROM update_cache WHERE mod_id=?1", [&mod_id])?;
             connection.execute("DELETE FROM update_checks WHERE mod_id=?1", [&mod_id])?;
         }
-        connection.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES (1, ?1, 'repository_linked', ?2)", params![mod_id, repository.as_deref().unwrap_or("Repository unlinked")])?;
+        connection.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES ((SELECT id FROM active_profile), ?1, 'repository_linked', ?2)", params![mod_id, repository.as_deref().unwrap_or("Repository unlinked")])?;
         Ok(repository)
     }
 
@@ -607,7 +607,7 @@ impl Catalog {
                 comparison: "none".into(),
             });
         }
-        let version = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| row.get::<_, String>(0))?;
+        let version = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| row.get::<_, String>(0))?;
         let (repository, release) = match if super::web_sources::website(&repository) {
             let web = super::web_sources::WebSources::new();
             web.and_then(|web| {
@@ -703,7 +703,7 @@ impl Catalog {
                 continue;
             }
             let release: Release = serde_json::from_str(&release).map_err(github)?;
-            let version = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&id], |row| row.get::<_, String>(0)).optional()?;
+            let version = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&id], |row| row.get::<_, String>(0)).optional()?;
             if let Some(version) = version {
                 comparison = compare(&version, &release.tag).into();
             }
@@ -921,7 +921,7 @@ pub fn compare(current: &str, tag: &str) -> &'static str {
 }
 
 fn mod_disabled(connection: &Connection, mod_id: &str) -> Result<bool, CoreError> {
-    connection.query_row("SELECT EXISTS(SELECT 1 FROM mod_versions v JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 AND d.status='disabled' AND v.id=(SELECT id FROM mod_versions WHERE mod_id=?1 ORDER BY imported_at DESC,id DESC LIMIT 1)) AND NOT EXISTS(SELECT 1 FROM mod_versions v JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 AND d.status='enabled')", [mod_id], |row| row.get(0)).map_err(CoreError::from)
+    connection.query_row("SELECT EXISTS(SELECT 1 FROM mod_versions v JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 AND d.status='disabled' AND v.id=(SELECT id FROM mod_versions WHERE mod_id=?1 ORDER BY imported_at DESC,id DESC LIMIT 1)) AND NOT EXISTS(SELECT 1 FROM mod_versions v JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 AND d.status='enabled')", [mod_id], |row| row.get(0)).map_err(CoreError::from)
 }
 
 pub(super) fn supported(name: &str) -> bool {

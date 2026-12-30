@@ -18,6 +18,7 @@ pub mod launch;
 pub mod mod_folders;
 pub mod ownership;
 pub mod paths;
+pub mod profiles;
 pub mod removal;
 pub mod settings;
 mod staging_layout;

@@ -43,14 +43,14 @@ impl Catalog {
             ));
         }
         let owned: i64 = connection.query_row("SELECT COUNT(*) FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id WHERE f.version_id=?1", [id], |row| row.get(0))?;
-        let enabled: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM deployments WHERE version_id=?1 AND profile_id=1 AND status='enabled')", [id], |row| row.get(0))?;
+        let enabled: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM deployments WHERE version_id=?1 AND profile_id=(SELECT id FROM active_profile) AND status='enabled')", [id], |row| row.get(0))?;
         if owned > 0 || enabled {
             return Err(CoreError::InvalidImport(
                 "disable this version or deploy another version before removing it".into(),
             ));
         }
         let staging: Option<String> = connection.query_row(
-            "SELECT staging_path FROM profile_paths WHERE profile_id=1",
+            "SELECT staging_path FROM profile_paths WHERE profile_id=(SELECT id FROM active_profile)",
             [],
             |row| row.get(0),
         )?;
@@ -91,7 +91,7 @@ impl Catalog {
         let result = (|| {
             transaction.execute("DELETE FROM deployments WHERE version_id=?1", [id])?;
             transaction.execute("DELETE FROM mod_versions WHERE id=?1", [id])?;
-            transaction.execute("INSERT INTO history (profile_id,mod_id,action,detail) VALUES (1,?1,'version_removed',?2)", params![mod_id, format!("Removed staged version {version}")])?;
+            transaction.execute("INSERT INTO history (profile_id,mod_id,action,detail) VALUES ((SELECT id FROM active_profile),?1,'version_removed',?2)", params![mod_id, format!("Removed staged version {version}")])?;
             transaction.commit()?;
             Ok::<_, CoreError>(())
         })();
@@ -126,7 +126,7 @@ impl Catalog {
             })
             .optional()?
             .ok_or_else(|| CoreError::InvalidImport("mod not found".into()))?;
-        let owned = connection.query_row("SELECT COUNT(*) FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id WHERE o.profile_id=1 AND v.mod_id=?1", [&mod_id], |row| row.get::<_, i64>(0))?;
+        let owned = connection.query_row("SELECT COUNT(*) FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id WHERE o.profile_id=(SELECT id FROM active_profile) AND v.mod_id=?1", [&mod_id], |row| row.get::<_, i64>(0))?;
         drop(connection);
         if owned > 0 {
             self.disable_mod(mod_id.clone(), keep_edits)?;
@@ -134,7 +134,7 @@ impl Catalog {
         let connection = self.connect()?;
         let staging = connection
             .query_row(
-                "SELECT staging_path FROM profile_paths WHERE profile_id=1",
+                "SELECT staging_path FROM profile_paths WHERE profile_id=(SELECT id FROM active_profile)",
                 [],
                 |row| row.get::<_, Option<String>>(0),
             )?
@@ -164,13 +164,13 @@ impl Catalog {
         };
         let transaction = connection.unchecked_transaction()?;
         let result = (|| {
-            transaction.execute("DELETE FROM deployments WHERE profile_id=1 AND version_id IN (SELECT id FROM mod_versions WHERE mod_id=?1)", [&mod_id])?;
+            transaction.execute("DELETE FROM deployments WHERE profile_id=(SELECT id FROM active_profile) AND version_id IN (SELECT id FROM mod_versions WHERE mod_id=?1)", [&mod_id])?;
             transaction.execute("DELETE FROM mods WHERE id=?1", [&mod_id])?;
             transaction.execute(
                 "DELETE FROM settings WHERE key=?1",
                 [format!("mod_strategy:{mod_id}")],
             )?;
-            transaction.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES (1, ?1, 'mod_removed', ?2)", params![mod_id, format!("Removed {name} ({mod_id}); backups were retained")])?;
+            transaction.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES ((SELECT id FROM active_profile), ?1, 'mod_removed', ?2)", params![mod_id, format!("Removed {name} ({mod_id}); backups were retained")])?;
             transaction.commit()?;
             Ok::<_, CoreError>(())
         })();

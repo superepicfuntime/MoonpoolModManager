@@ -237,6 +237,13 @@ minimum and maximum dependencies for `vise`.
   does not mark the game as running; Moonpool checks its corresponding runner.
   Launch is blocked while mods are actively deploying. It warns before launching
   when mods are staged but not deployed; you can cancel or launch anyway.
+- **Deployment profiles** let you keep different mod selections for the same
+  runner or use separate game folders. Create and manage profiles in Settings;
+  switch from Settings or the sidebar. Switching asks for confirmation, disables
+  the old profile's mods when the game folder is shared, and deploys the new
+  profile's saved selections. Deploying or enabling a mod saves it to the current
+  profile; disabling it removes it from that selection. Staged versions are
+  shared across profiles.
 - **VISE**, the native mod loader, can be installed and updated from the
   Dashboard or Settings. Explicit update requests stage the Windows asset
   without a review when it is known; an ambiguous asset still requires a

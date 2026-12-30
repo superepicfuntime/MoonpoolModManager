@@ -20,6 +20,7 @@ use crate::core::github_auth::{self, GithubAuthStatus};
 use crate::core::history::{DashboardSummary, ErrorHistoryItem, HistoryItem, VersionInfo};
 use crate::core::import::{CatalogMod, ImportDecision, Inspection, SourceKind, StageRequest};
 use crate::core::launch::{GameLaunch, GameLaunchSettings};
+use crate::core::profiles::{DeploymentProfile, ProfileInput};
 use crate::core::settings::Settings;
 use crate::core::staging_repair::StagingIssue;
 
@@ -119,6 +120,36 @@ fn with_catalog<T>(
 #[tauri::command(async)]
 pub fn get_settings(state: State<'_, CatalogState>) -> Result<Settings, CommandError> {
     with_catalog(&state, Catalog::settings)
+}
+
+#[tauri::command(async)]
+pub fn get_profiles(
+    state: State<'_, CatalogState>,
+) -> Result<Vec<DeploymentProfile>, CommandError> {
+    with_catalog(&state, Catalog::profiles)
+}
+
+#[tauri::command(async)]
+pub fn save_profile(
+    state: State<'_, CatalogState>,
+    id: Option<i64>,
+    input: ProfileInput,
+) -> Result<DeploymentProfile, CommandError> {
+    with_catalog(&state, |catalog| catalog.save_profile(id, input))
+}
+
+#[tauri::command(async)]
+pub fn remove_profile(state: State<'_, CatalogState>, id: i64) -> Result<(), CommandError> {
+    with_catalog(&state, |catalog| catalog.remove_profile(id))
+}
+
+#[tauri::command(async)]
+pub fn switch_profile(
+    state: State<'_, CatalogState>,
+    id: i64,
+    confirm: bool,
+) -> Result<Vec<String>, CommandError> {
+    with_catalog(&state, |catalog| catalog.switch_profile(id, confirm))
 }
 
 #[tauri::command(async)]

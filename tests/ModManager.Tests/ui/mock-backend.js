@@ -59,6 +59,7 @@
     appUpdateError: null,
     repositoryRelease: null,
     configurationResult: { applied: 0, missing: [], deploymentPending: [] },
+    profiles: [{ id: 1, name: "Default", gamePath: "D:\\game", active: true, modCount: 0 }],
     calls: [],
   }
   const find = (id) => state.mods.find((item) => item.id === id)
@@ -66,6 +67,10 @@
 
   const commands = {
     get_settings: () => state.settings,
+    get_profiles: () => state.profiles,
+    save_profile: ({ id, input }) => { const existing = state.profiles.find((item) => item.id === id); if (existing) return Object.assign(existing, input); const profile = { id: Math.max(...state.profiles.map((item) => item.id)) + 1, name: input.name, gamePath: input.gamePath ?? "D:\\game", active: false, modCount: 0 }; state.profiles.push(profile); return profile },
+    switch_profile: ({ id }) => { state.profiles.forEach((item) => { item.active = item.id === id }); return [] },
+    remove_profile: ({ id }) => { state.profiles = state.profiles.filter((item) => item.id !== id) },
     open_logs: () => null,
     classify_import_path: ({ path }) => { const extension = path.split(/[\\/]/).pop().split(".").pop().toLowerCase(); if (["zip","vmod","7z","rar"].includes(extension)) return "archive"; if (["asi","dll"].includes(extension)) return "standalone"; if (extension === "txt") throw { code: "mock", message: "unsupported drop" }; return "folder" },
     check_app_update: () => state.appUpdate,

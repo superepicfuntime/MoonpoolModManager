@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { cn } from "@/lib/utils"
 import { version } from "../../../package.json"
-import type { Settings } from "@/lib/settings"
+import type { DeploymentProfile, Settings } from "@/lib/settings"
 import type { ViewId } from "@/types"
 import { FeedbackSlot } from "@/components/feedback"
 
@@ -39,6 +39,9 @@ type AppSidebarProps = {
   gameRunning: boolean
   launching: boolean
   deploying: boolean
+  profiles: DeploymentProfile[]
+  switching: boolean
+  onSwitchProfile: (id: number) => void
   onLaunch: () => void
 }
 
@@ -54,6 +57,9 @@ export function AppSidebar({
   gameRunning,
   launching,
   deploying,
+  profiles,
+  switching,
+  onSwitchProfile,
   onLaunch,
 }: AppSidebarProps) {
   const ready = settings.stagingPath && settings.gamePath
@@ -67,6 +73,7 @@ export function AppSidebar({
         </div>
       </div>
 
+      {profiles.length > 1 && <label className="mt-3 px-3 text-xs text-muted-foreground"><span className="mb-1 block">Deployment profile</span><select aria-label="Deployment profile" value={profiles.find((profile) => profile.active)?.id ?? ""} disabled={switching || deploying} onChange={(event) => onSwitchProfile(Number(event.target.value))} className="h-8 w-full rounded-lg border border-input bg-card px-2 text-xs text-foreground">{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></label>}
       <nav className="mt-7 space-y-1" aria-label="Primary navigation">
         {navigation.map(({ id, label, icon: Icon }) => {
           const isActive = activeView === id

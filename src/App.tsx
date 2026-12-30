@@ -5,7 +5,7 @@ import { AppTopbar } from "@/components/layout/app-topbar"
 import { AddModView } from "@/views/add-mod-view"
 import { DashboardView } from "@/views/dashboard-view"
 import { LibraryView, type DeployTarget } from "@/views/library-view"
-import { getGameLaunch, getSettings, getSetupAttention, launchGame, saveGameLaunch, saveSettings, type GameLaunch, type GameLaunchSettings, type Settings } from "@/lib/settings"
+import { getGameLaunch, getProfiles, getSettings, getSetupAttention, launchGame, saveGameLaunch, saveSettings, switchProfile, type DeploymentProfile, type GameLaunch, type GameLaunchSettings, type Settings } from "@/lib/settings"
 import type { PendingImport, ViewId } from "@/types"
 import { classifyImportPath, folderHasChanges, getFolderUpdates, listMods, type FolderUpdate } from "@/lib/imports"
 import { checkModUpdates, getCachedUpdates, getUpdateChecks, unsupportedUpdate, type UpdateCheck, type UpdateResult } from "@/lib/github"
@@ -53,6 +53,8 @@ function App() {
   const [gameLaunch, setGameLaunch] = useState<GameLaunch | null>(null)
   const [launching, setLaunching] = useState(false)
   const [deploying, setDeploying] = useState(false)
+  const [profiles, setProfiles] = useState<DeploymentProfile[]>([])
+  const [switching, setSwitching] = useState(false)
   const [deployTarget, setDeployTarget] = useState<DeployTarget | null>(null)
   const [newErrors, setNewErrors] = useState(0)
   const errors = useRef<ErrorHistoryItem[]>([])
@@ -187,6 +189,31 @@ function App() {
 
   useEffect(() => subscribeDeploymentActivity(setDeploying), [])
 
+  const refreshProfiles = useCallback(async () => {
+    try {
+      const [items, settings, launch] = await Promise.all([getProfiles(), getSettings(), getGameLaunch()])
+      setProfiles(items); setSettings(settings); setGameLaunch(launch)
+    } catch (error) { setError(errorMessage(error)) }
+  }, [])
+  useEffect(() => { void refreshProfiles() }, [refreshProfiles])
+
+  async function changeProfile(id: number) {
+    const profile = profiles.find((item) => item.id === id)
+    if (!profile || profile.active || switching || deploying) return
+    try {
+      if (!await ask(`Switch to ${profile.name}? Profiles sharing the same game folder will disable the current profile's mods before deploying this profile's saved selections.`, { title: "Switch deployment profile?", kind: "warning", okLabel: "Switch profile", cancelLabel: "Cancel" })) return
+      setSwitching(true)
+      const missing = await switchProfile(id, true)
+      setSettings(await getSettings())
+      setGameLaunch(await getGameLaunch())
+      await refreshProfiles()
+      await refreshCatalogUpdates()
+      if (missing.length) setError(`Profile switched; missing staged versions: ${missing.join(", ")}. Re-import them manually.`)
+      else setError(null)
+    } catch (error) { setError(errorMessage(error)); await refreshProfiles() }
+    finally { setSwitching(false) }
+  }
+
   const refreshUpdates = useCallback(async () => {
     setCheckingUpdates(true)
     setUpdateError(null)
@@ -196,6 +223,7 @@ function App() {
       const loader = mods.find((mod) => mod.loader || mod.id === "vise")
       setLoaderId(loader?.id ?? "vise")
       setPendingDeployments(mods.filter((mod) => mod.status === "staged").length)
+      void refreshProfiles()
       const linked = mods.filter((mod) => (mod.repository || mod.sourceUrl || mod.loader || mod.id === "vise") && mod.status !== "disabled")
       const result: Record<string, UpdateResult> = {}
       await Promise.allSettled(linked.map(async (mod) => {
@@ -278,7 +306,7 @@ function App() {
   return (
     <FeedbackHost slot><div className="dark min-h-screen bg-background text-foreground" {...importDrop.handlers}>
       <div className="grid min-h-screen grid-cols-[248px_minmax(0,1fr)]">
-        <AppSidebar activeView={activeView} onNavigate={navigate} settings={settings} updateCount={Object.values(updates).filter((update) => update.comparison === "newer" || update.comparison === "manual").length + folderUpdateCount} checkingUpdates={checkingUpdates} pendingDeployments={pendingDeployments} newErrors={newErrors} gameAvailable={Boolean(gameLaunch?.available)} gameRunning={Boolean(gameLaunch?.running)} launching={launching} deploying={deploying || Boolean(gameLaunch?.deploying)} onLaunch={() => void startGame()} />
+        <AppSidebar activeView={activeView} onNavigate={navigate} settings={settings} updateCount={Object.values(updates).filter((update) => update.comparison === "newer" || update.comparison === "manual").length + folderUpdateCount} checkingUpdates={checkingUpdates} pendingDeployments={pendingDeployments} newErrors={newErrors} gameAvailable={Boolean(gameLaunch?.available)} gameRunning={Boolean(gameLaunch?.running)} launching={launching} deploying={deploying || Boolean(gameLaunch?.deploying)} profiles={profiles} switching={switching} onSwitchProfile={(id) => void changeProfile(id)} onLaunch={() => void startGame()} />
         <div className="min-w-0 bg-[radial-gradient(circle_at_top_right,color-mix(in_oklch,var(--theme-accent)_4%,transparent),transparent_28rem)]">
           <AppTopbar activeView={activeView} onNavigate={navigate} canGoBack={navigationHistory.back.length > 0} canGoForward={navigationHistory.forward.length > 0} onBack={goBack} onForward={goForward} onSearch={() => { navigate("library"); setLibrarySearchRequest((current) => current + 1) }} />
           <main className="mx-auto max-w-[1500px] px-8 pb-10 pt-7">
@@ -293,7 +321,7 @@ function App() {
             {activeView === "add-mod" && <AddModView stagingConfigured={Boolean(settings.stagingPath)} onSettings={() => navigate("settings")} onStaged={() => navigate("library")} onDeploy={(modId, version) => { navigate("library"); setDeployTarget((current) => ({ modId, version, request: (current?.request ?? 0) + 1 })) }} onCatalogChange={() => void refreshCatalogUpdates("external")} pendingImport={pendingImport} onPendingConsumed={consumePending} />}
             {visited.has("activity") && <div hidden={activeView !== "activity"}><Suspense fallback={<p role="status" className="text-sm text-muted-foreground">Loading activity...</p>}><ActivityView revision={catalogRevision} /></Suspense></div>}
             {visited.has("settings") && (
-              <div hidden={activeView !== "settings"}><Suspense fallback={<p role="status" className="text-sm text-muted-foreground">Loading settings...</p>}><SettingsView settings={settings} onSave={persistSettings} folderError={wizard ? null : folderError} onDismissFolderError={() => { setFolderError(null); setError(null) }} saving={saving} loading={loading} onOpenWizard={() => setWizard(true)} gameLaunch={gameLaunch} onSaveGameLaunch={persistGameLaunch} onCatalogChange={() => void refreshCatalogUpdates()} onUpdateChecks={() => void refreshUpdateChecks()} revision={catalogRevision} appUpdate={appUpdate} /></Suspense></div>
+              <div hidden={activeView !== "settings"}><Suspense fallback={<p role="status" className="text-sm text-muted-foreground">Loading settings...</p>}><SettingsView settings={settings} onSave={persistSettings} folderError={wizard ? null : folderError} onDismissFolderError={() => { setFolderError(null); setError(null) }} saving={saving} loading={loading} onOpenWizard={() => setWizard(true)} gameLaunch={gameLaunch} onSaveGameLaunch={persistGameLaunch} onCatalogChange={() => void refreshCatalogUpdates()} onUpdateChecks={() => void refreshUpdateChecks()} revision={catalogRevision} appUpdate={appUpdate} profiles={profiles} onProfilesChange={() => void refreshProfiles()} onSwitchProfile={(id) => void changeProfile(id)} switching={switching} /></Suspense></div>
             )}
           </main>
         </div>

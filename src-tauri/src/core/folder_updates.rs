@@ -104,7 +104,7 @@ fn compare(
         ));
     }
     let staging: Option<String> = connection.query_row(
-        "SELECT staging_path FROM profile_paths WHERE profile_id=1",
+        "SELECT staging_path FROM profile_paths WHERE profile_id=(SELECT id FROM active_profile)",
         [],
         |row| row.get(0),
     )?;

@@ -50,16 +50,19 @@ impl Catalog {
                     params![mod_id, pattern],
                 )?;
             }
-            transaction.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES (1, ?1, 'exclusions_saved', 'Updated mod exclusions')", [&mod_id])?;
+            transaction.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES ((SELECT id FROM active_profile), ?1, 'exclusions_saved', 'Updated mod exclusions')", [&mod_id])?;
         } else {
-            transaction.execute("DELETE FROM profile_exclusions WHERE profile_id=1", [])?;
+            transaction.execute(
+                "DELETE FROM profile_exclusions WHERE profile_id=(SELECT id FROM active_profile)",
+                [],
+            )?;
             for pattern in &patterns {
                 transaction.execute(
-                    "INSERT INTO profile_exclusions (profile_id, pattern) VALUES (1, ?1)",
+                    "INSERT INTO profile_exclusions (profile_id, pattern) VALUES ((SELECT id FROM active_profile), ?1)",
                     [pattern],
                 )?;
             }
-            transaction.execute("INSERT INTO history (profile_id, action, detail) VALUES (1, 'exclusions_saved', 'Updated global exclusions')", [])?;
+            transaction.execute("INSERT INTO history (profile_id, action, detail) VALUES ((SELECT id FROM active_profile), 'exclusions_saved', 'Updated global exclusions')", [])?;
         }
         transaction.commit()?;
         Ok(())
@@ -247,7 +250,7 @@ pub(super) fn patterns(
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
     } else {
         let mut query = connection.prepare(
-            "SELECT pattern FROM profile_exclusions WHERE profile_id=1 ORDER BY pattern",
+            "SELECT pattern FROM profile_exclusions WHERE profile_id=(SELECT id FROM active_profile) ORDER BY pattern",
         )?;
         let rows = query.query_map([], |row| row.get(0))?;
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)

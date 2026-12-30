@@ -53,7 +53,7 @@ impl Catalog {
     pub fn dashboard(&self) -> Result<DashboardSummary, CoreError> {
         let connection = self.connect()?;
         let mods = connection.query_row("SELECT COUNT(*) FROM mods", [], |row| row.get(0))?;
-        let enabled = connection.query_row("SELECT COUNT(DISTINCT v.mod_id) FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=1 AND d.status='enabled'", [], |row| row.get(0))?;
+        let enabled = connection.query_row("SELECT COUNT(DISTINCT v.mod_id) FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=(SELECT id FROM active_profile) AND d.status='enabled'", [], |row| row.get(0))?;
         Ok(DashboardSummary {
             mods,
             enabled,
@@ -83,10 +83,10 @@ impl Catalog {
         }
         let mut connection = self.connect()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let updated = transaction.execute("UPDATE error_history SET last_seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), occurrences=occurrences+1, minor=MIN(minor,?4) WHERE id=(SELECT id FROM error_history WHERE profile_id=1 AND (source=?1 OR (?3 IS NOT NULL AND mod_id=?3 AND ?1 IN ('Updates','Library','Edit Mod','Library updates') AND source IN ('Updates','Library','Edit Mod','Library updates'))) AND message=?2 AND mod_id IS ?3 ORDER BY last_seen_at DESC,id DESC LIMIT 1)", params![source, message, mod_id, minor])?;
+        let updated = transaction.execute("UPDATE error_history SET last_seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), occurrences=occurrences+1, minor=MIN(minor,?4) WHERE id=(SELECT id FROM error_history WHERE profile_id=(SELECT id FROM active_profile) AND (source=?1 OR (?3 IS NOT NULL AND mod_id=?3 AND ?1 IN ('Updates','Library','Edit Mod','Library updates') AND source IN ('Updates','Library','Edit Mod','Library updates'))) AND message=?2 AND mod_id IS ?3 ORDER BY last_seen_at DESC,id DESC LIMIT 1)", params![source, message, mod_id, minor])?;
         if updated == 0 {
             transaction.execute(
-                "INSERT INTO error_history (profile_id,source,message,mod_id,minor) VALUES (1,?1,?2,?3,?4)",
+                "INSERT INTO error_history (profile_id,source,message,mod_id,minor) VALUES ((SELECT id FROM active_profile),?1,?2,?3,?4)",
                 params![source, message, mod_id, minor],
             )?;
         }
@@ -96,7 +96,7 @@ impl Catalog {
 
     pub fn errors(&self) -> Result<Vec<ErrorHistoryItem>, CoreError> {
         let connection = self.connect()?;
-        let mut query = connection.prepare("SELECT id,mod_id,source,message,created_at,last_seen_at,occurrences,minor FROM error_history WHERE profile_id=1 ORDER BY last_seen_at DESC,id DESC LIMIT 100")?;
+        let mut query = connection.prepare("SELECT id,mod_id,source,message,created_at,last_seen_at,occurrences,minor FROM error_history WHERE profile_id=(SELECT id FROM active_profile) ORDER BY last_seen_at DESC,id DESC LIMIT 100")?;
         let rows = query.query_map([], |row| {
             Ok(ErrorHistoryItem {
                 id: row.get(0)?,
@@ -113,8 +113,10 @@ impl Catalog {
     }
 
     pub fn clear_errors(&self) -> Result<(), CoreError> {
-        self.connect()?
-            .execute("DELETE FROM error_history WHERE profile_id=1", [])?;
+        self.connect()?.execute(
+            "DELETE FROM error_history WHERE profile_id=(SELECT id FROM active_profile)",
+            [],
+        )?;
         Ok(())
     }
 }
@@ -129,7 +131,7 @@ pub(super) fn versions(
     if exists.is_none() {
         return Err(CoreError::InvalidImport("mod not found".into()));
     }
-    let mut query = connection.prepare("SELECT v.version, COALESCE(d.status, 'staged'), v.imported_at, COALESCE((SELECT SUM(size_bytes) FROM version_files WHERE version_id=v.id),0) FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY v.imported_at DESC, v.id DESC")?;
+    let mut query = connection.prepare("SELECT v.version, COALESCE(d.status, 'staged'), v.imported_at, COALESCE((SELECT SUM(size_bytes) FROM version_files WHERE version_id=v.id),0) FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 ORDER BY v.imported_at DESC, v.id DESC")?;
     let rows = query.query_map([mod_id], |row| {
         Ok(VersionInfo {
             version: row.get(0)?,
@@ -146,7 +148,7 @@ fn history(
     mod_id: Option<&str>,
     limit: i64,
 ) -> Result<Vec<HistoryItem>, CoreError> {
-    let mut query = connection.prepare("SELECT id, mod_id, action, detail, created_at FROM history WHERE profile_id=1 AND action <> 'update_checked' AND (?1 IS NULL OR mod_id=?1) ORDER BY created_at DESC, id DESC LIMIT ?2")?;
+    let mut query = connection.prepare("SELECT id, mod_id, action, detail, created_at FROM history WHERE profile_id=(SELECT id FROM active_profile) AND action <> 'update_checked' AND (?1 IS NULL OR mod_id=?1) ORDER BY created_at DESC, id DESC LIMIT ?2")?;
     let rows = query.query_map(params![mod_id, limit], |row| {
         Ok(HistoryItem {
             id: row.get(0)?,

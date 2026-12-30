@@ -2,13 +2,17 @@
 
 ## Active milestones/issues
 
-- [ ] Implement deployment-profile design: allow multiple game instances (runners/launcher) and profiles for the same instance (runner/launcher).
+No active milestones.
 
 ## Later milestones
 
 No current later milestones.
 
 ## Completed
+
+### 1.5.0
+
+- [x] Added deployment profiles for separate game folders and multiple selections for the same runner, with confirmed switching and shared staged versions.
 
 ### 1.4.4
 

@@ -115,10 +115,15 @@ folder contains:
 
 `Catalog::connect` applies migrations in a transaction, after backing up the
 database. To add one, create the SQL file in `core/migrations/`, apply it in
-`Catalog::migrate`, and raise `SCHEMA_VERSION`. The current schema is 24; error
+`Catalog::migrate`, and raise `SCHEMA_VERSION`. The current schema is 25; error
 history is stored in `error_history`, and explicit ownership precedence in
 `ownership_priority`. These database backups live
 beside the catalog; `backups/` in the staging folder contains game originals.
+
+Deployment profiles use the `active_profile` SQLite view for profile-scoped
+queries. Staged mods remain global; `profile_selections` stores each profile's
+desired mod versions, and switching suspends the old selection only when game
+folders are shared. Profile switching rolls back completed actions on failure.
 
 Portable configuration schema 2 includes mod sources and status, per-version
 file decisions, and ownership rules. It accepts schema 1 without clearing fields
