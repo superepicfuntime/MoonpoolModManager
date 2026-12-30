@@ -1,6 +1,6 @@
 [package]
 name = "modmanager"
-version = "1.7.1"
+version = "1.7.2"
 description = "Moonpool Mod Manager: stage, deploy, and roll back GTA VI mods"
 edition = "2024"
 rust-version = "1.89"
@@ -30,6 +30,7 @@ rusqlite = { version = "0.44", features = ["bundled", "backup"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 semver = "1"
 sha2 = "0.11"
+similar = "2"
 sysinfo = "0.38"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"

@@ -46,12 +46,12 @@ export type CatalogMod = {
   settingsAvailable?: boolean | null
 }
 
-export type FolderUpdate = { path: string; changed: string[]; added: string[]; removed: string[]; suggestedVersion: string | null; error: string | null }
+export type FolderUpdate = { path: string; version?: string | null; changed: string[]; added: string[]; removed: string[]; suggestedVersion: string | null; error: string | null }
 export function getFolderUpdates(): Promise<Record<string, FolderUpdate>> {
   return command<Record<string, FolderUpdate>>("folder_updates")
 }
-export function folderHasChanges(update: FolderUpdate | undefined): boolean {
-  return Boolean(update && !update.error && (update.changed.length || update.added.length || update.removed.length))
+export function folderHasChanges(update: FolderUpdate | undefined, version?: string): boolean {
+  return Boolean(update && !update.error && (!version || !update.version || update.version === version) && (update.changed.length || update.added.length || update.removed.length))
 }
 
 export type StageRequest = {

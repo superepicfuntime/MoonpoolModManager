@@ -5,7 +5,8 @@ import { Button } from "@/components/ui/button"
 import { Modal } from "@/components/ui/modal"
 import { ErrorNotice } from "@/components/error-notice"
 import { ConfigEditor } from "@/components/library/config-editor"
-import { getModSettings, mergeModSetting, resetModSetting, saveModSetting, type ModSettingFile } from "@/lib/mod-settings"
+import { ConfigDiff } from "@/components/library/config-diff"
+import { getModSettingBackups, getModSettings, mergeModSetting, previewModSettingBackup, previewModSettingMerge, resetModSetting, restoreModSettingBackup, saveModSetting, type ModSettingBackup, type ModSettingFile, type ModSettingPreview } from "@/lib/mod-settings"
 import { errorMessage } from "@/lib/errors"
 import type { CatalogMod } from "@/lib/imports"
 
@@ -19,6 +20,13 @@ export function ModSettingsDialog({ mod, onClose }: { mod: CatalogMod; onClose: 
   const [notice, setNotice] = useState<string | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
   const [confirmMerge, setConfirmMerge] = useState(false)
+  const [mergePreview, setMergePreview] = useState<ModSettingPreview | null>(null)
+  const [backupOpen, setBackupOpen] = useState(false)
+  const [backups, setBackups] = useState<ModSettingBackup[]>([])
+  const [backupLoading, setBackupLoading] = useState(false)
+  const [backupSelected, setBackupSelected] = useState<ModSettingBackup | null>(null)
+  const [backupPreview, setBackupPreview] = useState<ModSettingPreview | null>(null)
+  const [confirmBackup, setConfirmBackup] = useState(false)
   const dirty = useRef(false)
   const file = files.find((item) => item.path === selected)
   const changed = Boolean(file && draft !== (file.content ?? ""))
@@ -36,7 +44,7 @@ export function ModSettingsDialog({ mod, onClose }: { mod: CatalogMod; onClose: 
   async function choose(path: string) {
     if (changed && !await ask("Discard unsaved configuration changes?", { title: "Discard changes", kind: "warning" })) return
     const next = files.find((item) => item.path === path)
-    setSelected(path); setDraft(next?.content ?? ""); setConfirmReset(false); setConfirmMerge(false); setNotice(null); setError(null)
+    setSelected(path); setDraft(next?.content ?? ""); clearReviews(); setNotice(null); setError(null)
   }
 
   async function close() {
@@ -46,8 +54,10 @@ export function ModSettingsDialog({ mod, onClose }: { mod: CatalogMod; onClose: 
 
   function update(next: ModSettingFile) {
     setFiles((items) => items.map((item) => item.path === next.path ? next : item))
-    setDraft(next.content ?? ""); setConfirmReset(false); setConfirmMerge(false); setError(null)
+    setDraft(next.content ?? ""); clearReviews(); setError(null)
   }
+
+  function clearReviews() { setConfirmReset(false); setConfirmMerge(false); setMergePreview(null); setBackupOpen(false); setBackups([]); setBackupSelected(null); setBackupPreview(null); setConfirmBackup(false) }
 
   async function save() {
     if (!file) return
@@ -72,6 +82,35 @@ export function ModSettingsDialog({ mod, onClose }: { mod: CatalogMod; onClose: 
     } catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
   }
 
+  async function previewMerge() {
+    if (!file) return
+    setBusy(true); setError(null)
+    try { setMergePreview(await previewModSettingMerge(mod.id, mod.version, file.path, file.hash)); setConfirmMerge(true) }
+    catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
+  }
+
+  async function openBackups() {
+    if (!file) return
+    if (backupOpen) { setBackupOpen(false); return }
+    setBackupLoading(true); setError(null); setBackupOpen(true); setBackupSelected(null); setBackupPreview(null); setConfirmBackup(false)
+    try { setBackups(await getModSettingBackups(mod.id, mod.version, file.path)) }
+    catch (error) { setError(errorMessage(error)) } finally { setBackupLoading(false) }
+  }
+
+  async function selectBackup(backup: ModSettingBackup) {
+    if (!file) return
+    setBackupSelected(backup); setBackupPreview(null); setConfirmBackup(false); setBusy(true); setError(null)
+    try { setBackupPreview(await previewModSettingBackup(mod.id, mod.version, file.path, backup.id, file.hash)) }
+    catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
+  }
+
+  async function restoreBackup() {
+    if (!file || !backupSelected || !confirmBackup) return
+    setBusy(true); setError(null)
+    try { update(await restoreModSettingBackup(mod.id, mod.version, file.path, backupSelected.id, file.hash, true)); setNotice("Configuration backup restored.") }
+    catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
+  }
+
   return <Modal open title={`Mod settings: ${mod.name}`} description="Edit configuration for the selected version. Staged versions stay unchanged." onClose={() => void close()}>
     <div className="space-y-3">
       {error && <ErrorNotice source="Mod settings" modId={mod.id} message={error} onDismiss={() => setError(null)} />}
@@ -87,9 +126,10 @@ export function ModSettingsDialog({ mod, onClose }: { mod: CatalogMod; onClose: 
         <label className="block space-y-1 text-xs"><span>Configuration text</span><ConfigEditor path={file?.path ?? ""} value={draft} disabled={!file?.editable || busy || file.content === null} onChange={(value) => { setDraft(value); setNotice(null) }} /></label>
         {file && <>
           {confirmReset && <div className="space-y-2 rounded-lg border border-amber-300/25 p-3 text-sm"><p>Replace this game configuration with its verified default? A backup is kept in staging.</p><div className="flex gap-2"><Button variant="destructive" disabled={busy} onClick={() => void reset()}>Confirm restore</Button><Button variant="outline" disabled={busy} onClick={() => setConfirmReset(false)}>Cancel</Button></div></div>}
-          {confirmMerge && <div className="space-y-2 rounded-lg border border-theme-accent/25 p-3 text-sm"><p>Add missing settings and comments from the verified default? Existing values and comments stay unchanged. A backup is kept in staging.</p><div className="flex gap-2"><Button disabled={busy} onClick={() => void merge()}>Confirm merge</Button><Button variant="outline" disabled={busy} onClick={() => setConfirmMerge(false)}>Cancel</Button></div></div>}
+          {confirmMerge && <div className="space-y-2 rounded-lg border border-theme-accent/25 p-3 text-sm"><p>Add missing settings and comments from the verified default? Existing values and comments stay unchanged. A backup is kept in staging.</p>{mergePreview && <ConfigDiff preview={mergePreview} />}<div className="flex gap-2"><Button disabled={busy} onClick={() => void merge()}>Confirm merge</Button><Button variant="outline" disabled={busy} onClick={() => setConfirmMerge(false)}>Cancel</Button></div></div>}
+          {backupOpen && <div className="space-y-2 rounded-lg border border-white/10 p-3 text-sm"><p className="font-medium">Previous configuration backups</p>{backupLoading ? <p role="status" className="text-xs text-muted-foreground">Loading backups…</p> : backups.length ? <div className="max-h-40 space-y-1 overflow-auto">{backups.map((backup) => <Button key={backup.id} size="sm" variant={backupSelected?.id === backup.id ? "outline" : "ghost"} className="w-full justify-start" disabled={busy || changed} onClick={() => void selectBackup(backup)}>{new Date(backup.createdAt * 1000).toLocaleString()} · {backup.version} · {backup.size.toLocaleString()} bytes</Button>)}</div> : <p className="text-xs text-muted-foreground">No earlier backups were found for this configuration.</p>}{backupPreview && <ConfigDiff preview={backupPreview} />}{backupSelected && backupPreview && <div className="flex gap-2"><Button disabled={busy || changed} onClick={() => setConfirmBackup(true)}>Restore this backup</Button>{confirmBackup && <Button variant="destructive" disabled={busy || changed} onClick={() => void restoreBackup()}>Confirm restore</Button>}</div>}</div>}
         </>}
-        <div className="flex flex-wrap gap-2"><Button disabled={!file?.editable || !changed || busy || file.content === null} onClick={() => void save()}>Save configuration</Button><Button variant="outline" disabled={!file?.editable || !file.defaultAvailable || busy} onClick={() => setConfirmReset(true)}>Restore defaults</Button><Button variant="outline" disabled={!file?.editable || !file.mergeAvailable || changed || busy} title={!file?.mergeSupported ? "Automatic merging supports INI/CFG text configurations." : changed ? "Save or discard your edits before merging." : !file.defaultAvailable ? "No verified default is available." : !file.mergeAvailable ? "No new settings or comments were detected." : "Add missing settings and comments without replacing existing values."} onClick={() => setConfirmMerge(true)}>Merge new defaults</Button></div>
+        <div className="flex flex-wrap gap-2"><Button disabled={!file?.editable || !changed || busy || file.content === null} onClick={() => void save()}>Save configuration</Button><Button variant="outline" disabled={!file?.editable || !file.defaultAvailable || busy} onClick={() => setConfirmReset(true)}>Restore defaults</Button><Button variant="outline" disabled={!file?.editable || !file.mergeAvailable || changed || busy} title={!file?.mergeSupported ? "Automatic merging supports INI/CFG text configurations." : changed ? "Save or discard your edits before merging." : !file.defaultAvailable ? "No verified default is available." : !file.mergeAvailable ? "No new settings or comments were detected." : "Preview missing settings and comments without replacing existing values."} onClick={() => void previewMerge()}>Merge new defaults</Button><Button variant="outline" disabled={!file?.editable || changed || busy} title={changed ? "Save or discard your edits before restoring a backup." : "Browse earlier copies of this configuration."} onClick={() => void openBackups()}>Previous backups</Button></div>
       </>}
     </div>
   </Modal>

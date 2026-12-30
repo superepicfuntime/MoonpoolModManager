@@ -88,7 +88,111 @@ pub struct ImportConfigurationResult {
     pub deployment_pending: Vec<String>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModListItem {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub source: Option<String>,
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ModList {
+    format: String,
+    schema_version: u32,
+    mods: Vec<ModListItem>,
+}
+
 impl Catalog {
+    pub fn export_mod_list(&self, path: String) -> Result<(), CoreError> {
+        let path = Path::new(&path);
+        if !path.is_absolute() || path.parent().is_none_or(|parent| !parent.is_dir()) {
+            return Err(config_error(
+                "choose an absolute file path in an existing folder",
+            ));
+        }
+        let connection = self.connect()?;
+        let mods = Catalog::list_mods_connection(&connection)?
+            .into_iter()
+            .map(|item| ModListItem {
+                id: item.id,
+                name: item.name,
+                version: item.version,
+                source: item.repository.or(item.source_url),
+                status: None,
+            })
+            .collect();
+        let list = ModList {
+            format: "moonpool-mod-list".into(),
+            schema_version: 1,
+            mods,
+        };
+        fs::write(
+            path,
+            serde_json::to_vec_pretty(&list).map_err(|error| config_error(error.to_string()))?,
+        )?;
+        Ok(())
+    }
+
+    pub fn import_mod_list(&self, path: String) -> Result<Vec<ModListItem>, CoreError> {
+        let path = Path::new(&path);
+        if !path.is_absolute() {
+            return Err(config_error("choose an absolute mod list file"));
+        }
+        let data = fs::read(path)?;
+        if data.len() > 1024 * 1024 {
+            return Err(config_error("mod list exceeds 1 MB"));
+        }
+        let mut list: ModList =
+            serde_json::from_slice(&data).map_err(|error| config_error(error.to_string()))?;
+        if list.format != "moonpool-mod-list" || list.schema_version != 1 {
+            return Err(config_error("unsupported mod list format"));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for item in &mut list.mods {
+            paths::id(&item.id)?;
+            paths::version(&item.version)?;
+            if item.name.trim().is_empty() || item.name.len() > 120 {
+                return Err(config_error("mod names must be 1–120 characters"));
+            }
+            if !seen.insert(item.id.to_ascii_lowercase()) {
+                return Err(config_error("mod list contains duplicate IDs"));
+            }
+            if let Some(source) = &item.source {
+                if source.starts_with("https://") || source.starts_with("http://") {
+                    let url =
+                        url::Url::parse(source).map_err(|error| config_error(error.to_string()))?;
+                    if !url.username().is_empty() || url.password().is_some() {
+                        return Err(config_error("mod list sources cannot contain credentials"));
+                    }
+                } else {
+                    git_sources::normalize_repository(source)?;
+                }
+            }
+        }
+        let connection = self.connect()?;
+        let current = Catalog::list_mods_connection(&connection)?;
+        for item in &mut list.mods {
+            item.status = Some(
+                current
+                    .iter()
+                    .find(|mod_item| mod_item.id.eq_ignore_ascii_case(&item.id))
+                    .map(|mod_item| {
+                        if mod_item.version == item.version {
+                            "installed"
+                        } else {
+                            "different"
+                        }
+                    })
+                    .unwrap_or("missing")
+                    .into(),
+            );
+        }
+        Ok(list.mods)
+    }
+
     pub fn export_configuration(&self, path: String) -> Result<(), CoreError> {
         let path = Path::new(&path);
         if !path.is_absolute() || path.parent().is_none_or(|parent| !parent.is_dir()) {
@@ -675,7 +779,33 @@ mod tests {
                 )
                 .unwrap();
         }
+
         catalog
+    }
+
+    #[test]
+    fn shareable_lists_export_public_sources_and_compare_without_mutating() {
+        let root = tempfile::tempdir().unwrap();
+        let source = configured_catalog(root.path(), "source");
+        let target = configured_catalog(root.path(), "target");
+        let connection = source.connect().unwrap();
+        connection
+            .execute(
+                "UPDATE mods SET repository='owner/sample' WHERE id='sample'",
+                [],
+            )
+            .unwrap();
+        let path = root.path().join("mods.json");
+        source
+            .export_mod_list(path.to_string_lossy().into())
+            .unwrap();
+        let items = target
+            .import_mod_list(path.to_string_lossy().into())
+            .unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1].status.as_deref(), Some("installed"));
+        assert_eq!(items[1].source.as_deref(), Some("owner/sample"));
+        assert_eq!(target.list_mods().unwrap().len(), 2);
     }
 
     fn file(connection: &Connection, id: &str, path: &str, destination: Option<&str>) -> i64 {

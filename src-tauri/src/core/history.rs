@@ -31,6 +31,22 @@ pub struct VersionInfo {
     pub size_bytes: i64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RollbackCandidate {
+    pub mod_id: String,
+    pub name: String,
+    pub current: String,
+    pub previous: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RollbackResult {
+    pub applied: Vec<String>,
+    pub failures: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ErrorHistoryItem {
@@ -64,6 +80,94 @@ impl Catalog {
     pub fn versions(&self, mod_id: String) -> Result<Vec<VersionInfo>, CoreError> {
         let connection = self.connect()?;
         versions(&connection, &mod_id)
+    }
+
+    pub fn rollback_candidates(
+        &self,
+        mod_id: Option<String>,
+    ) -> Result<Vec<RollbackCandidate>, CoreError> {
+        if let Some(id) = &mod_id {
+            super::paths::id(id)?;
+        }
+        let connection = self.connect()?;
+        let mut query = connection.prepare("SELECT m.id,m.name,v.version,(SELECT p.version FROM mod_versions p JOIN history h ON h.mod_id=p.mod_id AND h.profile_id=(SELECT id FROM active_profile) AND h.action IN ('mod_enabled','mod_rolled_back') AND h.detail='Enabled '||p.mod_id||' '||p.version WHERE p.mod_id=m.id AND p.version<>v.version ORDER BY h.id DESC LIMIT 1) FROM mods m JOIN mod_versions v ON v.mod_id=m.id JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) AND d.status='enabled' WHERE (?1 IS NULL OR m.id=?1) ORDER BY m.name COLLATE NOCASE")?;
+        let rows = query.query_map([mod_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })?;
+        let mut candidates = Vec::new();
+        for row in rows {
+            let (mod_id, name, current, previous) = row?;
+            if let Some(previous) = previous {
+                candidates.push(RollbackCandidate {
+                    mod_id,
+                    name,
+                    current,
+                    previous,
+                });
+            }
+        }
+        Ok(candidates)
+    }
+
+    pub fn rollback_mods(
+        &self,
+        mod_id: Option<String>,
+        confirm: bool,
+    ) -> Result<RollbackResult, CoreError> {
+        if !confirm {
+            return Err(CoreError::Deployment(
+                "confirm before rolling back deployed versions".into(),
+            ));
+        }
+        let candidates = self.rollback_candidates(mod_id)?;
+        if candidates.is_empty() {
+            return Err(CoreError::Deployment(
+                "no previous successfully deployed version is available".into(),
+            ));
+        }
+        let mut applied = Vec::new();
+        let mut failures = Vec::new();
+        for candidate in candidates {
+            let result = self
+                .plan_deployment(candidate.mod_id.clone(), candidate.previous.clone())
+                .and_then(|plan| {
+                    let conflicts = plan
+                        .files
+                        .iter()
+                        .filter(|file| {
+                            matches!(
+                                file.status,
+                                super::deployment::PlanStatus::Unowned
+                                    | super::deployment::PlanStatus::Edited
+                                    | super::deployment::PlanStatus::OtherMod
+                                    | super::deployment::PlanStatus::Unsafe
+                            ) || file.excluded && file.remove
+                        })
+                        .map(|file| file.destination.clone())
+                        .collect::<Vec<_>>();
+                    if !conflicts.is_empty() {
+                        return Err(CoreError::Deployment(format!(
+                            "review conflicts for {}",
+                            conflicts.join(", ")
+                        )));
+                    }
+                    self.apply_deployment(super::deployment::ApplyRequest {
+                        mod_id: candidate.mod_id.clone(),
+                        version: candidate.previous.clone(),
+                        resolutions: Vec::new(),
+                    })
+                });
+            match result {
+                Ok(_) => applied.push(candidate.mod_id),
+                Err(error) => failures.push(format!("{}: {error}", candidate.name)),
+            }
+        }
+        Ok(RollbackResult { applied, failures })
     }
 
     pub fn record_error(
@@ -165,6 +269,23 @@ fn history(
 mod tests {
     use super::*;
     use crate::core::catalog::catalog_path;
+
+    #[test]
+    fn rollback_candidates_use_previous_successful_deployments() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(root.path()));
+        let connection = catalog.connect().unwrap();
+        connection.execute_batch("INSERT INTO mods (id,name,source_type) VALUES ('sample','Sample','archive'); INSERT INTO mod_versions (id,mod_id,version,payload_path) VALUES (1,'sample','1','one'),(2,'sample','2','two'); INSERT INTO deployments (profile_id,version_id,status) VALUES (1,2,'enabled'); INSERT INTO history (profile_id,mod_id,action,detail) VALUES (1,'sample','mod_enabled','Enabled sample 1'),(1,'sample','mod_enabled','Enabled sample 2');").unwrap();
+        let candidates = catalog.rollback_candidates(Some("sample".into())).unwrap();
+        assert_eq!(candidates[0].previous, "1");
+        assert_eq!(candidates[0].current, "2");
+        assert!(
+            catalog
+                .rollback_candidates(Some("missing".into()))
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn hides_update_checks_from_activity() {

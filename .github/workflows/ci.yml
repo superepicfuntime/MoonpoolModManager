@@ -44,6 +44,7 @@ jobs:
 
       - run: npm ci
       - run: npm run test:frontend
+      - run: npm run test:release-notes
       - run: npm run build
       - run: npm run test:ui
 

@@ -13,6 +13,8 @@ use super::{exclusions, import, paths};
 #[serde(rename_all = "camelCase")]
 pub struct FolderUpdate {
     pub path: String,
+    #[serde(default)]
+    pub version: Option<String>,
     pub changed: Vec<String>,
     pub added: Vec<String>,
     pub removed: Vec<String>,
@@ -53,6 +55,7 @@ impl Catalog {
             drop(existing);
             let mut update = FolderUpdate {
                 path,
+                version: Some(version.clone()),
                 changed: Vec::new(),
                 added: Vec::new(),
                 removed: Vec::new(),
@@ -338,6 +341,7 @@ mod tests {
         let updates = catalog.folder_updates().unwrap();
         assert_eq!(updates["sample"].changed, ["plugins/a.asi"]);
         assert_eq!(updates["sample"].added, ["plugins/new.asi"]);
+        assert_eq!(updates["sample"].version.as_deref(), Some("1.0.0"));
         assert_eq!(
             updates["sample"].suggested_version.as_deref(),
             Some("1.0.0-1")

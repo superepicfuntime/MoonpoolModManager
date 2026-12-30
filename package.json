@@ -1,13 +1,14 @@
 {
   "name": "moonpool-mod-manager",
   "private": true,
-  "version": "1.7.1",
+  "version": "1.7.2",
   "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "test:frontend": "node --experimental-strip-types --test tests/ModManager.Tests/frontend/*.test.mjs",
+    "test:release-notes": "node --test scripts/release-notes.test.mjs",
     "test:ui": "node tests/ModManager.Tests/ui/run.mjs",
     "preview": "vite preview",
     "tauri": "tauri"

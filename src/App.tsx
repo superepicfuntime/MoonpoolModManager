@@ -21,7 +21,8 @@ import { getErrors, type ErrorHistoryItem } from "@/lib/history"
 import { cleanupOldVersions, cleanupSignificant, getCleanupUsage } from "@/lib/history"
 import { latestError, readErrorCursor, unreadErrors } from "@/lib/error-attention"
 import { ask } from "@tauri-apps/plugin-dialog"
-import { isDeploymentActive, subscribeDeploymentActivity } from "@/lib/deployment"
+import { getOwnershipConflicts, isDeploymentActive, subscribeDeploymentActivity } from "@/lib/deployment"
+import { getDependencyIssues } from "@/lib/dependencies"
 
 const ActivityView = lazy(() => import("@/views/activity-view").then((module) => ({ default: module.ActivityView })))
 const SetupWizard = lazy(() => import("@/components/setup-wizard").then((module) => ({ default: module.SetupWizard })))
@@ -48,7 +49,8 @@ function App() {
   const [updates, setUpdates] = useState<Record<string, UpdateResult>>({})
   const [updateChecks, setUpdateChecks] = useState<Record<string, UpdateCheck>>({})
   const [folderChanges, setFolderChanges] = useState<Record<string, FolderUpdate>>({})
-  const folderUpdateCount = Object.entries(folderChanges).filter(([id, change]) => folderHasChanges(change) && (!updates[id] || !["newer","manual"].includes(updates[id].comparison))).length
+  const [catalogVersions, setCatalogVersions] = useState<Record<string, string>>({})
+  const folderUpdateCount = Object.entries(folderChanges).filter(([id, change]) => folderHasChanges(change, catalogVersions[id]) && (!updates[id] || !["newer","manual"].includes(updates[id].comparison))).length
   const [checkingUpdates, setCheckingUpdates] = useState(false)
   const [updateError, setUpdateError] = useState<string | null>(null)
   const [pendingDeployments, setPendingDeployments] = useState(0)
@@ -168,7 +170,7 @@ function App() {
   }, [])
 
   useEffect(() => {
-    Promise.all([getCachedUpdates(), listMods()]).then(([cached, mods]) => { setUpdates((current) => ({ ...cached, ...current })); setLoaderId(mods.find((mod) => mod.loader || mod.id === "vise")?.id ?? "vise"); setPendingDeployments(mods.filter((mod) => mod.status === "staged").length) }).catch((error: unknown) => setUpdateError(errorMessage(error)))
+    Promise.all([getCachedUpdates(), listMods()]).then(([cached, mods]) => { setUpdates((current) => ({ ...cached, ...current })); setCatalogVersions(Object.fromEntries(mods.map((mod) => [mod.id, mod.version]))); setLoaderId(mods.find((mod) => mod.loader || mod.id === "vise")?.id ?? "vise"); setPendingDeployments(mods.filter((mod) => mod.status === "staged").length) }).catch((error: unknown) => setUpdateError(errorMessage(error)))
   }, [])
 
   const refreshFolders = useMemo(() => coalesce(async () => {
@@ -244,6 +246,7 @@ function App() {
     setUpdateError(null)
     try {
       const mods = await listMods()
+      setCatalogVersions(Object.fromEntries(mods.map((mod) => [mod.id, mod.version])))
       void refreshFolders()
       const loader = mods.find((mod) => mod.loader || mod.id === "vise")
       setLoaderId(loader?.id ?? "vise")
@@ -278,6 +281,7 @@ function App() {
     if (source === "external") setLibraryRevision((current) => current + 1)
     try {
       const [cached, mods] = await Promise.all([getCachedUpdates(), listMods()])
+      setCatalogVersions(Object.fromEntries(mods.map((mod) => [mod.id, mod.version])))
       setUpdates(cached)
       void refreshUpdateChecks()
       void refreshFolders()
@@ -322,8 +326,15 @@ function App() {
     if (isDeploymentActive() || deploying || gameLaunch?.deploying) { setError("Mods are currently being deployed. Wait for deployment to finish before launching the game."); return }
     setLaunching(true)
     try {
-      const staged = (await listMods()).filter((mod) => mod.status === "staged")
+      const mods = await listMods()
+      const staged = mods.filter((mod) => mod.status === "staged")
       if (staged.length && !await ask(`${staged.length} mod${staged.length === 1 ? " is" : "s are"} staged but not deployed: ${staged.map((mod) => mod.name).join(", ")}. Launch anyway?`, { title: "Launch with undeployed mods?", kind: "warning", okLabel: "Launch anyway", cancelLabel: "Cancel" })) return
+      const enabled = new Set(mods.filter((mod) => mod.status === "enabled").map((mod) => mod.id))
+      const [dependencies, conflicts] = await Promise.all([getDependencyIssues(), getOwnershipConflicts()])
+      const warnings = Object.entries(dependencies).filter(([id, issues]) => enabled.has(id) && issues.length).map(([id, issues]) => `${mods.find((mod) => mod.id === id)?.name ?? id}: ${issues.length} dependency issue(s)`)
+      const unresolved = conflicts.filter((conflict) => !conflict.resolved && (conflict.owner && enabled.has(conflict.owner.modId) || conflict.claimants.some((claim) => enabled.has(claim.modId) && !conflict.resolvedClaimants?.includes(claim.modId))))
+      if (unresolved.length) warnings.push(`${unresolved.length} unresolved ownership conflict(s)`)
+      if (warnings.length && !await ask(`Deployed mods have issues: ${warnings.join("; ")}. Launch anyway?`, { title: "Launch with mod issues?", kind: "warning", okLabel: "Launch anyway", cancelLabel: "Cancel" })) return
       if (isDeploymentActive()) { setError("Mods are currently being deployed. Wait for deployment to finish before launching the game."); return }
       await launchGame(); setGameLaunch(await getGameLaunch()); setError(null)
     } catch (error) { setError(errorMessage(error)) } finally { setLaunching(false) }

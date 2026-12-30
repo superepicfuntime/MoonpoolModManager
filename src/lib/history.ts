@@ -10,6 +10,8 @@ export type HistoryItem = {
 
 export type DashboardSummary = { mods: number; enabled: number; recent: HistoryItem[] }
 export type VersionInfo = { version: string; status: string; importedAt: string; sizeBytes?: number }
+export type RollbackCandidate = { modId: string; name: string; current: string; previous: string }
+export type RollbackResult = { applied: string[]; failures: string[] }
 export type CleanupUsage = { totalBytes: number; currentBytes: number; oldBytes: number; versions: Array<{ modId: string; name: string; version: string; sizeBytes: number }> }
 
 export function getCleanupUsage(): Promise<CleanupUsage> { return command<CleanupUsage>("cleanup_usage") }
@@ -49,6 +51,9 @@ export function getDashboard(): Promise<DashboardSummary> {
 export function getVersions(modId: string): Promise<VersionInfo[]> {
   return command<VersionInfo[]>("get_versions", { modId })
 }
+
+export function getRollbackCandidates(modId?: string): Promise<RollbackCandidate[]> { return command("rollback_candidates", { modId: modId ?? null }) }
+export function rollbackMods(modId: string | null, confirm: boolean): Promise<RollbackResult> { return command("rollback_mods", { modId, confirm }) }
 
 export function removeVersion(modId: string, version: string, confirm: boolean): Promise<void> {
   return command<void>("remove_version", { modId, version, confirm })

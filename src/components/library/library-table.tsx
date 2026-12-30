@@ -62,7 +62,7 @@ function LibraryRow({ mod, busy, updates, updateChecks, folderChanges, verificat
   const filesDiffer = Boolean(issues?.length)
   const dependencies = dependencyIssues[mod.id] ?? []
   const folder = disabled ? undefined : folderChanges[mod.id]
-  const folderChanged = folderHasChanges(folder)
+  const folderChanged = folderHasChanges(folder, mod.version)
   const update = disabled ? undefined : updates[mod.id]
   const updateAvailable = update?.comparison === "newer" || update?.comparison === "manual"
   const hasUpdate = updateAvailable || folderChanged
@@ -97,7 +97,7 @@ function LibraryRow({ mod, busy, updates, updateChecks, folderChanges, verificat
     </td>
     <td className="w-px px-3 py-3">
       <div className="grid w-[238px] grid-cols-8 gap-0.5">
-        {folder && !folder.error
+        {folderChanged
           ? <IconAction label="Review source changes" disabled={busy} onClick={() => actions.onReviewFolder(mod)}><Download /></IconAction>
           : updateAvailable && update?.release
             ? <IconAction label={`Update to ${update.release.tag}`} disabled={busy} onClick={() => actions.onUpdate(mod)}><Download /></IconAction>

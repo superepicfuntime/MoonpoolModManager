@@ -6,6 +6,7 @@ import {
   ShieldCheck,
 } from "lucide-react"
 import { ask, open, save as saveDialog } from "@tauri-apps/plugin-dialog"
+import { openUrl } from "@tauri-apps/plugin-opener"
 import { useEffect, useState } from "react"
 
 import { Badge } from "@/components/ui/badge"
@@ -18,9 +19,9 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
-import { exportCatalog, exportConfiguration, getStrategy, importCatalog, importConfiguration, openLogs, removeProfile, saveProfile, setStrategy, type DeploymentProfile, type DeploymentStrategy, type GameLaunch, type GameLaunchSettings, type Settings } from "@/lib/settings"
+import { exportCatalog, exportConfiguration, exportModList, getStrategy, importCatalog, importConfiguration, importModList, openLogs, removeProfile, saveProfile, setStrategy, type DeploymentProfile, type DeploymentStrategy, type GameLaunch, type GameLaunchSettings, type ModListItem, type Settings } from "@/lib/settings"
 import { getExclusions, parseExclusions, setExclusions } from "@/lib/exclusions"
-import { githubAuthStatus, githubLogin, githubLogout, type GithubAuthStatus, type Release, type ReleaseAsset } from "@/lib/github"
+import { githubAuthStatus, githubLogin, githubLogout, manualSourceUrl, sourceUrl, type GithubAuthStatus, type Release, type ReleaseAsset } from "@/lib/github"
 import { checkVise, viseAsset } from "@/lib/vise"
 import { stageVise } from "@/lib/vise-update"
 import { GithubRelease } from "@/components/github-release"
@@ -31,6 +32,7 @@ import { ErrorNotice } from "@/components/error-notice"
 import { Notice } from "@/components/notice"
 import { VersionCleanup } from "@/components/version-cleanup"
 import { deployUpdatedMod, updateDeploymentMessage } from "@/lib/update-deployment"
+import { getRollbackCandidates, rollbackMods } from "@/lib/history"
 
 type SettingsViewProps = {
   settings: Settings
@@ -75,6 +77,7 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
   const [launchMessage, setLaunchMessage] = useState<string | null>(null)
   const [configurationMessage, setConfigurationMessage] = useState<string | null>(null)
   const [configurationResult, setConfigurationResult] = useState<{ missing: string[]; deploymentPending?: string[] } | null>(null)
+  const [modList, setModList] = useState<ModListItem[] | null>(null)
   const [githubAuth, setGithubAuth] = useState<GithubAuthStatus | null>(null)
   const [authBusy, setAuthBusy] = useState(false)
   const [profileId, setProfileId] = useState<number | null>(null)
@@ -82,6 +85,7 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
   const [profileGame, setProfileGame] = useState("")
   const [profileRunner, setProfileRunner] = useState("")
   const [profileBusy, setProfileBusy] = useState(false)
+  const [rollbackBusy, setRollbackBusy] = useState(false)
 
   function clearPickerError() { setPickerError(null); setRevertKind(null) }
 
@@ -241,6 +245,22 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
     } catch (error) { setPickerError(errorMessage(error)) }
   }
 
+  async function exportList() {
+    clearPickerError()
+    try {
+      const path = await saveDialog({ title: "Export shareable mod list", defaultPath: "moonpool-mods.json", filters: [{ name: "Mod list", extensions: ["json"] }] })
+      if (path) { await exportModList(path); setConfigurationMessage("Mod list exported. Third-party files and local paths are not included.") }
+    } catch (error) { setPickerError(errorMessage(error)) }
+  }
+
+  async function importList() {
+    clearPickerError()
+    try {
+      const path = await open({ title: "Import shareable mod list", multiple: false, filters: [{ name: "Mod list", extensions: ["json"] }] })
+      if (typeof path === "string") { setModList(await importModList(path)); setConfigurationMessage("Mod list opened. Nothing was downloaded or deployed.") }
+    } catch (error) { setPickerError(errorMessage(error)) }
+  }
+
   async function authenticateGithub() {
     setAuthBusy(true)
     clearPickerError()
@@ -275,6 +295,20 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
       if (profileId === profile.id) { setProfileId(null); setProfileName(""); setProfileGame(""); setProfileRunner("") }
       onProfilesChange()
     } catch (error) { setPickerError(errorMessage(error)) }
+  }
+
+  async function rollbackProfile() {
+    setRollbackBusy(true)
+    try {
+      const candidates = await getRollbackCandidates()
+      if (!candidates.length) { setConfigurationMessage("No previous successfully deployed versions are available for this profile."); return }
+      if (!await ask(`Roll back ${candidates.length} mod(s) to their previous successfully deployed versions? ${candidates.map((item) => `${item.name}: ${item.current} → ${item.previous}`).join("; ")}. Conflicts will be reported without overwriting files.`, { title: "Roll back profile?", kind: "warning", okLabel: "Roll back", cancelLabel: "Cancel" })) return
+      const result = await rollbackMods(null, true)
+      if (result.failures.length) setPickerError(result.failures.join("; "))
+      else setPickerError(null)
+      setConfigurationMessage(`Rolled back ${result.applied.length} mod(s).`)
+      onCatalogChange(); onProfilesChange()
+    } catch (error) { setPickerError(errorMessage(error)) } finally { setRollbackBusy(false) }
   }
 
   async function checkLoader() {
@@ -337,6 +371,8 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
         <div className="space-y-2">{profiles.map((profile) => <div key={profile.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/8 p-2"><div><p className="text-sm font-medium">{profile.name}{profile.active ? " · Active" : ""}</p><p className="text-xs text-muted-foreground">{profile.gamePath ?? "No game folder"} · {profile.modCount} selected mod{profile.modCount === 1 ? "" : "s"}</p><p className="text-xs text-muted-foreground">Runner: {profile.runner ?? "Auto-detect from game folder"}</p></div><div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => editProfile(profile)}>Edit</Button><Button size="sm" variant="outline" disabled={profile.active || switching} onClick={() => onSwitchProfile(profile.id)}>Switch</Button><Button size="sm" variant="outline" disabled={profile.id === 1 || profile.active} onClick={() => void deleteProfile(profile)}>Remove</Button></div></div>)}</div>
         <div className="grid gap-2 sm:grid-cols-2"><label className="space-y-1 text-xs"><span>Profile name</span><Input aria-label="Profile name" value={profileName} onChange={(event) => setProfileName(event.target.value)} /></label><label className="space-y-1 text-xs"><span>Game folder (optional)</span><Input aria-label="Profile folder" value={profileGame} onChange={(event) => setProfileGame(event.target.value)} placeholder="Use the current game folder for new profiles" /></label><label className="space-y-1 text-xs sm:col-span-2"><span>Runner executable or Steam URL (optional)</span><Input aria-label="Profile runner" value={profileRunner} onChange={(event) => setProfileRunner(event.target.value)} placeholder="Use the current runner or auto-detect from the folder" /></label></div>
         <div className="flex gap-2"><Button variant="outline" disabled={profileBusy || !profileName.trim()} onClick={() => void persistProfile()}>{profileBusy ? "Saving..." : profileId ? "Save profile" : "Create profile"}</Button>{profileId && <Button variant="outline" onClick={() => { setProfileId(null); setProfileName(""); setProfileGame(""); setProfileRunner("") }}>New profile</Button>}</div>
+        <div className="flex items-center gap-2"><Button variant="outline" disabled={rollbackBusy || switching} onClick={() => void rollbackProfile()}>Roll back profile</Button><p className="text-xs text-muted-foreground">Restores each mod’s previous successfully deployed version when safe.</p></div>
+        {configurationMessage && <Notice message={configurationMessage} />}
       </CardContent></Card>
       </SettingsSection>
       <SettingsSection id="settings-launch" title="Launch" description="Configure how Moonpool starts the game.">
@@ -413,6 +449,7 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
       <SettingsSection id="settings-backup" title="Backup & restore" description="Back up or share settings separately from the database catalog.">
       <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>Old staged versions</CardTitle><CardDescription>Reclaim space without removing the latest or any profile-selected or enabled version.</CardDescription></CardHeader><CardContent><VersionCleanup revision={revision} onChanged={onCatalogChange} settings /></CardContent></Card>
       <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>Mod Configuration</CardTitle><CardDescription>Back up and restore sources, dependencies, file destinations, exclusions, and conflict choices. Payloads and machine-specific paths are not included; deploy manually after import.</CardDescription></CardHeader><CardContent className="space-y-3"><div className="flex flex-wrap items-center gap-2"><Button variant="outline" onClick={() => void exportConfig()}>Export Configuration</Button><Button variant="outline" onClick={() => void importConfig()}>Import Configuration</Button></div>{configurationMessage && <Notice message={configurationMessage} />}{configurationResult && (configurationResult.missing.length > 0 || Boolean(configurationResult.deploymentPending?.length)) && <div className="space-y-2 text-xs"><p className="text-muted-foreground">Nothing was deployed. Review the following items before using the restored configuration.</p>{configurationResult.missing.length > 0 && <div><p className="font-medium">Missing items</p><ul className="list-inside list-disc text-muted-foreground">{configurationResult.missing.map((item) => <li key={item}>{item}</li>)}</ul></div>}{Boolean(configurationResult.deploymentPending?.length) && <div><p className="font-medium">Manual deployment actions</p><ul className="list-inside list-disc text-muted-foreground">{configurationResult.deploymentPending?.map((item) => <li key={item}>{item}</li>)}</ul></div>}</div>}</CardContent></Card>
+      <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>Shareable Mod List</CardTitle><CardDescription>Export mod IDs, versions, and public sources without bundling third-party files or local paths. Importing only compares the list with your catalog.</CardDescription></CardHeader><CardContent className="space-y-3"><div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => void exportList()}>Export mod list</Button><Button variant="outline" onClick={() => void importList()}>Import mod list</Button></div>{modList && <div className="space-y-2">{modList.length === 0 && <p className="text-xs text-muted-foreground">The list is empty.</p>}{modList.map((item) => <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/8 p-2 text-xs"><span>{item.name} · {item.version} · {item.status === "installed" ? "Installed" : item.status === "different" ? "Different version installed" : "Not installed"}</span>{item.source && (sourceUrl(item.source) || manualSourceUrl(item.source)) ? <Button size="xs" variant="outline" onClick={() => void openUrl((sourceUrl(item.source) ?? manualSourceUrl(item.source))!).catch((error: unknown) => setPickerError(errorMessage(error)))}>Open source</Button> : <span className="text-muted-foreground">No public source</span>}</div>)}</div>}</CardContent></Card>
       <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>Database Catalog Backup</CardTitle><CardDescription>Export or import the database only, including history and ownership. Staged files and archives are not included. A backup is also made before schema migrations.</CardDescription></CardHeader><CardContent className="flex flex-wrap items-center gap-2"><Button variant="outline" onClick={() => void backupCatalog()}>Export Catalog</Button><Button variant="outline" onClick={() => void restoreCatalog()}>Import Catalog</Button></CardContent></Card>
       </SettingsSection>
       <SettingsSection id="settings-troubleshooting" title="Troubleshooting" description="Find application logs to inspect or share a recent error.">

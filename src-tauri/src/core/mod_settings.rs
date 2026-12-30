@@ -45,6 +45,44 @@ pub struct ModSettingReset {
     pub confirm: bool,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModSettingPreview {
+    pub lines: Vec<ModSettingDiffLine>,
+    pub additions: usize,
+    pub removals: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModSettingDiffLine {
+    pub kind: &'static str,
+    pub text: String,
+    pub old_line: Option<usize>,
+    pub new_line: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModSettingBackup {
+    pub id: String,
+    pub version: String,
+    pub created_at: u64,
+    pub size: u64,
+    pub hash: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModSettingBackupRequest {
+    pub mod_id: String,
+    pub version: String,
+    pub path: String,
+    pub backup_id: String,
+    pub expected_hash: Option<String>,
+    pub confirm: bool,
+}
+
 struct Context {
     game: Option<PathBuf>,
     staging: Option<PathBuf>,
@@ -206,37 +244,133 @@ impl Catalog {
         let connection = self.connect()?;
         let context = context(&connection, &merge.mod_id, &merge.version)?;
         let file = config_file(&connection, &merge.mod_id, &merge.version, &merge.path)?;
-        if !config_merge::supported(&file.path) {
-            return Err(error(
-                "automatic merging supports INI/CFG text configurations only",
-            ));
-        }
-        let game = context
-            .game
-            .as_ref()
-            .ok_or_else(|| error("choose a game folder in Settings"))?;
-        let current = read_text(&safe_target(game, &file.destination)?)?
-            .ok_or_else(|| error("deploy this configuration before merging"))?;
-        if Some(current.0.as_str()) != merge.expected_hash.as_deref() {
-            return Err(error(
-                "this configuration changed outside Moonpool; reopen it before merging",
-            ));
-        }
-        let archive = if staged_default(&context, &file)?.is_some() {
-            None
-        } else {
-            archive_root(&context)?
-        };
-        let default = default_content(&context, &file, archive.as_ref().map(|dir| dir.path()))?
-            .ok_or_else(|| error("no verified default is available for this configuration"))?;
-        let merged = config_merge::merge(&file.path, &current.1, &default)
-            .ok_or_else(|| error("no safe configuration merge is available"))?;
+        let (current, merged) = merge_content(&context, &file, merge.expected_hash.as_deref())?;
         self.save_mod_setting(ModSettingSave {
             mod_id: merge.mod_id,
             version: merge.version,
             path: merge.path,
             content: merged,
-            expected_hash: merge.expected_hash,
+            expected_hash: Some(current),
+        })
+    }
+
+    pub fn preview_mod_setting_merge(
+        &self,
+        mod_id: String,
+        version: String,
+        path: String,
+        expected_hash: Option<String>,
+    ) -> Result<ModSettingPreview, CoreError> {
+        let connection = self.connect()?;
+        let context = context(&connection, &mod_id, &version)?;
+        let file = config_file(&connection, &mod_id, &version, &path)?;
+        let (hash, merged) = merge_content(&context, &file, expected_hash.as_deref())?;
+        let current = read_text(&safe_target(
+            context
+                .game
+                .as_ref()
+                .ok_or_else(|| error("choose a game folder in Settings"))?,
+            &file.destination,
+        )?)?
+        .ok_or_else(|| error("deploy this configuration before merging"))?;
+        if current.0 != hash {
+            return Err(error(
+                "this configuration changed outside Moonpool; reopen it before merging",
+            ));
+        }
+        Ok(diff(&current.1, &merged))
+    }
+
+    pub fn mod_setting_backups(
+        &self,
+        mod_id: String,
+        version: String,
+        path: String,
+    ) -> Result<Vec<ModSettingBackup>, CoreError> {
+        let connection = self.connect()?;
+        let context = context(&connection, &mod_id, &version)?;
+        let file = config_file(&connection, &mod_id, &version, &path)?;
+        let staging = context
+            .staging
+            .as_ref()
+            .ok_or_else(|| error("choose a staging folder in Settings"))?;
+        backup_candidates(&connection, staging, &mod_id, &file.path)
+    }
+
+    pub fn preview_mod_setting_backup(
+        &self,
+        request: ModSettingBackupRequest,
+    ) -> Result<ModSettingPreview, CoreError> {
+        let connection = self.connect()?;
+        let context = context(&connection, &request.mod_id, &request.version)?;
+        let file = config_file(
+            &connection,
+            &request.mod_id,
+            &request.version,
+            &request.path,
+        )?;
+        let staging = context
+            .staging
+            .as_ref()
+            .ok_or_else(|| error("choose a staging folder in Settings"))?;
+        let backup = backup_content(
+            &connection,
+            staging,
+            &request.mod_id,
+            &file.path,
+            &request.backup_id,
+        )?;
+        let current = if let Some(game) = &context.game {
+            read_text(&safe_target(game, &file.destination)?)?
+        } else {
+            None
+        };
+        if current.as_ref().map(|(hash, _)| hash.as_str()) != request.expected_hash.as_deref() {
+            return Err(error(
+                "this configuration changed outside Moonpool; reopen it before restoring",
+            ));
+        }
+        Ok(diff(
+            current
+                .as_ref()
+                .map(|(_, content)| content.as_str())
+                .unwrap_or(""),
+            &backup,
+        ))
+    }
+
+    pub fn restore_mod_setting_backup(
+        &self,
+        request: ModSettingBackupRequest,
+    ) -> Result<ModSettingFile, CoreError> {
+        if !request.confirm {
+            return Err(error("confirm before restoring a configuration backup"));
+        }
+        let connection = self.connect()?;
+        let context = context(&connection, &request.mod_id, &request.version)?;
+        let file = config_file(
+            &connection,
+            &request.mod_id,
+            &request.version,
+            &request.path,
+        )?;
+        let staging = context
+            .staging
+            .as_ref()
+            .ok_or_else(|| error("choose a staging folder in Settings"))?;
+        let backup = backup_content(
+            &connection,
+            staging,
+            &request.mod_id,
+            &file.path,
+            &request.backup_id,
+        )?;
+        self.save_mod_setting(ModSettingSave {
+            mod_id: request.mod_id,
+            version: request.version,
+            path: request.path,
+            content: backup,
+            expected_hash: request.expected_hash,
         })
     }
 }
@@ -628,18 +762,206 @@ fn backup(
     let folder = staging
         .join(".modmanager/config-backups")
         .join(id)
-        .join(version);
+        .join(version)
+        .join(paths::relative(file)?);
     fs::create_dir_all(&folder)?;
-    let name = format!(
-        "{}-{}",
-        uuid::Uuid::new_v4(),
-        Path::new(file)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("config")
-    );
-    fs::copy(target, folder.join(name))?;
+    fs::copy(target, folder.join(uuid::Uuid::new_v4().to_string()))?;
     Ok(())
+}
+
+fn merge_content(
+    context: &Context,
+    file: &ConfigFile,
+    expected: Option<&str>,
+) -> Result<(String, String), CoreError> {
+    if !config_merge::supported(&file.path) {
+        return Err(error(
+            "automatic merging supports INI/CFG text configurations only",
+        ));
+    }
+    let game = context
+        .game
+        .as_ref()
+        .ok_or_else(|| error("choose a game folder in Settings"))?;
+    let current = read_text(&safe_target(game, &file.destination)?)?
+        .ok_or_else(|| error("deploy this configuration before merging"))?;
+    if Some(current.0.as_str()) != expected {
+        return Err(error(
+            "this configuration changed outside Moonpool; reopen it before merging",
+        ));
+    }
+    let archive = if staged_default(context, file)?.is_some() {
+        None
+    } else {
+        archive_root(context)?
+    };
+    let default = default_content(context, file, archive.as_ref().map(|dir| dir.path()))?
+        .ok_or_else(|| error("no verified default is available for this configuration"))?;
+    let merged = config_merge::merge(&file.path, &current.1, &default)
+        .ok_or_else(|| error("no safe configuration merge is available"))?;
+    Ok((current.0, merged))
+}
+
+fn diff(current: &str, next: &str) -> ModSettingPreview {
+    let diff = similar::TextDiff::from_lines(current, next);
+    let mut lines = Vec::new();
+    let (mut additions, mut removals) = (0, 0);
+    for change in diff.iter_all_changes() {
+        let kind = match change.tag() {
+            similar::ChangeTag::Delete => {
+                removals += 1;
+                "removed"
+            }
+            similar::ChangeTag::Insert => {
+                additions += 1;
+                "added"
+            }
+            similar::ChangeTag::Equal => "context",
+        };
+        lines.push(ModSettingDiffLine {
+            kind,
+            text: change.value().trim_end_matches(['\r', '\n']).to_string(),
+            old_line: change.old_index().map(|index| index + 1),
+            new_line: change.new_index().map(|index| index + 1),
+        });
+    }
+    ModSettingPreview {
+        lines,
+        additions,
+        removals,
+    }
+}
+
+fn backup_candidates(
+    connection: &Connection,
+    staging: &Path,
+    id: &str,
+    path: &str,
+) -> Result<Vec<ModSettingBackup>, CoreError> {
+    let root = staging
+        .join(".modmanager/config-backups")
+        .join(paths::relative(id)?);
+    let versions = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let basename = Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let mut query = connection.prepare("SELECT DISTINCT f.relative_path FROM version_files f JOIN mod_versions v ON v.id=f.version_id WHERE v.mod_id=?1")?;
+    let known = query
+        .query_map([id], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let ambiguous = known
+        .iter()
+        .filter(|item| Path::new(item).file_name().and_then(|name| name.to_str()) == Some(basename))
+        .count()
+        > 1;
+    let mut backups = Vec::new();
+    for version in versions {
+        let version = version?;
+        let metadata = fs::symlink_metadata(version.path())?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            continue;
+        }
+        let version_name = version.file_name().to_string_lossy().into_owned();
+        if paths::version(&version_name).is_err() {
+            continue;
+        }
+        let exact = safe_target(&root, &format!("{version_name}/{path}"))?;
+        if exact.is_dir() {
+            for entry in fs::read_dir(&exact)? {
+                let entry = entry?;
+                if uuid::Uuid::parse_str(&entry.file_name().to_string_lossy()).is_err() {
+                    continue;
+                }
+                if let Some(backup) = backup_item(&root, &entry.path(), &version_name)? {
+                    backups.push(backup);
+                }
+            }
+        }
+        if !ambiguous {
+            for entry in fs::read_dir(version.path())? {
+                let entry = entry?;
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.len() <= 37
+                    || name
+                        .get(..36)
+                        .and_then(|prefix| uuid::Uuid::parse_str(prefix).ok())
+                        .is_none()
+                    || name.as_bytes().get(36) != Some(&b'-')
+                    || name.get(37..) != Some(basename)
+                {
+                    continue;
+                }
+                if let Some(backup) = backup_item(&root, &entry.path(), &version_name)? {
+                    backups.push(backup);
+                }
+            }
+        }
+    }
+    backups.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    Ok(backups)
+}
+
+fn backup_item(
+    root: &Path,
+    path: &Path,
+    version: &str,
+) -> Result<Option<ModSettingBackup>, CoreError> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| error("backup is outside the configuration backup folder"))?
+        .to_string_lossy()
+        .replace('\\', "/");
+    let target = safe_target(root, &relative)?;
+    let metadata = fs::symlink_metadata(&target)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Ok(None);
+    }
+    let created_at = metadata
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    Ok(Some(ModSettingBackup {
+        id: relative,
+        version: version.into(),
+        created_at,
+        size: metadata.len(),
+        hash: import::hash(&target)?,
+    }))
+}
+
+fn backup_content(
+    connection: &Connection,
+    staging: &Path,
+    id: &str,
+    path: &str,
+    backup_id: &str,
+) -> Result<String, CoreError> {
+    let backup = backup_candidates(connection, staging, id, path)?
+        .into_iter()
+        .find(|backup| backup.id == backup_id)
+        .ok_or_else(|| error("configuration backup not found"))?;
+    let root = staging
+        .join(".modmanager/config-backups")
+        .join(paths::relative(id)?);
+    let target = safe_target(&root, &backup.id)?;
+    let (hash, content) =
+        read_text(&target)?.ok_or_else(|| error("configuration backup is unavailable"))?;
+    if hash != backup.hash {
+        return Err(error(
+            "configuration backup changed; reopen it before restoring",
+        ));
+    }
+    Ok(content)
 }
 
 fn error(message: impl Into<String>) -> CoreError {
@@ -750,7 +1072,7 @@ mod tests {
             b"enabled=true\r\n"
         );
         assert_eq!(
-            fs::read_dir(staging.join(".modmanager/config-backups/sample/1"))
+            fs::read_dir(staging.join(".modmanager/config-backups/sample/1/plugins/sample.ini"))
                 .unwrap()
                 .count(),
             1
@@ -784,7 +1106,7 @@ mod tests {
             .unwrap();
         assert_eq!(reset.content.as_deref(), Some("enabled=true\r\n"));
         assert_eq!(
-            fs::read_dir(staging.join(".modmanager/config-backups/sample/1"))
+            fs::read_dir(staging.join(".modmanager/config-backups/sample/1/plugins/sample.ini"))
                 .unwrap()
                 .count(),
             2
@@ -942,6 +1264,91 @@ mod tests {
                 .unwrap()
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn previews_and_restores_per_file_backups_across_versions() {
+        let (root, catalog, staging, game) = setup();
+        let source = root.path().join("source");
+        stage(&catalog, &source);
+        deploy(&catalog);
+        let file = catalog
+            .mod_settings("sample".into(), "1".into())
+            .unwrap()
+            .remove(0);
+        let edited = catalog
+            .save_mod_setting(ModSettingSave {
+                mod_id: "sample".into(),
+                version: "1".into(),
+                path: file.path.clone(),
+                content: "enabled=false".into(),
+                expected_hash: file.hash,
+            })
+            .unwrap();
+        stage_version(&catalog, &source, "2", b"enabled=true\n; new\ncount=2\n");
+        catalog
+            .apply_deployment(ApplyRequest {
+                mod_id: "sample".into(),
+                version: "2".into(),
+                resolutions: Vec::new(),
+            })
+            .unwrap();
+        let backups = catalog
+            .mod_setting_backups("sample".into(), "2".into(), file.path.clone())
+            .unwrap();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(backups[0].version, "1");
+        let preview = catalog
+            .preview_mod_setting_backup(ModSettingBackupRequest {
+                mod_id: "sample".into(),
+                version: "2".into(),
+                path: file.path.clone(),
+                backup_id: backups[0].id.clone(),
+                expected_hash: edited.hash.clone(),
+                confirm: false,
+            })
+            .unwrap();
+        assert_eq!(preview.additions, 1);
+        assert_eq!(preview.removals, 1);
+        assert!(
+            catalog
+                .restore_mod_setting_backup(ModSettingBackupRequest {
+                    mod_id: "sample".into(),
+                    version: "2".into(),
+                    path: file.path.clone(),
+                    backup_id: backups[0].id.clone(),
+                    expected_hash: edited.hash.clone(),
+                    confirm: false
+                })
+                .is_err()
+        );
+        let restored = catalog
+            .restore_mod_setting_backup(ModSettingBackupRequest {
+                mod_id: "sample".into(),
+                version: "2".into(),
+                path: file.path.clone(),
+                backup_id: backups[0].id.clone(),
+                expected_hash: edited.hash,
+                confirm: true,
+            })
+            .unwrap();
+        assert_eq!(restored.content.as_deref(), Some("enabled=true\r\n"));
+        assert_eq!(
+            fs::read(game.join("plugins/sample.ini")).unwrap(),
+            b"enabled=true\r\n"
+        );
+        assert_eq!(
+            catalog
+                .mod_setting_backups("sample".into(), "2".into(), file.path)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(
+            staging
+                .join(".modmanager/config-backups/sample/2/plugins/sample.ini")
+                .is_dir()
         );
     }
 

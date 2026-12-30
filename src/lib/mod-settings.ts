@@ -1,6 +1,9 @@
 import { command } from "@/lib/settings"
 
 export type ModSettingFile = { path: string; destination: string; exists: boolean; editable: boolean; defaultAvailable: boolean; mergeSupported?: boolean; mergeAvailable?: boolean; content: string | null; defaultContent: string | null; hash: string | null; issue: string | null }
+export type ModSettingDiffLine = { kind: "context" | "added" | "removed"; text: string; oldLine: number | null; newLine: number | null }
+export type ModSettingPreview = { lines: ModSettingDiffLine[]; additions: number; removals: number }
+export type ModSettingBackup = { id: string; version: string; createdAt: number; size: number; hash: string }
 
 export function getModSettings(modId: string, version: string): Promise<ModSettingFile[]> {
   return command("mod_settings", { modId, version })
@@ -16,4 +19,20 @@ export function resetModSetting(modId: string, version: string, path: string, ex
 
 export function mergeModSetting(modId: string, version: string, path: string, expectedHash: string | null, confirm: boolean): Promise<ModSettingFile> {
   return command("merge_mod_setting", { merge: { modId, version, path, expectedHash, confirm } })
+}
+
+export function previewModSettingMerge(modId: string, version: string, path: string, expectedHash: string | null): Promise<ModSettingPreview> {
+  return command("preview_mod_setting_merge", { modId, version, path, expectedHash })
+}
+
+export function getModSettingBackups(modId: string, version: string, path: string): Promise<ModSettingBackup[]> {
+  return command("mod_setting_backups", { modId, version, path })
+}
+
+export function previewModSettingBackup(modId: string, version: string, path: string, backupId: string, expectedHash: string | null): Promise<ModSettingPreview> {
+  return command("preview_mod_setting_backup", { request: { modId, version, path, backupId, expectedHash, confirm: false } })
+}
+
+export function restoreModSettingBackup(modId: string, version: string, path: string, backupId: string, expectedHash: string | null, confirm: boolean): Promise<ModSettingFile> {
+  return command("restore_mod_setting_backup", { request: { modId, version, path, backupId, expectedHash, confirm } })
 }

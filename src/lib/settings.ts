@@ -53,3 +53,6 @@ export function exportConfiguration(path: string): Promise<void> { return comman
 export function importConfiguration(path: string, confirm: boolean): Promise<{ applied: number; missing: string[]; deploymentPending?: string[] }> { return command<{ applied: number; missing: string[]; deploymentPending?: string[] }>("import_configuration", { path, confirm }) }
 export function exportCatalog(path: string): Promise<void> { return command<void>("export_catalog", { path }) }
 export function importCatalog(path: string, confirm: boolean): Promise<void> { return command<void>("import_catalog", { path, confirm }) }
+export type ModListItem = { id: string; name: string; version: string; source: string | null; status?: string | null }
+export function exportModList(path: string): Promise<void> { return command("export_mod_list", { path }) }
+export function importModList(path: string): Promise<ModListItem[]> { return command("import_mod_list", { path }) }

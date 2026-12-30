@@ -6,7 +6,7 @@ use tauri::State;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::core::catalog::Catalog;
-use crate::core::configuration::ImportConfigurationResult;
+use crate::core::configuration::{ImportConfigurationResult, ModListItem};
 use crate::core::dependencies::Dependency;
 use crate::core::deployment::{ApplyRequest, DeploymentPlan, DeploymentResult};
 use crate::core::editing::{ModEdit, ModEditData};
@@ -17,10 +17,15 @@ use crate::core::git_sources::GitClient;
 use crate::core::github::GithubClient;
 use crate::core::github::{Release, UpdateResult};
 use crate::core::github_auth::{self, GithubAuthStatus};
-use crate::core::history::{DashboardSummary, ErrorHistoryItem, HistoryItem, VersionInfo};
+use crate::core::history::{
+    DashboardSummary, ErrorHistoryItem, HistoryItem, RollbackCandidate, RollbackResult, VersionInfo,
+};
 use crate::core::import::{CatalogMod, ImportDecision, Inspection, SourceKind, StageRequest};
 use crate::core::launch::{GameLaunch, GameLaunchSettings};
-use crate::core::mod_settings::{ModSettingFile, ModSettingReset, ModSettingSave};
+use crate::core::mod_settings::{
+    ModSettingBackup, ModSettingBackupRequest, ModSettingFile, ModSettingPreview, ModSettingReset,
+    ModSettingSave,
+};
 use crate::core::profiles::{DeploymentProfile, ProfileInput};
 use crate::core::settings::Settings;
 use crate::core::staging_repair::StagingIssue;
@@ -427,6 +432,81 @@ pub fn merge_mod_setting(
     merge: ModSettingReset,
 ) -> Result<ModSettingFile, CommandError> {
     with_catalog(&state, |catalog| catalog.merge_mod_setting(merge))
+}
+
+#[tauri::command(async)]
+pub fn rollback_candidates(
+    state: State<'_, CatalogState>,
+    mod_id: Option<String>,
+) -> Result<Vec<RollbackCandidate>, CommandError> {
+    with_catalog(&state, |catalog| catalog.rollback_candidates(mod_id))
+}
+
+#[tauri::command(async)]
+pub fn rollback_mods(
+    state: State<'_, CatalogState>,
+    mod_id: Option<String>,
+    confirm: bool,
+) -> Result<RollbackResult, CommandError> {
+    with_catalog(&state, |catalog| catalog.rollback_mods(mod_id, confirm))
+}
+
+#[tauri::command(async)]
+pub fn export_mod_list(state: State<'_, CatalogState>, path: String) -> Result<(), CommandError> {
+    with_catalog(&state, |catalog| catalog.export_mod_list(path))
+}
+
+#[tauri::command(async)]
+pub fn import_mod_list(
+    state: State<'_, CatalogState>,
+    path: String,
+) -> Result<Vec<ModListItem>, CommandError> {
+    with_catalog(&state, |catalog| catalog.import_mod_list(path))
+}
+
+#[tauri::command(async)]
+pub fn preview_mod_setting_merge(
+    state: State<'_, CatalogState>,
+    mod_id: String,
+    version: String,
+    path: String,
+    expected_hash: Option<String>,
+) -> Result<ModSettingPreview, CommandError> {
+    with_catalog(&state, |catalog| {
+        catalog.preview_mod_setting_merge(mod_id, version, path, expected_hash)
+    })
+}
+
+#[tauri::command(async)]
+pub fn mod_setting_backups(
+    state: State<'_, CatalogState>,
+    mod_id: String,
+    version: String,
+    path: String,
+) -> Result<Vec<ModSettingBackup>, CommandError> {
+    with_catalog(&state, |catalog| {
+        catalog.mod_setting_backups(mod_id, version, path)
+    })
+}
+
+#[tauri::command(async)]
+pub fn preview_mod_setting_backup(
+    state: State<'_, CatalogState>,
+    request: ModSettingBackupRequest,
+) -> Result<ModSettingPreview, CommandError> {
+    with_catalog(&state, |catalog| {
+        catalog.preview_mod_setting_backup(request)
+    })
+}
+
+#[tauri::command(async)]
+pub fn restore_mod_setting_backup(
+    state: State<'_, CatalogState>,
+    request: ModSettingBackupRequest,
+) -> Result<ModSettingFile, CommandError> {
+    with_catalog(&state, |catalog| {
+        catalog.restore_mod_setting_backup(request)
+    })
 }
 
 #[tauri::command(async)]
