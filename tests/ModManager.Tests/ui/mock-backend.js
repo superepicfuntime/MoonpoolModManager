@@ -68,6 +68,7 @@
 
   const commands = {
     get_settings: () => state.settings,
+    discover_mods: ({ query, page, source }) => ({ mods: query && source !== "Git repositories" ? [{ id: "vise:casino", name: "Diamond Casino", summary: "Casino mod", source: "VISE", url: "https://vise.website/mod/diamond-casino", version: "0.4.0", category: "scripts" }] : [], errors: [], hasMore: Boolean(query && page === 1 && source !== "Git repositories") }),
     get_profiles: () => state.profiles,
     save_profile: ({ id, input }) => { const existing = state.profiles.find((item) => item.id === id); if (existing) return Object.assign(existing, { name: input.name, gamePath: input.gamePath, configuredRunner: input.runner ?? null, runner: input.runner ?? existing.runner }); const profile = { id: Math.max(...state.profiles.map((item) => item.id)) + 1, name: input.name, gamePath: input.gamePath ?? "D:\\game", runner: input.runner ?? "D:\\game\\larp-launcher.exe", configuredRunner: input.runner ?? null, active: false, modCount: 0 }; state.profiles.push(profile); return profile },
     switch_profile: ({ id }) => { state.profiles.forEach((item) => { item.active = item.id === id }); return [] },

@@ -36,6 +36,7 @@ import { ErrorNotice, ErrorRecorder } from "@/components/error-notice"
 import { Notice } from "@/components/notice"
 import { cleanupSignificant, formatBytes, getCleanupUsage, type CleanupUsage } from "@/lib/history"
 import { deployUpdatedMod, updateDeploymentMessage } from "@/lib/update-deployment"
+import { VersionCleanup } from "@/components/version-cleanup"
 
 type DashboardViewProps = {
   onNavigate: (view: ViewId) => void
@@ -47,6 +48,7 @@ type DashboardViewProps = {
   onCheckUpdates: () => void
   onUpdateChecks: () => void
   onCatalogChange: () => void
+  onSettingsSection: (id: string) => void
   setupAttention: boolean
   viseUpdate: boolean
   viseVersion: string | null
@@ -54,7 +56,7 @@ type DashboardViewProps = {
   revision?: number
 }
 
-export function DashboardView({ onNavigate, settings, updateCount, checkingUpdates, updateError, updateChecks, onCheckUpdates, onUpdateChecks, onCatalogChange, setupAttention, viseUpdate, viseVersion, loading, revision = 0 }: DashboardViewProps) {
+export function DashboardView({ onNavigate, onSettingsSection, settings, updateCount, checkingUpdates, updateError, updateChecks, onCheckUpdates, onUpdateChecks, onCatalogChange, setupAttention, viseUpdate, viseVersion, loading, revision = 0 }: DashboardViewProps) {
   const configured = Number(Boolean(settings.stagingPath)) + Number(Boolean(settings.gamePath))
   const [summary, setSummary] = useState<DashboardSummary | null>(null)
   const [mods, setMods] = useState<CatalogMod[]>([])
@@ -104,7 +106,7 @@ export function DashboardView({ onNavigate, settings, updateCount, checkingUpdat
   return (
     <div className="space-y-6">
       {error && <ErrorNotice source="Dashboard" message={error} onDismiss={() => setError(null)} />}
-      {cleanup && cleanupSignificant(cleanup) && <div role="status" className="space-y-2 rounded-xl border border-amber-300/20 bg-amber-300/8 p-4 text-sm text-amber-100"><p>Old staged versions use {formatBytes(cleanup.oldBytes)} ({Math.round(cleanup.oldBytes / Math.max(cleanup.totalBytes, 1) * 100)}% of staged space).</p><Button size="sm" variant="outline" onClick={() => onNavigate("settings")}>Review old versions in Settings</Button></div>}
+      {cleanup && cleanupSignificant(cleanup) && <div role="status" className="space-y-2 rounded-xl border border-amber-300/20 bg-amber-300/8 p-4 text-sm text-amber-100"><p>Old staged versions use {formatBytes(cleanup.oldBytes)} ({Math.round(cleanup.oldBytes / Math.max(cleanup.totalBytes, 1) * 100)}% of staged space).</p><VersionCleanup revision={revision} onChanged={onCatalogChange} compact /></div>}
       {viseMessage && <Notice message={viseMessage} onDismiss={() => setViseMessage(null)} />}
       {updateError && !unsupportedUpdate(updateError) && !failedChecks.some(([, check]) => check.error === updateError) && <ErrorRecorder source="Updates" message={updateError} />}
       {failedChecks.filter(([, check]) => !unsupportedUpdate(check.error!)).map(([id, check]) => <ErrorRecorder key={id} source="Updates" modId={id} message={check.error!} />)}
@@ -135,14 +137,14 @@ export function DashboardView({ onNavigate, settings, updateCount, checkingUpdat
                 title="Staging folder"
                 detail={settings.stagingPath ?? "Stores immutable mod versions"}
                 configured={Boolean(settings.stagingPath)}
-                onClick={() => onNavigate("settings")}
+                onClick={() => onSettingsSection("settings-folders")}
               />
               <SetupStep
                 icon={Gamepad2}
                 title="Game folder"
                 detail={settings.gamePath ?? "Receives verified deployed files"}
                 configured={Boolean(settings.gamePath)}
-                onClick={() => onNavigate("settings")}
+                onClick={() => onSettingsSection("settings-folders")}
               />
             </div>
           </CardContent>
@@ -180,7 +182,7 @@ export function DashboardView({ onNavigate, settings, updateCount, checkingUpdat
           action={<Button variant="ghost" size="sm" aria-label="Check updates" disabled={checkingUpdates} onClick={onCheckUpdates}><RefreshCw className={checkingUpdates ? "animate-spin" : ""} data-icon="inline-start" />{checkingUpdates ? "Checking" : "Check"}</Button>}
         />
       </section>
-      {showVise && <Card className="border-white/7 bg-card/70"><CardHeader><CardTitle>Native Mod Loader · VISE</CardTitle><CardDescription>{pendingVise ? `Update Available: ${viseVersion ?? "new release"}` : "Install or enable the Windows runner bundle."}</CardDescription></CardHeader><CardContent className="flex gap-2"><Button variant="outline" onClick={() => onNavigate("settings")}>Manage</Button><Button disabled={viseBusy} onClick={() => void updateVise()} className="bg-theme-accent text-theme-accent-foreground">{viseBusy ? "Downloading..." : pendingVise ? `Update to ${viseVersion ?? "latest"}` : "Install VISE"}</Button></CardContent></Card>}
+      {showVise && <Card className="border-white/7 bg-card/70"><CardHeader><CardTitle>Native Mod Loader · VISE</CardTitle><CardDescription>{pendingVise ? `Update Available: ${viseVersion ?? "new release"}` : "Install or enable the Windows runner bundle."}</CardDescription></CardHeader><CardContent className="flex gap-2"><Button variant="outline" onClick={() => onSettingsSection("settings-mods")}>Manage</Button><Button disabled={viseBusy} onClick={() => void updateVise()} className="bg-theme-accent text-theme-accent-foreground">{viseBusy ? "Downloading..." : pendingVise ? `Update to ${viseVersion ?? "latest"}` : "Install VISE"}</Button></CardContent></Card>}
 
       <section className="grid gap-4 xl:grid-cols-[1.4fr_1fr]">
         <Card className="border-white/7 bg-card/70">

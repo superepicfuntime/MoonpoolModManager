@@ -27,6 +27,33 @@ use crate::core::staging_repair::StagingIssue;
 pub struct CatalogState(pub Mutex<Catalog>);
 
 #[tauri::command]
+pub async fn discover_mods(
+    query: String,
+    page: Option<usize>,
+    source: Option<String>,
+    state: State<'_, CatalogState>,
+) -> Result<crate::core::discovery::DiscoveryResult, CommandError> {
+    let catalog = state
+        .0
+        .lock()
+        .map_err(|_| CommandError {
+            code: "catalog_unavailable".into(),
+            message: "The catalog is currently unavailable.".into(),
+        })?
+        .clone();
+    background(move || {
+        let mut result = crate::core::discovery::discover(
+            &query,
+            page.unwrap_or(1),
+            source.as_deref().unwrap_or(""),
+        )?;
+        crate::core::discovery::installed(&mut result, &catalog.list_mods()?);
+        Ok(result)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn check_app_update(
     state: State<'_, crate::core::app_update::Updater>,
 ) -> Result<Option<crate::core::app_update::AppUpdate>, CommandError> {

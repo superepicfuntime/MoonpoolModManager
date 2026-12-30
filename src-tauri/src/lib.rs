@@ -83,6 +83,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
+            commands::discover_mods,
             commands::get_profiles,
             commands::save_profile,
             commands::remove_profile,

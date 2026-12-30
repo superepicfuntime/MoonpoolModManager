@@ -107,11 +107,30 @@ impl Catalog {
         if let Some(lock) = lock {
             return Ok(lock);
         }
+
         let mut path = self.path.clone().into_os_string();
         path.push(".deployment.lock");
         let lock = File::options().write(true).open(path)?;
         lock.lock()?;
         Ok(lock)
+    }
+
+    pub(super) fn begin_mod_deployment(&self, mod_id: &str) -> Result<File, CoreError> {
+        super::paths::id(mod_id)?;
+        let mut path = self.path.clone().into_os_string();
+        path.push(format!(".deployment-{}.lock", mod_id.to_ascii_lowercase()));
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)?;
+        match lock.try_lock() {
+            Ok(()) => Ok(lock),
+            Err(TryLockError::WouldBlock) => Err(CoreError::Deployment(format!(
+                "{mod_id} is already being deployed; wait for the current deployment to finish"
+            ))),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
     }
 
     fn recover_pending(&self, connection: &Connection) -> Result<(), CoreError> {
@@ -429,6 +448,24 @@ pub fn catalog_path(directory: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mod_deployment_lock_rejects_duplicate_mods_without_blocking_other_mods() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(root.path()));
+        catalog.connect().unwrap();
+        let first = catalog.begin_mod_deployment("sample").unwrap();
+        assert!(
+            catalog
+                .begin_mod_deployment("SAMPLE")
+                .unwrap_err()
+                .to_string()
+                .contains("already being deployed")
+        );
+        let other = catalog.begin_mod_deployment("other").unwrap();
+        drop(first);
+        drop(other);
+        assert!(catalog.begin_mod_deployment("sample").is_ok());
+    }
     use rusqlite::OptionalExtension;
 
     #[test]

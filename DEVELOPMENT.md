@@ -43,6 +43,9 @@ cannot race with it. The corresponding runner is checked for known launchers;
 an open launcher alone does not mean the game is running.
 
 Mod website parsing lives in `core/web_sources.rs` independently of Tauri.
+Experimental discovery uses `core/discovery.rs`: VISE's public listing API and
+GTA6Mods' public list endpoint are queried independently; source failures do
+not discard other results. The UI hands selected URLs to normal Add Mod review.
 Git links found on supported pages take precedence; GTA6Modding is update-only.
 API-backed pages can link to another supported mod page (for example VISE to
 GTA6Mods.site); Git discovery follows those links with cycle and depth limits.

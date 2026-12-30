@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { discardImport, folderHasChanges, getFolderUpdates, getImportDecisions, getModEditData, inspectImport, inspectLoader, listMods, openModFolder, removeMod, stageImport, statusLabel, type CatalogMod, type FolderUpdate, type ModEditData } from "@/lib/imports"
-import { applyDeployment, disableMod, getOwnershipConflicts, getStagingIssues, planDeployment, resetStaging, verifyDeployments, type DeploymentPlan, type DeploymentResult, type OwnershipConflict, type Resolution, type StagingIssue } from "@/lib/deployment"
+import { applyDeployment, disableMod, getOwnershipConflicts, getStagingIssues, isModDeploying, planDeployment, resetStaging, subscribeModDeployments, verifyDeployments, type DeploymentPlan, type DeploymentResult, type OwnershipConflict, type Resolution, type StagingIssue } from "@/lib/deployment"
 import { formatBytes, getVersions, removeVersion, type VersionInfo } from "@/lib/history"
 import { removableVersions, removeOldVersions } from "@/lib/version-cleanup"
 import { checkModUpdates, downloadGithub, listModReleases, sourceLabel, unsupportedUpdate, type Release, type ReleaseAsset, type UpdateCheck, type UpdateResult } from "@/lib/github"
@@ -68,6 +68,8 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
   const [fileReviewError, setFileReviewError] = useState<string | null>(null)
   const [choices, setChoices] = useState<Record<string, Resolution>>({})
   const [busy, setBusy] = useState(false)
+  const [deployingMods, setDeployingMods] = useState<ReadonlySet<string>>(new Set())
+  useEffect(() => subscribeModDeployments(setDeployingMods), [])
   const [notice, setNotice] = useState<string | null>(null)
   const [keepEdits, setKeepEdits] = useState(false)
   const [versionMod, setVersionMod] = useState<CatalogMod | null>(null)
@@ -235,6 +237,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
   }
 
   async function deploy(mod: CatalogMod, version = mod.version) {
+    if (isModDeploying(mod.id)) { setError(`${mod.name} is already being deployed.`); return }
     setBusy(true)
     setNotice(null)
     try {
@@ -347,6 +350,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
 
   /** Enables a mod directly, unless its plan needs a decision. */
   async function enable(mod: CatalogMod) {
+    if (isModDeploying(mod.id)) { setError(`${mod.name} is already being deployed.`); return }
     setBusy(true)
     setNotice(null)
     try {
@@ -708,7 +712,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
       <CardContent ref={tableScroll} data-scroll-overlay="library-table" className="overflow-x-auto p-0">
         {filtered.length > 0 && <LibraryTable
           mods={filtered}
-          busy={busy}
+          busy={busy || deployingMods.size > 0}
           updates={updates}
           updateChecks={updateChecks}
           folderChanges={folderChanges}

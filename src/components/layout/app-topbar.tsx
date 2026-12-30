@@ -12,6 +12,7 @@ const viewTitles: Record<ViewId, { title: string; subtitle: string }> = {
     title: "Library",
     subtitle: "Browse and manage staged mods",
   },
+  discover: { title: "Discovery", subtitle: "Experimental search across mod websites" },
   "add-mod": {
     title: "Add Mod",
     subtitle: "Import safely from a trusted source",

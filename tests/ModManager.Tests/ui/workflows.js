@@ -32,6 +32,25 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Activity").click()
       check(await button("Go forward").isDisabled(), "new navigation clears forward history")
     },
+    async "experimental discovery searches sources and sends a result to Add Mod"() {
+      await button("Discovery").click()
+      await seen("Experimental. Results are not vetted or endorsed; verify mods before installing.")
+      await page.getByRole("textbox", { name: "Search mod websites" }).fill("casino")
+      await button("Search").click()
+      await seen("Diamond Casino")
+      await button("Next page").click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "discover_mods" && call.args.page === 2))
+      await button("Previous page").click()
+      await seen("Diamond Casino")
+      await page.getByLabel("Filter by source").selectOption("Git repositories")
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "discover_mods" && call.args.source === "Git repositories" && call.args.page === 1))
+      await seen("No mods found.")
+      check(await button("Next page").count() === 0 || await button("Next page").isDisabled(), "empty source pages cannot advance")
+      await page.getByLabel("Filter by source").selectOption("")
+      await seen("Diamond Casino")
+      await page.getByRole("main").getByRole("button", { name: "Add Mod", exact: true }).last().click()
+      equal(await page.getByRole("textbox", { name: "Git repository or mod page URL" }).inputValue(), "https://vise.website/mod/diamond-casino", "discovered URL prefilled")
+    },
     async "launch warns about staged mods and respects cancellation"() {
       await mock({ confirm: false })
       await button("Launch Game").click()
@@ -576,6 +595,20 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "stage_import"))
       if (await page.getByRole("heading", { name: "Review active-1.1.0.zip" }).count()) await button("Stage mod").click()
       equal(await calls("apply_deployment"), [], "conflicts not automatically overwritten")
+    },
+    async "a second deployment for the same mod is blocked while automatic deployment is active"() {
+      await library()
+      await mock({ delays: { apply_deployment: 900 } })
+      const outcome = await page.evaluate(async () => {
+        const { applyDeployment } = await import("/src/lib/deployment.ts")
+        const first = applyDeployment({ modId: "base", version: "1.0.0", resolutions: [] })
+        let duplicate = ""
+        try { await applyDeployment({ modId: "BASE", version: "1.0.0", resolutions: [] }) } catch (error) { duplicate = error.message }
+        await first
+        return duplicate
+      })
+      check(outcome.includes("already being deployed"), "same mod cannot deploy twice")
+      equal((await calls("apply_deployment")).length, 1, "only the first command reached the backend")
     },
     async "manual mod checks also check Moonpool updates"() {
       await seen("2 enabled")

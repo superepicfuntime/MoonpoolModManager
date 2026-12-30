@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.0
+
+- Add experimental Discovery with VISE, GTA6Mods, GTA6 Mods FR, and curated public Git repositories; group matching listings and show available sources.
+- Add discovery search, source/category filters, sorting, pagination, thumbnails, and staged/deployed indicators without implying endorsement or false update availability.
+- Open the intended Settings section directly, start old-version cleanup from Dashboard, and prevent duplicate manual deployments while a mod is already deploying.
+
 ## 1.5.2
 
 - Skip update review when only existing files change and earlier destinations can be reused; still review new runtime files and changed metadata.

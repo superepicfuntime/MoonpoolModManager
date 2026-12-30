@@ -4,6 +4,7 @@ pub mod configuration;
 pub mod data_folders;
 pub mod dependencies;
 pub mod deployment;
+pub mod discovery;
 pub mod editing;
 pub mod error;
 pub mod exclusions;

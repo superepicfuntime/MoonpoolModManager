@@ -39,6 +39,7 @@ import { metadataChanges, type PreviousMetadata } from "@/lib/metadata"
 import { parseExclusions } from "@/lib/exclusions"
 import { modSafetyNotice } from "@/lib/mod-safety"
 import { deployUpdatedMod, updateDeploymentMessage } from "@/lib/update-deployment"
+import { isModDeploying, subscribeModDeployments } from "@/lib/deployment"
 
 type SourceId = SourceKind | "github"
 
@@ -82,9 +83,10 @@ type AddModViewProps = {
   onCatalogChange: () => void
   pendingImport: PendingImport | null
   onPendingConsumed: () => void
+  initialRepository?: string | null
 }
 
-export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, onCatalogChange, pendingImport, onPendingConsumed }: AddModViewProps) {
+export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, onCatalogChange, pendingImport, onPendingConsumed, initialRepository }: AddModViewProps) {
   const [source, setSource] = useState<SourceId>("github")
   const [inspection, setInspection] = useState<Inspection | null>(null)
   const [id, setId] = useState("")
@@ -95,10 +97,12 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<{ mod: CatalogMod; deployed: boolean } | null>(null)
+  const [deployingMods, setDeployingMods] = useState<ReadonlySet<string>>(new Set())
+  useEffect(() => subscribeModDeployments(setDeployingMods), [])
   const inspectionToken = useRef<string | null>(null)
   const pendingRequest = useRef<{ key: string; promise: Promise<Inspection>; active: boolean; discarded: boolean } | null>(null)
   const repositoryRequest = useRef(0)
-  const [repository, setRepositoryValue] = useState("")
+  const [repository, setRepositoryValue] = useState(initialRepository ?? "")
   const [release, setRelease] = useState<Release | null>(null)
   const [linkedRepository, setLinkedRepository] = useState<string | null>(null)
   const [linkedVersion, setLinkedVersion] = useState<string | null>(null)
@@ -368,7 +372,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       {error && <ErrorNotice source="Add Mod" message={error} onDismiss={() => setError(null)} />}
       {pendingImport && !pendingFailed && <div role="status" className="rounded-xl border border-theme-accent/20 bg-theme-accent/8 px-4 py-3 text-sm text-theme-accent-soft">{pendingImport.source === "folder" ? "Inspecting changed folder files..." : pendingImport.asset ? "Downloading and inspecting the selected update..." : "Inspecting the selected update..."}</div>}
       {pendingFailed && pendingImport && <div className="flex gap-2"><Button variant="outline" onClick={() => { pendingRequest.current = null; setRetry((current) => current + 1) }}>Retry Download & Review</Button><Button variant="ghost" onClick={() => { pendingRequest.current = null; setPendingFailed(false); onPendingConsumed() }}>Cancel</Button></div>}
-      {success && <Notice summary={success.deployed ? `Deployed ${success.mod.name} ${success.mod.version}.` : `Staged ${success.mod.name} ${success.mod.version}.`} message={success.deployed ? `Deployed ${success.mod.name} ${success.mod.version} automatically after updating.` : `Staged ${success.mod.name} ${success.mod.version}. It has not been deployed.`} onDismiss={() => setSuccess(null)}><div className="flex gap-2"><Button variant="outline" onClick={onStaged}>View Library</Button>{!success.deployed && <Button onClick={() => onDeploy(success.mod.id, success.mod.version)}>Deploy</Button>}</div></Notice>}
+      {success && <Notice summary={success.deployed ? `Deployed ${success.mod.name} ${success.mod.version}.` : `Staged ${success.mod.name} ${success.mod.version}.`} message={success.deployed ? `Deployed ${success.mod.name} ${success.mod.version} automatically after updating.` : `Staged ${success.mod.name} ${success.mod.version}. It has not been deployed.`} onDismiss={() => setSuccess(null)}><div className="flex gap-2"><Button variant="outline" onClick={onStaged}>View Library</Button>{!success.deployed && <Button disabled={deployingMods.has(success.mod.id.toLowerCase())} onClick={() => { if (!isModDeploying(success.mod.id)) onDeploy(success.mod.id, success.mod.version) }}>Deploy</Button>}</div></Notice>}
       <p className="text-xs leading-relaxed text-muted-foreground">{modSafetyNotice}</p>
       {!stagingConfigured && <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.035] px-4 py-3"><p className="text-sm">Choose a staging folder before importing.</p><Button variant="outline" onClick={onSettings}>Open Settings</Button></div>}
       <div className="flex items-center justify-center gap-2">

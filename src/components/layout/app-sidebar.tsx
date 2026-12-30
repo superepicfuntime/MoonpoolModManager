@@ -3,6 +3,7 @@ import {
   Boxes,
   Gauge,
   Play,
+  Search,
   Plus,
   Settings as SettingsIcon,
 } from "lucide-react"
@@ -18,6 +19,7 @@ import { FeedbackSlot } from "@/components/feedback"
 const navigation = [
   { id: "dashboard", label: "Dashboard", icon: Gauge },
   { id: "library", label: "Library", icon: Boxes },
+  { id: "discover", label: "Discovery", icon: Search },
   { id: "add-mod", label: "Add Mod", icon: Plus },
   { id: "activity", label: "Activity", icon: Activity },
   { id: "settings", label: "Settings", icon: SettingsIcon },

@@ -697,6 +697,7 @@ mod tests {
         std::fs::create_dir(&second_game).unwrap();
         let runner = first_game.join("tequila-launcher.exe");
         std::fs::write(&runner, []).unwrap();
+        std::fs::write(first_game.join("tequila.exe"), []).unwrap();
         catalog
             .save_game_launch(super::super::launch::GameLaunchSettings {
                 target: Some(runner.to_string_lossy().into()),

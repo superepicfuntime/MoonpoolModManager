@@ -50,9 +50,10 @@ type SettingsViewProps = {
   onProfilesChange: () => void
   onSwitchProfile: (id: number) => void
   switching: boolean
+  section: { id: string; request: number } | null
 }
 
-export function SettingsView({ settings, onSave, folderError, onDismissFolderError, saving, loading, onOpenWizard, gameLaunch, onSaveGameLaunch, onCatalogChange, onUpdateChecks, revision = 0, appUpdate, profiles, onProfilesChange, onSwitchProfile, switching }: SettingsViewProps) {
+export function SettingsView({ settings, onSave, folderError, onDismissFolderError, saving, loading, onOpenWizard, gameLaunch, onSaveGameLaunch, onCatalogChange, onUpdateChecks, revision = 0, appUpdate, profiles, onProfilesChange, onSwitchProfile, switching, section }: SettingsViewProps) {
   const [stagingPath, setStagingPath] = useState(settings.stagingPath ?? "")
   const [gamePath, setGamePath] = useState(settings.gamePath ?? "")
   const [pickerError, setPickerError] = useState<string | null>(null)
@@ -83,6 +84,15 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
   const [profileBusy, setProfileBusy] = useState(false)
 
   function clearPickerError() { setPickerError(null); setRevertKind(null) }
+
+  useEffect(() => {
+    if (!section) return
+    const frame = requestAnimationFrame(() => {
+      const target = document.getElementById(section.id)
+      if (target) { target.scrollIntoView({ block: "start" }); target.focus({ preventScroll: true }) }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [section])
 
   useEffect(() => {
     getExclusions().then((result) => { const value = result.global.join("\n"); setExclusionText(value); setSavedExclusions(value) }).catch((error: unknown) => setPickerError(errorMessage(error)))

@@ -64,6 +64,17 @@ also work. Navigating to a new view clears forward history.
 
 ## Adding mods
 
+The experimental **Discovery** page searches VISE, GTA6Mods, and GTA6 Mods FR and can
+prefill a result in Add Mod. Results are not vetted; verify the publisher and
+mod independently before installing. Filter by source or unified category and
+sort by popularity, date, or installed update status when available.
+Known public Git repositories are included as an additional source; matching
+website and Git listings are grouped, and installed mods are identified.
+Discovery is paginated; use the page controls to load more results. Curated
+Git results use repository previews and are not endorsements or affiliations.
+GTA6 Mods FR thumbnails and descriptions are shown when its public pages are
+accessible; if it blocks requests, results from the other sources remain usable.
+
 Moonpool does not endorse or guarantee the authenticity or safety of any
 third-party mod or source. You are responsible for verifying both independently
 before downloading or installing a mod. Check the publisher, official project

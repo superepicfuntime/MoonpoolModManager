@@ -2,7 +2,42 @@
 
 ## Active milestones/issues
 
-No active milestones.
+- [x] Test a mod discovery page that retrieves mods from various sources.
+  - Experimental: VISE and GTA6Mods are available; no results are vetted.
+  - [x] Add sorting and filtering options
+    - Filtering by source, category, and compatibility
+    - Sorting by popularity, date added, and update status
+    - Possibly combine multiple filters for more precise results
+  - [x] Add support for more sources (from already compatible sites)
+  - [x] Ensure consistent scaling between items (add empty rows where necessary and appropriate)
+  - [x] Improve user interface for mod discovery results (e.g., thumbnails, previews, and detailed information)
+  - [x] Change wording for "Open source" button, it should clearly indicate the action it performs (e.g., "View source" or "Open in browser")
+  - [x] Remove game compatibility version (cv) from the mod discovery results, it's not relevant for external reasons
+  - [x] Try to combine categories from different sources for a unified filtering experience
+  - [x] Choose a different default sorting option that is provided by all sources
+    - Name doesn't make sense as a default sorting option
+  - [x] Consider options for "GTA6 Mods FR: Git source request failed: HTTP status client error (403 Forbidden) for url (https://gta6-mods.fr/en/?s=mod)"
+    - Investigate why the request is failing and consider implementing a workaround or alternative approach
+    - Otherwise, remove or disable the source to prevent repeated errors
+       - Only for discovery purposes, not for actual mod deployment
+  - [x] Rename "Discover Mods" to "Discovery" to match length of other section titles better
+  - [x] Add another source that is a list of known mod repositories
+    - Make the list using my live data and a quick search for others
+  - [x] Attempt to detect when a mod is already present in the user's setup to avoid duplicate deployments
+  - [x] Attempt to detect and handle when a mod is available from multiple sources
+- [x] When linking to specific settings, make sure the link correctly navigates to the intended section within the settings page
+- [x] Instead of linking to settings with the dashboard's old versions notice, start the action directly within the dashboard
+  - In general, avoid unnecessary navigation steps and ensure actions are as direct and intuitive as possible
+- [x] Limit the amount of data retrieved and displayed for mod discovery results to improve performance and usability
+  - Consider implementing pagination or lazy loading to manage large sets of discovery results
+- [x] For our "curated" list of mod repositories, select images and descriptions that best represent each repository to improve visual appeal and user understanding
+  - DO NOT IMPLY endorsement or official affiliation with the mod repositories listed
+- [x] Remove the (incorrect) update available notice for mods in the discovery results
+  - Just treat the discovery results as informational and do not display an update notice for mods that are already deployed
+  - Consider adding a visual indicator to show which mods are already staged or deployed to avoid confusion
+- [x] Some of our "curated" mod repositories have more appropriate images or descriptions that could be used to better represent them
+  - A single sentence describing the repository's purpose or content is not sufficient if it does not accurately convey what the mod offers
+- [x] Don't allow starting manually starting deployment of a mod that is already being deployed (like when automatically deploying after an update)
 
 ## Later milestones
 
@@ -11,10 +46,13 @@ No active milestones.
   - Decide whether simply incorporating a text editor is sufficient for editing mod options or if a more structured UI is appropriate
   - Add option to revert individual mod settings to their default values
     - Possibly compare to source archive to ensure default values are accurately restored
-- [ ] Test a mod discovery page that retrieves mods from various sources.
-  - Experimental: May not make it into a release version.
 
 ## Completed
+
+### 1.6.0
+
+- [x] Added experimental Discovery with multiple sources, curated repositories, filters, sorting, pagination, and staged/deployed indicators.
+- [x] Fixed Settings section navigation, direct Dashboard cleanup, and duplicate deployment protection.
 
 ### 1.5.2
 

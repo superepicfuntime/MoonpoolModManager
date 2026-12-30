@@ -393,6 +393,7 @@ impl Catalog {
         request: ApplyRequest,
         only: Option<&[String]>,
     ) -> Result<DeploymentResult, CoreError> {
+        let _mod_deployment = self.begin_mod_deployment(&request.mod_id)?;
         let _operation = self.begin_operation()?;
         let _deployment = self.begin_deployment()?;
         release_configs(&self.connect()?)?;
