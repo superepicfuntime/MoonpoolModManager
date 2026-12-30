@@ -744,6 +744,17 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Save changes", dialog()).click()
       equal((await calls("save_mod_edit"))[0].edit.destinations["1.0.0"].map((item) => [item.path, item.configOverride]), [["rv_config.txt", false], ["data.bin", null]], "explicit opt-out and reset to automatic")
     },
+    async "configuration import reports missing files and manual deployment without deploying"() {
+      await button("Settings").click()
+      await mock({ picked: "D:\\backup.json", configurationResult: { applied: 1, missing: ["sample 1: missing.asi (staged file not found; re-import the version)"], deploymentPending: ["sample: deploy 1 manually"] } })
+      await button("Import Configuration").click()
+      await seen("Applied configuration to 1 mod(s).")
+      await seen("sample 1: missing.asi (staged file not found; re-import the version)")
+      await seen("Manual deployment actions")
+      await seen("sample: deploy 1 manually")
+      equal((await calls("import_configuration")).at(-1), { path: "D:\\backup.json", confirm: true }, "confirmed import")
+      equal(await calls("apply_deployment"), [], "configuration import never deploys")
+    },
     async "settings show save failures and successes"() {
       await button("Settings").click()
       await mock({ failures: { save_settings: "Invalid game folder: the selected path is not a folder" } })

@@ -120,6 +120,12 @@ history is stored in `error_history`, and explicit ownership precedence in
 `ownership_priority`. These database backups live
 beside the catalog; `backups/` in the staging folder contains game originals.
 
+Portable configuration schema 2 includes mod sources and status, per-version
+file decisions, and ownership rules. It accepts schema 1 without clearing fields
+that older backups did not include. Import validates paths and conflicts before
+changing catalog metadata, reports missing payloads, and never deploys to the
+game folder. Database catalog backups remain SQLite snapshots, not archives.
+
 ## Imports
 
 Sources are inspected under `.modmanager/imports/<token>`, which records each

@@ -58,6 +58,7 @@
     appUpdate: null,
     appUpdateError: null,
     repositoryRelease: null,
+    configurationResult: { applied: 0, missing: [], deploymentPending: [] },
     calls: [],
   }
   const find = (id) => state.mods.find((item) => item.id === id)
@@ -75,6 +76,7 @@
     get_setup_attention: () => false,
     get_strategy: () => state.strategy,
     set_strategy: ({ strategy }) => (state.strategy = strategy),
+    import_configuration: () => state.configurationResult,
     get_exclusions: () => ({ global: state.exclusions, modPatterns: [] }),
     set_exclusions: ({ patterns }) => { state.exclusions = patterns },
     get_game_launch: () => ({ target: "D:\\game\\larp-launcher.exe", configuredTarget: null, arguments: "", detected: true, available: true, running: false, deploying: false, error: null }),

@@ -2,20 +2,18 @@
 
 ## Active milestones/issues
 
-- [ ] Finish implementing mod configuration backup and restoration.
-  - Exporting Mod Configurations and Database Catalogs should include:
-    - Metadata for each mod, including dependencies and deployment status.
-    - Information about the database catalog, such as version and included mods.
-    - Any additional metadata relevant to the mod manager's state or configuration.
-    - File deployment settings, including target paths, overwrite rules, conditional deployment criteria, and manually skipped files.
-    - Importing a working backup should attempt to restore the exact state of the mod manager (if all mods are available or can be retrieved), including configuration settings, and database catalogs, while waiting for the user to manually start the deployment process.
-      - Unhandled mods or missing files should be reported to the user for manual intervention.
+- [ ] Implement deployment-profile design: allow multiple game instances (runners/launcher) and profiles for the same instance (runner/launcher).
 
 ## Later milestones
 
-- [ ] Implement deployment-profile design: allow multiple game instances and profiles for the same instance.
+No current later milestones.
 
 ## Completed
+
+### 1.4.4
+
+- [x] Expanded portable mod configuration backups to include sources, dependencies, deployment status, file destinations and overrides, and conflict choices; restored matching staged mods without deploying or modifying game files.
+- [x] Reported missing mods, versions, and files, plus manual deployment actions needed to match a backup.
 
 ### 1.4.3
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.4
+
+- Back up and restore mod sources, deployment status, per-file destinations and exclusions, configuration overrides, and conflict choices without deploying or moving game files.
+- Report missing mods, versions, and staged files, and list manual deployment actions needed to match an imported configuration.
+
 ## 1.4.3
 
 - Block game launch while mods are actively being deployed, including from another Moonpool window.

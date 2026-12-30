@@ -244,9 +244,14 @@ minimum and maximum dependencies for `vise`.
   remains separate in the Library.
 - **Exclusions** are globs matched against game-relative paths, set globally or
   per mod.
-- **Mod Configuration** exports repositories, exclusions, dependencies, and
-  strategies. **Catalog Backup** exports the whole database. Neither includes
-  mod files.
+- **Mod Configuration** exports sources, dependencies, deployment status and
+  strategies, per-file destinations, exclusions and configuration overrides, and
+  conflict choices. Import restores matching staged mods; missing mods, versions,
+  or files are reported so you can import them manually. It never deploys or
+  changes game files; any manual deployment actions needed to match the backup
+  are listed. **Catalog Backup** exports the whole database, including its
+  schema version, history, and ownership. Neither includes mod files or
+  machine-specific folder paths.
 - **Open logs folder** opens the application logs for troubleshooting. Errors
   have a **Copy error** button that copies the message, including any paths.
 - Edit Mod and Settings group related controls into labeled sections. Success

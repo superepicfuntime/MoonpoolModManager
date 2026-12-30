@@ -44,6 +44,6 @@ export function saveGameLaunch(settings: GameLaunchSettings): Promise<GameLaunch
 export function launchGame(): Promise<void> { return command<void>("launch_game") }
 
 export function exportConfiguration(path: string): Promise<void> { return command<void>("export_configuration", { path }) }
-export function importConfiguration(path: string, confirm: boolean): Promise<{ applied: number; missing: string[] }> { return command<{ applied: number; missing: string[] }>("import_configuration", { path, confirm }) }
+export function importConfiguration(path: string, confirm: boolean): Promise<{ applied: number; missing: string[]; deploymentPending?: string[] }> { return command<{ applied: number; missing: string[]; deploymentPending?: string[] }>("import_configuration", { path, confirm }) }
 export function exportCatalog(path: string): Promise<void> { return command<void>("export_catalog", { path }) }
 export function importCatalog(path: string, confirm: boolean): Promise<void> { return command<void>("import_catalog", { path, confirm }) }
