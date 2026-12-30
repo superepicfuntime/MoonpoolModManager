@@ -20,6 +20,7 @@ import { FeedbackHost } from "@/components/feedback"
 import { getErrors, type ErrorHistoryItem } from "@/lib/history"
 import { latestError, readErrorCursor, unreadErrors } from "@/lib/error-attention"
 import { ask } from "@tauri-apps/plugin-dialog"
+import { subscribeDeploymentActivity } from "@/lib/deployment"
 
 const ActivityView = lazy(() => import("@/views/activity-view").then((module) => ({ default: module.ActivityView })))
 const SetupWizard = lazy(() => import("@/components/setup-wizard").then((module) => ({ default: module.SetupWizard })))
@@ -51,6 +52,7 @@ function App() {
   const [setupAttention, setSetupAttention] = useState(false)
   const [gameLaunch, setGameLaunch] = useState<GameLaunch | null>(null)
   const [launching, setLaunching] = useState(false)
+  const [deploying, setDeploying] = useState(false)
   const [deployTarget, setDeployTarget] = useState<DeployTarget | null>(null)
   const [newErrors, setNewErrors] = useState(0)
   const errors = useRef<ErrorHistoryItem[]>([])
@@ -183,6 +185,8 @@ function App() {
     return () => { active = false; window.clearInterval(timer) }
   }, [settings.gamePath])
 
+  useEffect(() => subscribeDeploymentActivity(setDeploying), [])
+
   const refreshUpdates = useCallback(async () => {
     setCheckingUpdates(true)
     setUpdateError(null)
@@ -262,6 +266,7 @@ function App() {
   }
 
   async function startGame() {
+    if (deploying || gameLaunch?.deploying) { setError("Mods are currently being deployed. Wait for deployment to finish before launching the game."); return }
     setLaunching(true)
     try {
       const staged = (await listMods()).filter((mod) => mod.status === "staged")
@@ -273,7 +278,7 @@ function App() {
   return (
     <FeedbackHost slot><div className="dark min-h-screen bg-background text-foreground" {...importDrop.handlers}>
       <div className="grid min-h-screen grid-cols-[248px_minmax(0,1fr)]">
-        <AppSidebar activeView={activeView} onNavigate={navigate} settings={settings} updateCount={Object.values(updates).filter((update) => update.comparison === "newer" || update.comparison === "manual").length + folderUpdateCount} checkingUpdates={checkingUpdates} pendingDeployments={pendingDeployments} newErrors={newErrors} gameAvailable={Boolean(gameLaunch?.available)} gameRunning={Boolean(gameLaunch?.running)} launching={launching} onLaunch={() => void startGame()} />
+        <AppSidebar activeView={activeView} onNavigate={navigate} settings={settings} updateCount={Object.values(updates).filter((update) => update.comparison === "newer" || update.comparison === "manual").length + folderUpdateCount} checkingUpdates={checkingUpdates} pendingDeployments={pendingDeployments} newErrors={newErrors} gameAvailable={Boolean(gameLaunch?.available)} gameRunning={Boolean(gameLaunch?.running)} launching={launching} deploying={deploying || Boolean(gameLaunch?.deploying)} onLaunch={() => void startGame()} />
         <div className="min-w-0 bg-[radial-gradient(circle_at_top_right,color-mix(in_oklch,var(--theme-accent)_4%,transparent),transparent_28rem)]">
           <AppTopbar activeView={activeView} onNavigate={navigate} canGoBack={navigationHistory.back.length > 0} canGoForward={navigationHistory.forward.length > 0} onBack={goBack} onForward={goForward} onSearch={() => { navigate("library"); setLibrarySearchRequest((current) => current + 1) }} />
           <main className="mx-auto max-w-[1500px] px-8 pb-10 pt-7">

@@ -77,7 +77,7 @@
     set_strategy: ({ strategy }) => (state.strategy = strategy),
     get_exclusions: () => ({ global: state.exclusions, modPatterns: [] }),
     set_exclusions: ({ patterns }) => { state.exclusions = patterns },
-    get_game_launch: () => ({ target: "D:\\game\\larp-launcher.exe", configuredTarget: null, arguments: "", detected: true, available: true, running: false, error: null }),
+    get_game_launch: () => ({ target: "D:\\game\\larp-launcher.exe", configuredTarget: null, arguments: "", detected: true, available: true, running: false, deploying: false, error: null }),
     launch_game: () => null,
     github_auth_status: () => ({ available: true, authenticated: false, login: null, source: null }),
     get_dashboard: () => ({ mods: state.mods.length, enabled: state.mods.filter((item) => item.status === "enabled").length, recent: state.history }),

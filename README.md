@@ -233,8 +233,10 @@ minimum and maximum dependencies for `vise`.
 - Failed Settings and Edit Mod saves offer **Revert** to restore the last
   saved values without undoing successful operations.
 - **Launch Game** detects LARP, Vodka, and Tequila launchers near the game
-  folder, or uses an executable or Steam URL that you choose. It warns before
-  launching when mods are staged but not deployed; you can cancel or launch anyway.
+  folder, or uses an executable or Steam URL that you choose. An open launcher
+  does not mark the game as running; Moonpool checks its corresponding runner.
+  Launch is blocked while mods are actively deploying. It warns before launching
+  when mods are staged but not deployed; you can cancel or launch anyway.
 - **VISE**, the native mod loader, can be installed and updated from the
   Dashboard or Settings. Explicit update requests stage the Windows asset
   without a review when it is known; an ambiguous asset still requires a

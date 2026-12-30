@@ -2,17 +2,6 @@
 
 ## Active milestones/issues
 
-- [ ] Block game launch while actively deploying mods
-- [ ] Detect actual runner executable instead of the launcher
-  - tequila-launcher.exe -> tequila.exe
-  - vodka-launcher.exe -> vodka.exe
-  - larp-launcher.exe -> larp.exe
-  - This will allow the user to have the launcher open to change settings and still allow launching from the manager.
-- [ ] Investigate other sites for mod sources and updates
-
-## Later milestones
-
-- [ ] Implement deployment-profile design: allow multiple game instances and profiles for the same instance.
 - [ ] Finish implementing mod configuration backup and restoration.
   - Exporting Mod Configurations and Database Catalogs should include:
     - Metadata for each mod, including dependencies and deployment status.
@@ -22,7 +11,17 @@
     - Importing a working backup should attempt to restore the exact state of the mod manager (if all mods are available or can be retrieved), including configuration settings, and database catalogs, while waiting for the user to manually start the deployment process.
       - Unhandled mods or missing files should be reported to the user for manual intervention.
 
+## Later milestones
+
+- [ ] Implement deployment-profile design: allow multiple game instances and profiles for the same instance.
+
 ## Completed
+
+### 1.4.3
+
+- [x] Blocked game launch while mods are actively being deployed, including across Moonpool instances.
+- [x] Detected the matching Tequila, Vodka, or LARP runner instead of treating an open launcher as a running game.
+- [x] Investigated additional mod sources: ModDB has GTA VI listings and public Git links, so it is a candidate for Git-backed updates; Nexus Mods showed zero GTA VI results and returned 403 on direct access; GTA-6-Mods.org and GTA6-Mods.net advertised no installable PC mods.
 
 ### 1.4.2
 

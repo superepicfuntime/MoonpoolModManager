@@ -38,7 +38,7 @@ export function getStrategy(): Promise<DeploymentStrategy> { return command<Depl
 export function setStrategy(strategy: DeploymentStrategy): Promise<DeploymentStrategy> { return command<DeploymentStrategy>("set_strategy", { strategy }) }
 
 export type GameLaunchSettings = { target: string | null; arguments: string }
-export type GameLaunch = GameLaunchSettings & { configuredTarget: string | null; detected: boolean; available: boolean; running: boolean; error: string | null }
+export type GameLaunch = GameLaunchSettings & { configuredTarget: string | null; detected: boolean; available: boolean; running: boolean; deploying: boolean; error: string | null }
 export function getGameLaunch(): Promise<GameLaunch> { return command<GameLaunch>("get_game_launch") }
 export function saveGameLaunch(settings: GameLaunchSettings): Promise<GameLaunch> { return command<GameLaunch>("save_game_launch", { settings }) }
 export function launchGame(): Promise<void> { return command<void>("launch_game") }

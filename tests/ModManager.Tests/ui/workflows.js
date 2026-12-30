@@ -43,6 +43,17 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Launch Game").click()
       await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "launch_game"))
     },
+    async "launch is blocked while deployments are active and restored afterward"() {
+      await library()
+      await mock({ delays: { apply_deployment: 900 } })
+      await button("Deploy", row("Base Mod")).click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "apply_deployment"))
+      await seen("Deploying mods...")
+      check(await button("Launch Game").isDisabled(), "game launch is disabled while applying files")
+      equal(await calls("launch_game"), [], "deployment does not launch the game")
+      await seen("Applied Base Mod 1.0.0.")
+      check(await button("Launch Game").isEnabled(), "game launch is restored after deployment")
+    },
     async "top-bar search focuses, filters and clears"() {
       await button("Search library").click()
       const search = page.getByRole("textbox", { name: "Search mods" })

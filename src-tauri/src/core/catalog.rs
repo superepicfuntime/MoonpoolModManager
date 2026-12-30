@@ -86,6 +86,33 @@ impl Catalog {
             .open(path)?)
     }
 
+    pub(super) fn deployment_guard(&self) -> Result<Option<File>, CoreError> {
+        let mut path = self.path.clone().into_os_string();
+        path.push(".deployment.lock");
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)?;
+        match lock.try_lock() {
+            Ok(()) => Ok(Some(lock)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    pub(super) fn begin_deployment(&self) -> Result<File, CoreError> {
+        let lock = self.deployment_guard()?;
+        if let Some(lock) = lock {
+            return Ok(lock);
+        }
+        let mut path = self.path.clone().into_os_string();
+        path.push(".deployment.lock");
+        let lock = File::options().write(true).open(path)?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
     fn recover_pending(&self, connection: &Connection) -> Result<(), CoreError> {
         if !super::deployment::has_pending(connection)? {
             return Ok(());

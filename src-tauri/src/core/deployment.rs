@@ -394,6 +394,7 @@ impl Catalog {
         only: Option<&[String]>,
     ) -> Result<DeploymentResult, CoreError> {
         let _operation = self.begin_operation()?;
+        let _deployment = self.begin_deployment()?;
         release_configs(&self.connect()?)?;
         let plan = self.plan_deployment(request.mod_id.clone(), request.version.clone())?;
         if plan.files.is_empty() {

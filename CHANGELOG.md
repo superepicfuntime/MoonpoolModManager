@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.3
+
+- Block game launch while mods are actively being deployed, including from another Moonpool window.
+- Detect the corresponding runner rather than the launcher so an open Tequila, Vodka, or LARP launcher does not mark the game as running.
+
 ## 1.4.2
 
 - Prefer public Git repositories linked by VISE mod pages or descriptions, falling back to website releases when Git has no usable releases.

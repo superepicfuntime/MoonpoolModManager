@@ -25,6 +25,7 @@ pub struct GameLaunch {
     pub detected: bool,
     pub available: bool,
     pub running: bool,
+    pub deploying: bool,
     pub error: Option<String>,
 }
 
@@ -76,6 +77,7 @@ impl Catalog {
             configured_target: saved.target,
             available: target.is_some() && error.is_none(),
             running: target.as_deref().is_some_and(game_running),
+            deploying: self.deployment_guard()?.is_none(),
             target,
             arguments: saved.arguments,
             detected,
@@ -111,6 +113,10 @@ impl Catalog {
 
     pub fn launch_game(&self) -> Result<(), CoreError> {
         let launch = self.game_launch()?;
+        let _deployment = self.deployment_guard()?.ok_or_else(|| CoreError::InvalidPath {
+            field: "game executable",
+            message: "mods are currently being deployed; wait for deployment to finish before launching the game".into(),
+        })?;
         let target = launch.target.ok_or_else(|| CoreError::InvalidPath { field: "game executable", message: "configure a game executable in Settings or select a game folder containing a launcher".into() })?;
         validate_target(&target)?;
         if launch.running {
@@ -186,21 +192,38 @@ fn game_running(target: &str) -> bool {
     } else {
         Some(Path::new(target))
     };
-    let known = configured.is_none() || configured.is_some_and(is_known_launcher);
-    system.processes().values().any(|process| {
-        if let Some(path) = configured
-            && process.exe().is_some_and(|exe| same_executable(exe, path))
-        {
-            return true;
+    system
+        .processes()
+        .values()
+        .any(|process| running_process_matches(configured, process.name().to_str(), process.exe()))
+}
+
+fn runner_for_launcher(path: &Path) -> Option<&'static str> {
+    let name = path.file_name()?.to_str()?;
+    if name.eq_ignore_ascii_case("larp-launcher.exe") {
+        Some("larp.exe")
+    } else if name.eq_ignore_ascii_case("vodka-launcher.exe") {
+        Some("vodka.exe")
+    } else if name.eq_ignore_ascii_case("tequila-launcher.exe") {
+        Some("tequila.exe")
+    } else {
+        None
+    }
+}
+
+fn running_process_matches(target: Option<&Path>, name: Option<&str>, exe: Option<&Path>) -> bool {
+    if let Some(target) = target {
+        if let Some(runner) = runner_for_launcher(target) {
+            let runner_path = target.with_file_name(runner);
+            if exe.is_some_and(|exe| same_executable(exe, &runner_path)) {
+                return true;
+            }
+            return (exe.is_none() || !runner_path.is_file())
+                && name.is_some_and(|name| name.eq_ignore_ascii_case(runner));
         }
-        known
-            && process.name().to_str().is_some_and(|name| {
-                GAMES
-                    .iter()
-                    .chain(&LAUNCHERS)
-                    .any(|known| name.eq_ignore_ascii_case(known))
-            })
-    })
+        return exe.is_some_and(|exe| same_executable(exe, target));
+    }
+    name.is_some_and(|name| GAMES.iter().any(|known| name.eq_ignore_ascii_case(known)))
 }
 
 fn same_executable(left: &Path, right: &Path) -> bool {
@@ -461,6 +484,67 @@ mod tests {
     fn detects_an_already_running_executable() {
         let executable = std::env::current_exe().unwrap();
         assert!(game_running(executable.to_str().unwrap()));
+    }
+
+    #[test]
+    fn known_launchers_only_report_their_corresponding_runner() {
+        let root = tempfile::tempdir().unwrap();
+        for (launcher, runner) in [
+            ("tequila-launcher.exe", "tequila.exe"),
+            ("vodka-launcher.exe", "vodka.exe"),
+            ("larp-launcher.exe", "larp.exe"),
+        ] {
+            let launcher = root.path().join(launcher);
+            let runner = root.path().join(runner);
+            assert!(!running_process_matches(
+                Some(&launcher),
+                launcher.file_name().unwrap().to_str(),
+                Some(&launcher)
+            ));
+            assert!(running_process_matches(
+                Some(&launcher),
+                runner.file_name().unwrap().to_str(),
+                Some(&runner)
+            ));
+            assert!(running_process_matches(
+                Some(&launcher),
+                runner.file_name().unwrap().to_str(),
+                None
+            ));
+            assert!(!running_process_matches(
+                Some(&launcher),
+                Some("unrelated.exe"),
+                None
+            ));
+        }
+        let launcher = root.path().join("tequila-launcher.exe");
+        assert!(!running_process_matches(
+            Some(&launcher),
+            Some("vodka.exe"),
+            Some(&root.path().join("vodka.exe"))
+        ));
+        assert!(!running_process_matches(
+            None,
+            Some("tequila-launcher.exe"),
+            None
+        ));
+        assert!(running_process_matches(None, Some("gta6.exe"), None));
+    }
+
+    #[test]
+    fn blocks_launch_during_deployment_until_the_guard_is_released() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(&root.path().join("data")));
+        catalog.connect().unwrap();
+        assert!(!catalog.game_launch().unwrap().deploying);
+        let guard = catalog.begin_deployment().unwrap();
+        assert!(catalog.game_launch().unwrap().deploying);
+        assert!(catalog.deployment_guard().unwrap().is_none());
+        let error = catalog.launch_game().unwrap_err().to_string();
+        assert!(error.contains("currently being deployed"), "{error}");
+        drop(guard);
+        assert!(!catalog.game_launch().unwrap().deploying);
+        assert!(catalog.deployment_guard().unwrap().is_some());
     }
 
     #[test]

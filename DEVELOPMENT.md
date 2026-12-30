@@ -35,6 +35,13 @@ local cursor; opening Activity marks the latest recorded occurrence as read.
 Minor validation errors retain their notification and history entry but are not
 included in the sidebar unread count.
 
+Deployment activity is tracked in the React command adapter for immediate UI
+feedback and by a catalog-side file lock for cross-process launch protection.
+`Catalog::deployment_guard` lets launch report active deployments without
+blocking; `launch_game` holds the guard while spawning so an active deployment
+cannot race with it. The corresponding runner is checked for known launchers;
+an open launcher alone does not mean the game is running.
+
 Mod website parsing lives in `core/web_sources.rs` independently of Tauri.
 Git links found on supported pages take precedence; GTA6Modding is update-only.
 API-backed pages can link to another supported mod page (for example VISE to

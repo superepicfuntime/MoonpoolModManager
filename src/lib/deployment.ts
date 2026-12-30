@@ -31,6 +31,15 @@ export type StagingIssue = { relative: string; destination: string | null; statu
 export type OwnershipClaim = { modId: string; name: string; version: string; status: string }
 export type OwnershipConflict = { destination: string; owner: OwnershipClaim | null; claimants: OwnershipClaim[]; resolved?: boolean; resolvedClaimants?: string[] }
 
+let activeDeployments = 0
+const deploymentListeners = new Set<(active: boolean) => void>()
+
+export function subscribeDeploymentActivity(listener: (active: boolean) => void): () => void {
+  deploymentListeners.add(listener)
+  listener(activeDeployments > 0)
+  return () => { deploymentListeners.delete(listener) }
+}
+
 export function conflictGroups(files: PlanFile[]): Array<{ owner: string; files: PlanFile[] }> {
   const groups = new Map<string, PlanFile[]>()
   for (const file of files) {
@@ -77,8 +86,14 @@ export function resetStaging(modId: string, version: string, confirm: boolean): 
   return command<number>("reset_staging", { modId, version, confirm })
 }
 
-export function applyDeployment(request: ApplyRequest): Promise<DeploymentResult> {
-  return command<DeploymentResult>("apply_deployment", { request })
+export async function applyDeployment(request: ApplyRequest): Promise<DeploymentResult> {
+  activeDeployments++
+  if (activeDeployments === 1) for (const listener of deploymentListeners) listener(true)
+  try { return await command<DeploymentResult>("apply_deployment", { request }) }
+  finally {
+    activeDeployments--
+    if (!activeDeployments) for (const listener of deploymentListeners) listener(false)
+  }
 }
 
 export function disableMod(modId: string, keepEdits = false): Promise<void> {
