@@ -82,7 +82,7 @@ impl Catalog {
         }
         let mut connection = self.connect()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let updated = transaction.execute("UPDATE error_history SET last_seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), occurrences=occurrences+1, minor=?4 WHERE id=(SELECT id FROM error_history WHERE profile_id=1 AND source=?1 AND message=?2 AND mod_id IS ?3 AND julianday('now')-julianday(last_seen_at)<1.0/1440 ORDER BY last_seen_at DESC LIMIT 1)", params![source, message, mod_id, minor])?;
+        let updated = transaction.execute("UPDATE error_history SET last_seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), occurrences=occurrences+1, minor=MIN(minor,?4) WHERE id=(SELECT id FROM error_history WHERE profile_id=1 AND (source=?1 OR (?3 IS NOT NULL AND mod_id=?3 AND ?1 IN ('Updates','Library','Edit Mod','Library updates') AND source IN ('Updates','Library','Edit Mod','Library updates'))) AND message=?2 AND mod_id IS ?3 ORDER BY last_seen_at DESC,id DESC LIMIT 1)", params![source, message, mod_id, minor])?;
         if updated == 0 {
             transaction.execute(
                 "INSERT INTO error_history (profile_id,source,message,mod_id,minor) VALUES (1,?1,?2,?3,?4)",
@@ -221,7 +221,17 @@ mod tests {
                 false,
             )
             .unwrap();
-        assert_eq!(reopened.errors().unwrap().len(), 3);
+        assert_eq!(reopened.errors().unwrap().len(), 2);
+        assert_eq!(
+            reopened
+                .errors()
+                .unwrap()
+                .iter()
+                .find(|item| item.source == "Library")
+                .unwrap()
+                .occurrences,
+            3
+        );
         reopened.clear_errors().unwrap();
         assert!(reopened.errors().unwrap().is_empty());
     }
@@ -252,5 +262,81 @@ mod tests {
                 .unwrap()
                 .minor
         );
+    }
+
+    #[test]
+    fn update_errors_from_different_views_share_one_mod_history_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(root.path()));
+        for source in ["Updates", "Edit Mod", "Library"] {
+            catalog
+                .record_error(
+                    source.into(),
+                    "source failed".into(),
+                    Some("sample".into()),
+                    false,
+                )
+                .unwrap();
+        }
+        catalog
+            .record_error("Library".into(), "source failed".into(), None, false)
+            .unwrap();
+        let errors = catalog.errors().unwrap();
+        assert_eq!(errors.len(), 2);
+        assert_eq!(
+            errors
+                .iter()
+                .find(|error| error.mod_id.is_some())
+                .unwrap()
+                .occurrences,
+            3
+        );
+    }
+
+    #[test]
+    fn migration_merges_old_update_errors_and_keeps_unrelated_history() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(root.path()));
+        let connection = catalog.connect().unwrap();
+        connection.execute_batch("PRAGMA user_version=19; INSERT INTO error_history (profile_id,source,message,mod_id,occurrences) VALUES (1,'Library','same',NULL,2),(1,'Updates','same','sample',1),(1,'Edit Mod','same','sample',2),(1,'Settings','same',NULL,1),(1,'Library','ambiguous',NULL,1),(1,'Updates','ambiguous','one',1),(1,'Updates','ambiguous','two',1);").unwrap();
+        drop(connection);
+        let reopened = Catalog::new(catalog_path(root.path()));
+        let errors = reopened.errors().unwrap();
+        assert_eq!(errors.len(), 5);
+        let merged = errors
+            .iter()
+            .find(|error| error.message == "same" && error.mod_id.as_deref() == Some("sample"))
+            .unwrap();
+        assert_eq!(merged.occurrences, 5);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message == "same" && error.source == "Settings")
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message == "ambiguous" && error.mod_id.is_none())
+        );
+    }
+
+    #[test]
+    fn migration_combines_repeats_across_time_and_keeps_other_sources_separate() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(root.path()));
+        let connection = catalog.connect().unwrap();
+        connection.execute_batch("PRAGMA user_version=21; INSERT INTO error_history (profile_id,source,message,mod_id,occurrences,minor,created_at,last_seen_at) VALUES (1,'Updates','same','sample',2,1,'2026-01-01','2026-01-02'),(1,'Edit Mod','same','sample',3,0,'2026-01-03','2026-01-04'),(1,'Settings','same','sample',1,0,'2026-01-01','2026-01-01');").unwrap();
+        drop(connection);
+        let reopened = Catalog::new(catalog_path(root.path()));
+        let errors = reopened.errors().unwrap();
+        assert_eq!(errors.len(), 2);
+        let repeated = errors
+            .iter()
+            .find(|item| item.source != "Settings")
+            .unwrap();
+        assert_eq!(repeated.occurrences, 5);
+        assert_eq!(repeated.created_at, "2026-01-01");
+        assert_eq!(repeated.last_seen_at, "2026-01-04");
+        assert!(!repeated.minor);
     }
 }

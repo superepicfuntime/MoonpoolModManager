@@ -60,7 +60,7 @@ export function ActivityView({ revision = 0 }: { revision?: number }) {
     {error && <ErrorNotice source="Activity" message={error} onDismiss={() => setError(null)} />}
     <Card size="sm" className="border-white/7 bg-card/70">
       <CardHeader className="gap-3 border-b border-white/6 pb-2 sm:flex-row sm:items-center sm:justify-between">
-        <div><CardTitle className="flex items-center gap-2"><CircleAlert className="size-4 text-destructive" />Errors</CardTitle><CardDescription className="text-xs">Recent errors are saved here, even after dismissal or restart.</CardDescription></div>
+        <div><CardTitle className="flex items-center gap-2"><CircleAlert className="size-4 text-destructive" />Errors</CardTitle><CardDescription className="text-xs">Recent errors are saved here, even after dismissal or restart. Repeats are combined.</CardDescription></div>
         <div className="flex gap-2">{errors.length > 1 && <Button size="sm" variant="outline" onClick={() => setExpandedErrors(Object.fromEntries(errors.map((item) => [item.id, !errors.every((entry, index) => expandedErrors[entry.id] ?? index === 0)])))}>{errors.every((item, index) => expandedErrors[item.id] ?? index === 0) ? "Collapse all" : "Expand all"}</Button>}<Button size="sm" variant="outline" disabled={clearing || !errors.length} onClick={() => void clear()}>{clearing ? "Clearing..." : "Clear errors"}</Button></div>
       </CardHeader>
       <CardContent>

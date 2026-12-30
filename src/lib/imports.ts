@@ -87,6 +87,11 @@ export function discardImport(token: string): Promise<void> {
   return command<void>("discard_import", { token })
 }
 
+export function modIdConflict(id: string, mods: CatalogMod[], ignore?: string): CatalogMod | undefined {
+  const normalized = id.trim().toLowerCase()
+  return normalized ? mods.find((mod) => mod.id.toLowerCase() === normalized && mod.id.toLowerCase() !== ignore?.toLowerCase()) : undefined
+}
+
 export function listMods(): Promise<CatalogMod[]> {
   return command<CatalogMod[]>("list_mods")
 }

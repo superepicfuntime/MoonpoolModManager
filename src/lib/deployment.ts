@@ -1,7 +1,7 @@
-import { command } from "@/lib/settings"
-import type { DependencyWarning } from "@/lib/dependencies"
+import { command } from "./settings.ts"
+import type { DependencyWarning } from "./dependencies.ts"
 
-export type PlanStatus = "ready" | "unowned" | "edited" | "other_mod" | "unsafe" | "excluded" | "preserved"
+export type PlanStatus = "ready" | "unowned" | "edited" | "other_mod" | "resolved" | "unsafe" | "excluded" | "preserved"
 export type Mode = "hard_link" | "hard_link_only" | "copy" | "symlink"
 export type Resolution = "backup_replace" | "skip" | "keep" | "remove_excluded"
 
@@ -29,7 +29,33 @@ export type ApplyRequest = {
 export type DeploymentResult = { hardLinks: number; copies: number; symlinks: number; removed: number }
 export type StagingIssue = { relative: string; destination: string | null; status: "changed" | "missing" | "unsafe"; expectedHash: string; currentHash: string | null }
 export type OwnershipClaim = { modId: string; name: string; version: string; status: string }
-export type OwnershipConflict = { destination: string; owner: OwnershipClaim | null; claimants: OwnershipClaim[] }
+export type OwnershipConflict = { destination: string; owner: OwnershipClaim | null; claimants: OwnershipClaim[]; resolved?: boolean; resolvedClaimants?: string[] }
+
+export function conflictGroups(files: PlanFile[]): Array<{ owner: string; files: PlanFile[] }> {
+  const groups = new Map<string, PlanFile[]>()
+  for (const file of files) {
+    if (!file.owner || (file.status !== "other_mod" && file.status !== "resolved")) continue
+    const items = groups.get(file.owner) ?? []
+    items.push(file)
+    groups.set(file.owner, items)
+  }
+  return [...groups].map(([owner, files]) => ({ owner, files })).sort((a, b) => a.owner.localeCompare(b.owner))
+}
+
+export function ownershipGroups(conflicts: OwnershipConflict[]): Array<{ key: string; label: string; conflicts: OwnershipConflict[] }> {
+  const groups = new Map<string, OwnershipConflict[]>()
+  for (const conflict of conflicts) {
+    const key = conflict.owner?.modId ?? conflict.claimants.map((claim) => claim.modId).sort().join("|")
+    const items = groups.get(key) ?? []
+    items.push(conflict)
+    groups.set(key, items)
+  }
+  return [...groups].map(([key, conflicts]) => {
+    const owner = conflicts[0].owner
+    const others = [...new Map(conflicts.flatMap((conflict) => conflict.claimants.filter((claim) => claim.modId !== owner?.modId).map((claim) => [claim.modId, claim.name] as const))).values()]
+    return { key, label: owner ? `${owner.name}${others.length ? ` vs ${others.join(", ")}` : ""}` : others.join(" vs "), conflicts }
+  }).sort((a, b) => a.label.localeCompare(b.label))
+}
 
 export function planDeployment(modId: string, version: string): Promise<DeploymentPlan> {
   return command<DeploymentPlan>("plan_deployment", { modId, version })

@@ -214,6 +214,12 @@ impl WebSources {
                 continue;
             }
             if !response.status().is_success() {
+                if response.status() == reqwest::StatusCode::NOT_FOUND {
+                    return Err(web(format!(
+                        "{} returned 404 Not Found; check the mod page URL",
+                        current
+                    )));
+                }
                 return Err(web(format!("mod website returned {}", response.status())));
             }
             return Ok(response);
@@ -266,7 +272,13 @@ fn parse_page(url: &Url, html: &str) -> Result<Release, CoreError> {
             r#"(?is)class="filenote"[^>]*>\s*(v?\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]+)?)"#,
         )
     }
-    .ok_or_else(|| web("could not determine the mod version from this page"))?;
+    .or_else(|| {
+        if !host.contains("libertycity.net") { return None; }
+        let filename = capture(html, r#"(?is)class="filename"[^>]*>([^<]+)</"#)?;
+        let pattern = Regex::new(r"(?i)(?:^|[-_])v?(\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?)(?:[-_.]|$)").ok()?;
+        pattern.captures(&filename).and_then(|found| found.get(1)).map(|found| found.as_str().to_owned())
+    })
+    .ok_or_else(|| web(format!("{} does not list a mod version; open the mod page to check manually or link a Git repository if available", url)))?;
     let mut release = Release {
         tag: version,
         name: title,
@@ -476,6 +488,17 @@ mod tests {
         );
         assert_eq!(git_url("https://github.com.evil/owner/repo"), None);
         assert!(download_target("not json").is_none());
+    }
+
+    #[test]
+    fn missing_libertycity_version_is_actionable_and_filename_fallback_is_explicit() {
+        let url = Url::parse("https://libertycity.net/files/gta-6/250733-fair-races.html").unwrap();
+        let html = r#"<h1>Fair Races</h1><div class="filenote"></div><span class="filename">fair-races_1797788365_502038.zip</span>"#;
+        let error = parse_page(&url, html).unwrap_err().to_string();
+        assert!(error.contains("does not list a mod version"));
+        assert!(error.contains(url.as_str()));
+        let html = r#"<div class="filenote"></div><span class="filename">example-v1.2.3_1797788365.zip</span>"#;
+        assert_eq!(parse_page(&url, html).unwrap().tag, "1.2.3");
     }
 
     #[test]

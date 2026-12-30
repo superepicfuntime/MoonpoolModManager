@@ -88,7 +88,8 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for tests and architecture.
   later reference. For supported mod websites, Moonpool checks the latest version
   and prefers a linked Git repository when available. Public downloads are
   supported; if a site requires a browser challenge or sign-in, download there
-  and import the archive yourself. GTA6Modding is update-check only.
+  and import the archive yourself. If a page does not publish a mod version,
+  check it manually or link a Git repository. GTA6Modding is update-check only.
 - **Check All** in Library checks all eligible mod sources and folders, plus
   Moonpool updates. When mods are selected, it checks the selection.
 - Repository downloads are deleted once staged, because the version keeps its
@@ -124,7 +125,13 @@ For VISE packages, use `vise.mod.json` instead: Moonpool maps its files to
   otherwise. You can require hard links, copies, or symbolic links globally or
   per mod. Symbolic links may need Windows Developer Mode.
 - Unowned files, edited files, and files owned by another mod must be resolved
-  before a plan can be applied.
+  before a plan can be applied. For overlapping mods, choose which mod should
+  own each file. If the overriding mod is disabled or removed, the previous
+  enabled owner is restored when no other mod claims that file. Resolved
+  overlaps no longer show ownership or deployment-difference warnings; open
+  **Conflicts & Dependencies** and expand **Resolved conflicts** to change one.
+  Conflicts are grouped by mod. In deployment review, choose a winner for all
+  files in a group, then override individual files if needed.
 - Configuration files are only deployed when they do not exist yet. After that
   they are yours: Moonpool never overwrites, checks, or removes them.
   Older linked configurations are converted to independent copies the next time

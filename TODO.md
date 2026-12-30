@@ -2,18 +2,7 @@
 
 ## Active milestones/issues
 
-- [x] Add optional manual mod source url data to add mod screen for non-automatic sources
-  - The same option available in the edit mod screen for non-automatic sources
-- [x] Remove badge from activity button for minor errors (e.g., invalid form entries)
-  - Keep the notification, but we don't need to direct the user's attention to the activity button for minor errors.
-- [x] Make the "Check" button in the library trigger update checks for all mods from all sources
-  - Rename the button to something more descriptive, like "Check All Updates"
-- [x] Add support for downloading and updating mods from other sources
-  - [x] https://vise.website
-  - [x] https://gta6modding.net (just update checking for now, since most downloads require an account)
-  - [x] https://gta6-mods.fr
-  - [x] https://libertycity.net
-  - Try to match a git repository instead, if available. (there may be a link to the repository in the mod page)
+No active milestones.
 
 ## Later milestones
 
@@ -31,13 +20,20 @@
     - Importing a working backup should attempt to restore the exact state of the mod manager (if all mods are available or can be retrieved), including configuration settings, and database catalogs, while waiting for the user to manually start the deployment process.
       - Unhandled mods or missing files should be reported to the user for manual intervention.
 
-
 ## Completed
 
-### 1.3.1 (unreleased)
+### 1.4.0 (unreleased)
 
-- [x] Excluded installation scripts and common documentation; hid built-in exclusions by default while preserving explicit overrides.
-- [x] Preserved asset files, including those inside documentation or example folders.
+- [x] Added per-file and grouped mod conflict resolution, including a winner for all files in a group and individual overrides.
+- [x] Restored the previous owner when safe after the overriding mod is disabled or removed; hid resolved warnings while keeping them editable under diagnostics.
+- [x] Warned immediately in Add Mod and Edit Mod when another mod already uses the ID.
+- [x] Added optional manual source URLs during archive and standalone imports.
+- [x] Added update checks for VISE, GTA6Modding (checks only), GTA6 Mods FR, and LibertyCity; preferred linked Git repositories.
+- [x] Renamed Library's check action to **Check All** and included eligible sources and folder mods.
+- [x] Kept minor errors in notifications and Activity without flagging the sidebar; combined repeated errors across views and restarts.
+- [x] Excluded installation scripts and common documentation by default while preserving explicit overrides and asset files.
+
+Includes the unpublished 1.3.1 changes.
 
 ### 1.3.0
 

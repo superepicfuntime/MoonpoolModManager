@@ -169,8 +169,6 @@ export function DashboardView({ onNavigate, settings, updateCount, checkingUpdat
           action={<Button variant="ghost" size="sm" aria-label="Check updates" disabled={checkingUpdates} onClick={onCheckUpdates}><RefreshCw className={checkingUpdates ? "animate-spin" : ""} data-icon="inline-start" />{checkingUpdates ? "Checking" : "Check"}</Button>}
         />
       </section>
-      {failedChecks.length > 0 && <div className="space-y-1 text-xs text-muted-foreground">{failedChecks.map(([id, check]) => <p key={id} className="text-destructive">{mods.find((mod) => mod.id === id)?.name ?? (id === "vise" ? "VISE" : id)}: {check.error}</p>)}</div>}
-
       {showVise && <Card className="border-white/7 bg-card/70"><CardHeader><CardTitle>Native Mod Loader · VISE</CardTitle><CardDescription>{pendingVise ? `Update Available: ${viseVersion ?? "new release"}` : "Install or enable the Windows runner bundle."}</CardDescription></CardHeader><CardContent className="flex gap-2"><Button variant="outline" onClick={() => onNavigate("settings")}>Manage</Button><Button disabled={viseBusy} onClick={() => void updateVise()} className="bg-theme-accent text-theme-accent-foreground">{viseBusy ? "Downloading..." : pendingVise ? `Update to ${viseVersion ?? "latest"}` : "Install VISE"}</Button></CardContent></Card>}
 
       <section className="grid gap-4 xl:grid-cols-[1.4fr_1fr]">

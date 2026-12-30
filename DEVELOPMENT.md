@@ -23,7 +23,7 @@ preserving the selected and enabled versions. Each operation remains individuall
 rollback-safe; partial failures are reported and the remaining list is refreshed.
 
 `ErrorNotice` and `ErrorRecorder` persist UI failures to `error_history` through
-the catalog command; repeated occurrences within one minute are grouped. The
+the catalog command; identical failures are grouped until history is cleared. The
 Activity Errors panel reads this separately from successful history, and can
 clear it without clearing that history. Success notices expire after eight
 seconds or when the user changes views; errors remain until dismissal or a
@@ -104,8 +104,9 @@ folder contains:
 
 `Catalog::connect` applies migrations in a transaction, after backing up the
 database. To add one, create the SQL file in `core/migrations/`, apply it in
-`Catalog::migrate`, and raise `SCHEMA_VERSION`. The current schema is 18; error
-history is stored in `error_history`. These database backups live
+`Catalog::migrate`, and raise `SCHEMA_VERSION`. The current schema is 24; error
+history is stored in `error_history`, and explicit ownership precedence in
+`ownership_priority`. These database backups live
 beside the catalog; `backups/` in the staging folder contains game originals.
 
 ## Imports

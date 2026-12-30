@@ -24,6 +24,8 @@ test("minor errors remain in history but do not flag unread Activity", () => {
 })
 
 test("error guidance offers specific next steps and a safe generic fallback", () => {
+  assert.ok(errorGuidance("Updates", "https://libertycity.net/example does not list a mod version").some((step) => step.includes("Git repository")))
+  assert.ok(errorGuidance("Add Mod", "https://gta6-mods.fr/example returned 404 Not Found").some((step) => step.includes("source URL")))
   assert.ok(errorGuidance("Library", "staged file changed").some((step) => step.includes("Review / reset staging")))
   assert.ok(errorGuidance("Settings", "game folder does not exist").some((step) => step.includes("Settings")))
   assert.ok(errorGuidance("Application", "unexpected failure").some((step) => step.includes("logs folder")))
