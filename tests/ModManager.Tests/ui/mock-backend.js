@@ -41,7 +41,7 @@
     inspectionMetadata: null,
     inspectionVersion: "2.0.0",
     loaderVersion: "2.0.0",
-    folders: { folder: { path: "D:\\mods\\folder", changed: ["folder.asi"], added: [], removed: [], suggestedVersion: "1.0.1", error: null } },
+    folders: { folder: { path: "D:\\mods\\folder", changed: ["folder.asi"], added: [], removed: [], suggestedVersion: "1.0.0-1", error: null } },
     staging: { folder: [{ relative: "folder.asi", destination: "plugins/folder.asi", status: "changed", expectedHash: "aaa", currentHash: "bbb" }] },
     updates: { active: { repository: "owner/active", release, comparison: "newer" } },
     checks: {},
@@ -126,6 +126,7 @@
     mod_settings: ({ modId }) => state.modSettings[modId] ?? [],
     save_mod_setting: ({ save }) => { const item = state.modSettings[save.modId].find((item) => item.path === save.path); return Object.assign(item, { content: save.content, hash: save.content, exists: true }) },
     reset_mod_setting: ({ reset }) => { const item = state.modSettings[reset.modId].find((item) => item.path === reset.path); if (!reset.confirm) throw { code: "mock", message: "confirmation required" }; return Object.assign(item, { content: item.defaultContent, hash: item.defaultContent, exists: true }) },
+    merge_mod_setting: ({ merge }) => { const item = state.modSettings[merge.modId].find((item) => item.path === merge.path); if (!merge.confirm) throw { code: "mock", message: "confirmation required" }; return Object.assign(item, { content: `${item.content}\n; new option\ncount=2`, hash: "merged", exists: true, mergeAvailable: false }) },
     save_mod_edit: ({ edit }) => { Object.assign(find(edit.modId), { id: edit.id, name: edit.name, repository: edit.repository, sourceUrl: edit.sourceUrl }) },
     inspect_import: ({ path, source }) => ({ token: "token", source, originalName: path.split("\\").pop(), sourcePath: path, id: "new-mod", name: "New Mod", version: state.inspectionVersion, loader: false, dependencies: [], metadata: state.inspectionMetadata, files: state.inspectionFiles ?? [
       { path: "plugins/new.asi", destination: "plugins/new.asi", suggestedDestination: null, size: 10, sha256: "a", metadata: false, optional: false, autoExcluded: false, exclusionReason: null },

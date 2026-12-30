@@ -422,6 +422,14 @@ pub fn reset_mod_setting(
 }
 
 #[tauri::command(async)]
+pub fn merge_mod_setting(
+    state: State<'_, CatalogState>,
+    merge: ModSettingReset,
+) -> Result<ModSettingFile, CommandError> {
+    with_catalog(&state, |catalog| catalog.merge_mod_setting(merge))
+}
+
+#[tauri::command(async)]
 pub fn plan_deployment(
     state: State<'_, CatalogState>,
     mod_id: String,

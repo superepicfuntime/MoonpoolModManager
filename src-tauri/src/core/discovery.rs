@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::error::CoreError;
 use super::github::AGENT;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveryMod {
     pub id: String,
@@ -405,12 +405,13 @@ fn merge(mods: &mut Vec<DiscoveryMod>) {
             item.urls.push(item.url.clone());
         }
         let existing = merged.iter_mut().find(|existing| {
-            item.repository.as_ref().is_some_and(|repo| {
+            (item.repository.as_ref().is_some_and(|repo| {
                 existing
                     .repository
                     .as_ref()
                     .is_some_and(|other| repo.eq_ignore_ascii_case(other))
-            }) || normalized_name(&item.name) == normalized_name(&existing.name)
+            }) && !super::paths::distinct_mod_extension(&item.name, &existing.name))
+                || normalized_name(&item.name) == normalized_name(&existing.name)
         });
         if let Some(existing) = existing {
             for (source, url) in item.sources.iter().zip(item.urls.iter()) {
@@ -445,31 +446,29 @@ fn merge(mods: &mut Vec<DiscoveryMod>) {
 }
 
 fn normalized_name(name: &str) -> String {
-    name.to_ascii_lowercase()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect()
+    super::paths::mod_name_key(name)
 }
 
 pub fn installed(result: &mut DiscoveryResult, mods: &[super::import::CatalogMod]) {
     for item in &mut result.mods {
         let matching = mods.iter().find(|mod_item| {
-            item.repository.as_ref().is_some_and(|repo| {
-                mod_item
-                    .repository
-                    .as_ref()
-                    .is_some_and(|other| normalize_repo(repo) == normalize_repo(other))
-            }) || item
-                .urls
-                .iter()
-                .chain(std::iter::once(&item.url))
-                .any(|url| {
+            !super::paths::distinct_mod_extension(&item.name, &mod_item.name)
+                && (item.repository.as_ref().is_some_and(|repo| {
                     mod_item
-                        .source_url
+                        .repository
                         .as_ref()
-                        .is_some_and(|source| source.eq_ignore_ascii_case(url))
-                })
-                || normalized_name(&item.name) == normalized_name(&mod_item.name)
+                        .is_some_and(|other| normalize_repo(repo) == normalize_repo(other))
+                }) || item
+                    .urls
+                    .iter()
+                    .chain(std::iter::once(&item.url))
+                    .any(|url| {
+                        mod_item
+                            .source_url
+                            .as_ref()
+                            .is_some_and(|source| source.eq_ignore_ascii_case(url))
+                    })
+                    || normalized_name(&item.name) == normalized_name(&mod_item.name))
         });
         if let Some(matching) = matching {
             item.installed_id = Some(matching.id.clone());
@@ -515,7 +514,10 @@ fn gta6mods_fr(client: &Client, query: &str) -> Result<Vec<DiscoveryMod>, CoreEr
     let images = regex::Regex::new(r#"(?is)<img\b[^>]*>"#).map_err(error)?;
     let source = regex::Regex::new(r#"(?i)\bdata-src\s*=\s*["']([^"']+)["']"#).map_err(error)?;
     let fallback = regex::Regex::new(r#"(?i)\bsrc\s*=\s*["']([^"']+)["']"#).map_err(error)?;
+    let title = regex::Regex::new(r"(?is)<h[1-6]\b[^>]*>(.*?)</h[1-6]>").map_err(error)?;
+    let cards = html.contains("mod-title") || html.contains("titre-mods");
     let mut found = Vec::new();
+    let mut thumbnails = std::collections::HashMap::new();
     for link in links.captures_iter(&html) {
         let raw = link.get(1).unwrap().as_str();
         let Ok(url) = url::Url::parse(raw)
@@ -527,20 +529,18 @@ fn gta6mods_fr(client: &Client, query: &str) -> Result<Vec<DiscoveryMod>, CoreEr
         if url.host_str() != Some("gta6-mods.fr")
             || parts.len() != 2
             || parts[0] != "en"
-            || [
-                "categories",
-                "registration",
-                "put-a-mod-online",
-                "wp-json",
-                "wp-admin",
-            ]
-            .contains(&parts[1])
+            || fr_non_mod_slug(parts[1])
             || parts[1].is_empty()
         {
             continue;
         }
         let body = link.get(2).unwrap().as_str();
-        let name = text(body);
+        let card = body.contains("mod-title") || body.contains("titre-mods");
+        let name = title
+            .captures(body)
+            .and_then(|capture| capture.get(1))
+            .map(|capture| text(capture.as_str()))
+            .unwrap_or_else(|| text(body));
         if is_navigation_label(&name) {
             continue;
         }
@@ -555,6 +555,14 @@ fn gta6mods_fr(client: &Client, query: &str) -> Result<Vec<DiscoveryMod>, CoreEr
             .map(|value| value.as_str())
             .filter(|value| value.starts_with("https://img.gta6-mods.fr/"))
             .map(str::to_owned);
+        if cards && !card && thumbnail.is_none() {
+            continue;
+        }
+        if let Some(thumbnail) = &thumbnail {
+            thumbnails
+                .entry(url.to_string())
+                .or_insert_with(|| thumbnail.clone());
+        }
         if name.len() < 3 || name.len() > 120 {
             if let Some(thumbnail) = thumbnail
                 && let Some(item) = found
@@ -567,8 +575,11 @@ fn gta6mods_fr(client: &Client, query: &str) -> Result<Vec<DiscoveryMod>, CoreEr
         }
         if let Some(existing) = found.iter_mut().find(|item| item.url == url.as_str()) {
             if existing.thumbnail.is_none() {
-                existing.thumbnail = thumbnail;
+                existing.thumbnail = thumbnail.or_else(|| thumbnails.get(url.as_str()).cloned());
             }
+            continue;
+        }
+        if cards && !card {
             continue;
         }
         found.push(DiscoveryMod {
@@ -582,7 +593,7 @@ fn gta6mods_fr(client: &Client, query: &str) -> Result<Vec<DiscoveryMod>, CoreEr
             added: None,
             updated: None,
             downloads: None,
-            thumbnail,
+            thumbnail: thumbnail.or_else(|| thumbnails.get(url.as_str()).cloned()),
             repository: None,
             sources: Vec::new(),
             urls: Vec::new(),
@@ -696,8 +707,20 @@ fn text(value: &str) -> String {
 }
 
 fn is_navigation_label(name: &str) -> bool {
-    matches!(
-        name.trim().to_ascii_lowercase().as_str(),
+    let name = name
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .to_ascii_lowercase();
+    ["view all ", "see all ", "show all "].iter().any(|prefix| {
+        name.starts_with(prefix)
+            && ["most ", "top ", "latest ", "new ", "popular ", "featured "]
+                .iter()
+                .any(|word| {
+                    name.strip_prefix(prefix)
+                        .is_some_and(|rest| rest.starts_with(word))
+                })
+    }) || matches!(
+        name.as_str(),
         "view all"
             | "view all mods"
             | "see all"
@@ -706,7 +729,71 @@ fn is_navigation_label(name: &str) -> bool {
             | "show all mods"
             | "read more"
             | "learn more"
+            | "community rules"
+            | "terms of use"
+            | "legal notice"
+            | "legal notices"
+            | "contact"
+            | "cookie policy"
+            | "privacy policy"
+            | "intellectual property & reporting"
+            | "intellectual property and reporting"
+            | "i forgot my password"
+            | "contact us"
+            | "terms and conditions"
+            | "manage my cookies"
+            | "registration"
+            | "log in"
+            | "sign in"
     )
+}
+
+fn fr_non_mod_slug(slug: &str) -> bool {
+    let slug = slug.to_ascii_lowercase();
+    [
+        "categories",
+        "registration",
+        "put-a-mod-online",
+        "wp-json",
+        "wp-admin",
+        "mods",
+        "profile",
+        "contact",
+        "faq",
+        "about",
+        "search",
+        "login",
+        "log-in",
+        "sign-in",
+        "sitemap",
+        "feed",
+        "blog",
+        "news",
+        "guides",
+        "articles",
+        "forum",
+        "discord",
+        "support",
+    ]
+    .contains(&slug.as_str())
+        || [
+            "community-rules",
+            "terms",
+            "legal",
+            "cookie",
+            "privacy",
+            "intellectual-property",
+            "reinitialisation",
+            "reset-password",
+            "forgot",
+            "password-reset",
+            "manage-cookies",
+        ]
+        .iter()
+        .any(|part| slug.contains(part))
+        || slug.starts_with("contact-")
+        || slug.starts_with("login-")
+        || slug.starts_with("sign-in-")
 }
 
 fn vise(client: &Client, query: &str, page: usize) -> Result<(Vec<DiscoveryMod>, bool), CoreError> {
@@ -921,8 +1008,88 @@ mod tests {
     fn filters_navigation_labels_from_discovery() {
         assert!(is_navigation_label("View All"));
         assert!(is_navigation_label(" VIEW ALL MODS "));
+        for label in [
+            "Community Rules",
+            "Terms Of Use",
+            "Legal Notice",
+            "Contact",
+            "Cookie Policy",
+            "Privacy Policy",
+            "Intellectual Property & Reporting",
+            "I Forgot My Password.",
+        ] {
+            assert!(is_navigation_label(label));
+        }
+        for slug in [
+            "community-rules",
+            "terms-of-use",
+            "legal-notices",
+            "contact",
+            "cookie-policy",
+            "privacy-policy",
+            "intellectual-property-and-reporting",
+            "reinitialisation-du-mot-de-passe",
+        ] {
+            assert!(fr_non_mod_slug(slug));
+        }
+        assert!(!fr_non_mod_slug("fair-races"));
         assert!(!is_navigation_label("View All Mods Mod"));
         assert!(!is_navigation_label("Diamond Casino"));
+    }
+
+    #[test]
+    fn related_extension_mods_are_not_merged_or_marked_installed() {
+        let base = DiscoveryMod {
+            id: "base".into(),
+            name: "Fair Races".into(),
+            summary: String::new(),
+            source: "VISE".into(),
+            url: "https://vise.website/mod/fair-races".into(),
+            version: None,
+            category: None,
+            added: None,
+            updated: None,
+            downloads: None,
+            thumbnail: None,
+            repository: Some("devilflippy/FairRacesAuto".into()),
+            sources: Vec::new(),
+            urls: Vec::new(),
+            installed_id: None,
+            installed_version: None,
+            installed_status: None,
+        };
+        let extension = DiscoveryMod {
+            id: "extension".into(),
+            name: "FairRacesAuto".into(),
+            url: "https://vise.website/mod/fairracesauto".into(),
+            ..base.clone()
+        };
+        let mut mods = vec![base, extension];
+        merge(&mut mods);
+        assert_eq!(mods.len(), 2);
+        let installed_mod = super::super::import::CatalogMod {
+            id: "fairracesauto".into(),
+            name: "FairRacesAuto".into(),
+            version: "1".into(),
+            source: "archive".into(),
+            status: "enabled".into(),
+            repository: Some("devilflippy/FairRacesAuto".into()),
+            source_url: None,
+            added_at: String::new(),
+            loader: false,
+            settings_available: None,
+        };
+        let mut result = DiscoveryResult {
+            mods,
+            errors: Vec::new(),
+            has_more: false,
+        };
+        installed(&mut result, &[installed_mod]);
+        assert!(result.mods[0].installed_id.is_none());
+        assert_eq!(
+            result.mods[1].installed_id.as_deref(),
+            Some("fairracesauto")
+        );
     }
     #[test]
     fn slugifies_public_mod_names() {

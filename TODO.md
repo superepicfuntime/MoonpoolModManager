@@ -10,6 +10,12 @@ No planned milestones.
 
 ## Completed
 
+### 1.7.1
+
+- [x] Added explicit, additive INI/CFG merging for missing settings and comments while preserving user values and backing up existing files.
+- [x] Prevented Fair Races from matching FairRacesAuto and filtered GTA6 Mods FR navigation and legal pages from discovery.
+- [x] Changed folder auto-incrementing to append a suffix iterator without changing the base semantic version.
+
 ### 1.7.0
 
 - [x] Added per-mod configuration text editing with syntax highlighting, detected metadata and generated game files, and verified default restoration with backups and conflict detection.

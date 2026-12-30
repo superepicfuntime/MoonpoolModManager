@@ -229,12 +229,31 @@ fn compare(
 
 fn suggested_version(version: &str, existing: &HashSet<String>) -> Option<String> {
     if let Ok(mut parsed) = semver::Version::parse(version.trim_start_matches(['v', 'V'])) {
-        parsed.pre = semver::Prerelease::EMPTY;
-        parsed.build = semver::BuildMetadata::EMPTY;
+        let pre = parsed.pre.as_str().to_owned();
+        let (prefix, iterator) = if let Some((prefix, iterator)) = pre
+            .rsplit_once('-')
+            .filter(|(_, iterator)| iterator.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            (prefix.to_owned(), iterator.parse::<u64>().ok()?)
+        } else if !pre.is_empty() && pre.bytes().all(|byte| byte.is_ascii_digit()) {
+            (String::new(), pre.parse::<u64>().ok()?)
+        } else {
+            (pre, 0)
+        };
+        let mut iterator = iterator;
         loop {
-            parsed.patch = parsed.patch.checked_add(1)?;
+            iterator = iterator.checked_add(1)?;
+            parsed.pre = semver::Prerelease::new(&if prefix.is_empty() {
+                iterator.to_string()
+            } else {
+                format!("{prefix}-{iterator}")
+            })
+            .ok()?;
             let candidate = parsed.to_string();
-            if !existing.contains(&candidate) && !existing.contains(&format!("v{candidate}")) {
+            if !existing
+                .iter()
+                .any(|version| version_key(version) == version_key(&candidate))
+            {
                 return Some(candidate);
             }
         }
@@ -250,6 +269,16 @@ fn suggested_version(version: &str, existing: &HashSet<String>) -> Option<String
         }
     }
     None
+}
+
+fn version_key(version: &str) -> String {
+    let version = version.trim().trim_start_matches(['v', 'V']);
+    let version = version
+        .get(version.len().saturating_sub(5)..)
+        .filter(|suffix| suffix.eq_ignore_ascii_case("-vise"))
+        .map(|_| &version[..version.len() - 5])
+        .unwrap_or(version);
+    version.to_ascii_lowercase()
 }
 
 #[cfg(test)]
@@ -311,7 +340,7 @@ mod tests {
         assert_eq!(updates["sample"].added, ["plugins/new.asi"]);
         assert_eq!(
             updates["sample"].suggested_version.as_deref(),
-            Some("1.0.1")
+            Some("1.0.0-1")
         );
         fs::remove_file(source.join("plugins/a.asi")).unwrap();
         assert_eq!(
@@ -321,15 +350,23 @@ mod tests {
     }
 
     #[test]
-    fn suggests_the_next_unused_patch_version() {
-        let versions = HashSet::from(["1.0.0".into(), "1.0.1".into(), "v1.0.2".into()]);
+    fn suggests_the_next_unused_iterator_without_changing_the_base() {
+        let versions = HashSet::from(["1.0.0".into(), "1.0.0-1".into(), "v1.0.0-2".into()]);
         assert_eq!(
             suggested_version("1.0.0", &versions).as_deref(),
-            Some("1.0.3")
+            Some("1.0.0-3")
         );
         assert_eq!(
             suggested_version("1.0.0-rc1", &HashSet::new()).as_deref(),
-            Some("1.0.1")
+            Some("1.0.0-rc1-1")
+        );
+        assert_eq!(
+            suggested_version("1.0.0-rc1-1", &HashSet::new()).as_deref(),
+            Some("1.0.0-rc1-2")
+        );
+        assert_eq!(
+            suggested_version("1.0.0+build", &HashSet::new()).as_deref(),
+            Some("1.0.0-1+build")
         );
     }
 

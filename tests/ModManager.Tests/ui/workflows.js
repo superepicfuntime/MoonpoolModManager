@@ -119,6 +119,16 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await seen("Configuration saved.", dialog())
       equal((await calls("save_mod_setting"))[0].save.content, "[General]\n; Feature switch\nEnabled=false\nCount=3", "manual edits preserve original formatting")
     },
+    async "mod settings merge missing defaults only after confirmation"() {
+      await library()
+      await mock({ modSettings: { active: [{ path: "plugins/active.ini", destination: "plugins/active.ini", exists: true, editable: true, defaultAvailable: true, mergeSupported: true, mergeAvailable: true, content: "enabled=false", defaultContent: "enabled=true\n; new option\ncount=2", hash: "original", issue: null }] } })
+      await button("Mod settings", row("Active Mod")).click()
+      await button("Merge new defaults", dialog()).click()
+      equal(await calls("merge_mod_setting"), [], "merge requires confirmation")
+      await button("Confirm merge", dialog()).click()
+      await seen("New settings and comments were added; your existing values were kept.", dialog())
+      equal(await dialog().getByRole("textbox", { name: "Configuration text" }).inputValue(), "enabled=false\n; new option\ncount=2", "user value is preserved")
+    },
     async "mod settings keep disabled controls visible when there is no configuration"() {
       await library()
       check(await button("Mod settings", row("Base Mod")).isVisible(), "unavailable mod settings remain visible")
@@ -716,11 +726,11 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await seen(message)
     },
     async "folder review increments a duplicate parsed version"() {
-      await mock({ inspectionVersion: "1.0.0", versionLists: { folder: [{ version: "1.0.0", status: "enabled", importedAt: "2026-01-01" }, { version: "1.0.1", status: "staged", importedAt: "2026-01-02" }] } })
+      await mock({ inspectionVersion: "1.0.0", versionLists: { folder: [{ version: "1.0.0", status: "enabled", importedAt: "2026-01-01" }, { version: "1.0.0-1", status: "staged", importedAt: "2026-01-02" }] } })
       await library()
       await button("Review source changes", row("Folder Mod")).click()
       await seen("Review folder")
-      equal(await page.getByRole("textbox", { name: "Version", exact: true }).inputValue(), "1.0.2", "duplicate parsed version and existing patch are skipped")
+      equal(await page.getByRole("textbox", { name: "Version", exact: true }).inputValue(), "1.0.0-2", "duplicate parsed version and existing iterator are skipped")
       equal(await page.getByText(/A mod with this ID already exists/).count(), 0, "existing folder update does not warn about its own ID")
     },
     async "safe folder changes stage and deploy without manual review"() {

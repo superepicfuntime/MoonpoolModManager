@@ -591,6 +591,7 @@ fn linked_websites(data: &Value) -> Vec<String> {
 fn page_git(html: &str) -> Option<String> {
     let pattern = Regex::new(r#"(?is)<a\b([^>]+)>(.*?)</a>"#).ok()?;
     let href = Regex::new(r#"(?i)\bhref\s*=\s*["']([^"']+)["']"#).ok()?;
+    let title = capture(html, r#"(?is)<h1(?:\s[^>]*)?>(.*?)</h1>"#);
     let mut fallback = None;
     for link in pattern.captures_iter(html) {
         let attributes = link.get(1)?.as_str();
@@ -603,6 +604,25 @@ fn page_git(html: &str) -> Option<String> {
         };
         let body = text(link.get(2)?.as_str());
         let label = body.to_ascii_lowercase();
+        let repository_name = Url::parse(&url)
+            .ok()
+            .and_then(|url| url.path_segments()?.nth(1).map(str::to_owned));
+        if title
+            .as_deref()
+            .zip(repository_name.as_deref())
+            .is_some_and(|(title, repository)| paths::distinct_mod_extension(title, repository))
+        {
+            continue;
+        }
+        if title.is_some()
+            && label.contains("open the site")
+            && repository_name.as_deref().is_some_and(|name| {
+                paths::mod_name_key(name)
+                    != paths::mod_name_key(title.as_deref().unwrap_or_default())
+            })
+        {
+            continue;
+        }
         let is_dependency = label.contains("requirement")
             || label.contains("dependency")
             || label.contains("prerequisite")
@@ -907,6 +927,17 @@ mod tests {
             assert_eq!(page_git(html), None);
             assert_eq!(parse_page(&url, html).unwrap().tag, "1.0.0");
         }
+    }
+
+    #[test]
+    fn does_not_mistake_an_author_contact_for_a_related_extension_repo() {
+        let html = r#"<h1>Fair Races</h1><a href="https://github.com/devilflippy/FairRacesAuto/releases/tag/v1.0.2">Open the site</a>"#;
+        assert_eq!(page_git(html), None);
+        let html = r#"<h1>Fair Races</h1><a href="https://github.com/har0x/FairRaces">Source code</a><a href="https://github.com/devilflippy/FairRacesAuto/releases/tag/v1.0.2">Open the site</a>"#;
+        assert_eq!(
+            page_git(html).as_deref(),
+            Some("https://github.com/har0x/FairRaces")
+        );
     }
 
     #[test]

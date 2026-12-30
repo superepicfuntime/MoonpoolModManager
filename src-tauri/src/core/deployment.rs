@@ -203,6 +203,7 @@ impl Catalog {
         let (version_id, payload) = version_record(&connection, &mod_id, &version)?;
         let records = files(&connection, version_id)?;
         let exclusions = super::exclusions::matcher(&connection, &mod_id)?;
+        let prior_deployment: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=(SELECT id FROM active_profile) AND v.mod_id=?1 AND v.version<>?2 AND d.status='enabled')", params![mod_id, version], |row| row.get(0))?;
         let mut plan = Vec::new();
         let destinations = records
             .iter()
@@ -217,7 +218,7 @@ impl Catalog {
                     owner: None,
                     mode: Mode::Copy,
                     existing_hash: None,
-                    detail: "Existing configuration preserved; it will not be overwritten.".into(),
+                    detail: if prior_deployment { "Existing configuration preserved; open Mod settings to check for new defaults.".into() } else { "Existing configuration preserved; it will not be overwritten.".into() },
                     remove: false,
                     excluded: true,
                     changed: false,

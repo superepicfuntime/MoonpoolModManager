@@ -74,6 +74,9 @@ Syntax colors cover INI/CFG, JSON, TOML, YAML, and XML; unknown text stays plain
 Configuration editing is text-only, with syntax highlighting where supported.
 The Library keeps **Mod settings** visible but disabled when no configuration
 is detected.
+For INI/CFG text files, **Merge new defaults** adds missing settings and comments
+from a verified default without replacing existing values or comments. It asks
+before writing and keeps a backup; save or discard unsaved edits first.
 
 ## Adding mods
 
@@ -86,6 +89,7 @@ website and Git listings are grouped, and installed mods are identified.
 Discovery requests sources only after you search, browse, or select a source.
 It is paginated; use the page controls to load more results. Curated
 Git results use repository previews and are not endorsements or affiliations.
+Site navigation and legal pages are excluded from GTA6 Mods FR results.
 GTA6 Mods FR thumbnails and descriptions are shown when its public pages are
 accessible; if it blocks requests, results from the other sources remain usable.
 
@@ -237,8 +241,9 @@ VISE dependency is present.
   checked and a summary if any checks failed; Activity keeps the individual
   errors. The Library also marks failed checks on the mod row. Manual mod
   update checks also check for a new Moonpool release.
-- Folder updates suggest the next unused patch version when the manifest repeats
-  the staged version. A different explicit manifest version is preserved. Known
+- Folder updates append the next unused iterator when the manifest repeats
+  the staged version (`1.0.0-1`, `1.0.0-2`), without incrementing the base
+  version. A different explicit manifest version is preserved. Known
   folder changes can be staged and deployed without opening manual review;
   new files or removed runtime files still need a decision.
 - **Update All** stages the updates you select, reusing each mod's destinations

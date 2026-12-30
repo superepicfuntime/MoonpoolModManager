@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::{catalog::Catalog, error::CoreError, import, paths};
+use super::{catalog::Catalog, config_merge, error::CoreError, import, paths};
 
 const MAX_TEXT: u64 = 1024 * 1024;
 
@@ -17,6 +17,8 @@ pub struct ModSettingFile {
     pub exists: bool,
     pub editable: bool,
     pub default_available: bool,
+    pub merge_supported: bool,
+    pub merge_available: bool,
     pub content: Option<String>,
     pub default_content: Option<String>,
     pub hash: Option<String>,
@@ -96,14 +98,23 @@ impl Catalog {
                 .as_ref()
                 .map(|(_, text)| text.clone())
                 .or_else(|| default.clone());
+            let merge_available = match (&current, &default) {
+                (Some((_, current)), Some(default)) => {
+                    config_merge::merge(&file.path, current, default)
+                        .is_some_and(|merged| merged != *current)
+                }
+                _ => false,
+            };
             results.push(ModSettingFile {
-                path: file.path,
+                path: file.path.clone(),
                 destination: file.destination,
                 exists,
                 editable: context.enabled
                     && context.game.as_ref().is_some_and(|path| path.is_dir())
                     && issue.is_none(),
                 default_available: default.is_some(),
+                merge_supported: config_merge::supported(&file.path),
+                merge_available,
                 content: text,
                 default_content: default,
                 hash: current.map(|(hash, _)| hash),
@@ -185,6 +196,47 @@ impl Catalog {
             path: reset.path,
             content: default,
             expected_hash: reset.expected_hash,
+        })
+    }
+
+    pub fn merge_mod_setting(&self, merge: ModSettingReset) -> Result<ModSettingFile, CoreError> {
+        if !merge.confirm {
+            return Err(error("confirm before merging new default settings"));
+        }
+        let connection = self.connect()?;
+        let context = context(&connection, &merge.mod_id, &merge.version)?;
+        let file = config_file(&connection, &merge.mod_id, &merge.version, &merge.path)?;
+        if !config_merge::supported(&file.path) {
+            return Err(error(
+                "automatic merging supports INI/CFG text configurations only",
+            ));
+        }
+        let game = context
+            .game
+            .as_ref()
+            .ok_or_else(|| error("choose a game folder in Settings"))?;
+        let current = read_text(&safe_target(game, &file.destination)?)?
+            .ok_or_else(|| error("deploy this configuration before merging"))?;
+        if Some(current.0.as_str()) != merge.expected_hash.as_deref() {
+            return Err(error(
+                "this configuration changed outside Moonpool; reopen it before merging",
+            ));
+        }
+        let archive = if staged_default(&context, &file)?.is_some() {
+            None
+        } else {
+            archive_root(&context)?
+        };
+        let default = default_content(&context, &file, archive.as_ref().map(|dir| dir.path()))?
+            .ok_or_else(|| error("no verified default is available for this configuration"))?;
+        let merged = config_merge::merge(&file.path, &current.1, &default)
+            .ok_or_else(|| error("no safe configuration merge is available"))?;
+        self.save_mod_setting(ModSettingSave {
+            mod_id: merge.mod_id,
+            version: merge.version,
+            path: merge.path,
+            content: merged,
+            expected_hash: merge.expected_hash,
         })
     }
 }
@@ -624,9 +676,13 @@ mod tests {
     }
 
     fn stage(catalog: &Catalog, root: &Path) {
+        stage_version(catalog, root, "1", b"enabled=true\r\n");
+    }
+
+    fn stage_version(catalog: &Catalog, root: &Path, version: &str, config: &[u8]) {
         fs::create_dir_all(root.join("plugins")).unwrap();
         fs::write(root.join("plugins/sample.asi"), b"runtime").unwrap();
-        fs::write(root.join("plugins/sample.ini"), b"enabled=true\r\n").unwrap();
+        fs::write(root.join("plugins/sample.ini"), config).unwrap();
         let inspection = catalog
             .inspect_import(root.to_string_lossy().into(), SourceKind::Folder)
             .unwrap();
@@ -635,7 +691,7 @@ mod tests {
                 token: inspection.token,
                 id: "sample".into(),
                 name: "Sample".into(),
-                version: "1".into(),
+                version: version.into(),
                 dependencies: Vec::new(),
                 exclusions: None,
                 source_url: None,
@@ -828,6 +884,65 @@ mod tests {
         assert!(!file.editable);
         assert!(file.issue.is_some());
         assert!(file.default_available);
+    }
+
+    #[test]
+    fn merge_adds_verified_defaults_without_replacing_user_values() {
+        let (root, catalog, staging, game) = setup();
+        let source = root.path().join("source");
+        stage(&catalog, &source);
+        deploy(&catalog);
+        fs::write(game.join("plugins/sample.ini"), "enabled=false\r\n").unwrap();
+        stage_version(
+            &catalog,
+            &source,
+            "2",
+            b"enabled=true\n; added option\ncount=2\n",
+        );
+        catalog
+            .apply_deployment(ApplyRequest {
+                mod_id: "sample".into(),
+                version: "2".into(),
+                resolutions: Vec::new(),
+            })
+            .unwrap();
+        let file = &catalog.mod_settings("sample".into(), "2".into()).unwrap()[0];
+        assert!(file.merge_available);
+        assert!(
+            catalog
+                .merge_mod_setting(ModSettingReset {
+                    mod_id: "sample".into(),
+                    version: "2".into(),
+                    path: file.path.clone(),
+                    expected_hash: file.hash.clone(),
+                    confirm: false
+                })
+                .is_err()
+        );
+        let merged = catalog
+            .merge_mod_setting(ModSettingReset {
+                mod_id: "sample".into(),
+                version: "2".into(),
+                path: file.path.clone(),
+                expected_hash: file.hash.clone(),
+                confirm: true,
+            })
+            .unwrap();
+        assert_eq!(
+            merged.content.as_deref(),
+            Some("enabled=false\r\n; added option\r\ncount=2\r\n")
+        );
+        assert!(!merged.merge_available);
+        assert_eq!(
+            fs::read(staging.join("sample/2/payload/plugins/sample.ini")).unwrap(),
+            b"enabled=true\n; added option\ncount=2\n"
+        );
+        assert_eq!(
+            fs::read_dir(staging.join(".modmanager/config-backups/sample/2"))
+                .unwrap()
+                .count(),
+            1
+        );
     }
 
     #[test]

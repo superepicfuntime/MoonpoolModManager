@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Modal } from "@/components/ui/modal"
 import { ErrorNotice } from "@/components/error-notice"
 import { ConfigEditor } from "@/components/library/config-editor"
-import { getModSettings, resetModSetting, saveModSetting, type ModSettingFile } from "@/lib/mod-settings"
+import { getModSettings, mergeModSetting, resetModSetting, saveModSetting, type ModSettingFile } from "@/lib/mod-settings"
 import { errorMessage } from "@/lib/errors"
 import type { CatalogMod } from "@/lib/imports"
 
@@ -18,6 +18,7 @@ export function ModSettingsDialog({ mod, onClose }: { mod: CatalogMod; onClose: 
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
+  const [confirmMerge, setConfirmMerge] = useState(false)
   const dirty = useRef(false)
   const file = files.find((item) => item.path === selected)
   const changed = Boolean(file && draft !== (file.content ?? ""))
@@ -35,7 +36,7 @@ export function ModSettingsDialog({ mod, onClose }: { mod: CatalogMod; onClose: 
   async function choose(path: string) {
     if (changed && !await ask("Discard unsaved configuration changes?", { title: "Discard changes", kind: "warning" })) return
     const next = files.find((item) => item.path === path)
-    setSelected(path); setDraft(next?.content ?? ""); setConfirmReset(false); setNotice(null); setError(null)
+    setSelected(path); setDraft(next?.content ?? ""); setConfirmReset(false); setConfirmMerge(false); setNotice(null); setError(null)
   }
 
   async function close() {
@@ -45,7 +46,7 @@ export function ModSettingsDialog({ mod, onClose }: { mod: CatalogMod; onClose: 
 
   function update(next: ModSettingFile) {
     setFiles((items) => items.map((item) => item.path === next.path ? next : item))
-    setDraft(next.content ?? ""); setConfirmReset(false); setError(null)
+    setDraft(next.content ?? ""); setConfirmReset(false); setConfirmMerge(false); setError(null)
   }
 
   async function save() {
@@ -60,6 +61,15 @@ export function ModSettingsDialog({ mod, onClose }: { mod: CatalogMod; onClose: 
     setBusy(true); setError(null)
     try { update(await resetModSetting(mod.id, mod.version, file.path, file.hash, true)); setNotice("Default configuration restored.") }
     catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
+  }
+
+  async function merge() {
+    if (!file || !confirmMerge) return
+    setBusy(true); setError(null)
+    try {
+      const next = await mergeModSetting(mod.id, mod.version, file.path, file.hash, true)
+      update(next); setNotice(next.content === file.content ? "No new settings or comments were added." : "New settings and comments were added; your existing values were kept.")
+    } catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
   }
 
   return <Modal open title={`Mod settings: ${mod.name}`} description="Edit configuration for the selected version. Staged versions stay unchanged." onClose={() => void close()}>
@@ -77,8 +87,9 @@ export function ModSettingsDialog({ mod, onClose }: { mod: CatalogMod; onClose: 
         <label className="block space-y-1 text-xs"><span>Configuration text</span><ConfigEditor path={file?.path ?? ""} value={draft} disabled={!file?.editable || busy || file.content === null} onChange={(value) => { setDraft(value); setNotice(null) }} /></label>
         {file && <>
           {confirmReset && <div className="space-y-2 rounded-lg border border-amber-300/25 p-3 text-sm"><p>Replace this game configuration with its verified default? A backup is kept in staging.</p><div className="flex gap-2"><Button variant="destructive" disabled={busy} onClick={() => void reset()}>Confirm restore</Button><Button variant="outline" disabled={busy} onClick={() => setConfirmReset(false)}>Cancel</Button></div></div>}
+          {confirmMerge && <div className="space-y-2 rounded-lg border border-theme-accent/25 p-3 text-sm"><p>Add missing settings and comments from the verified default? Existing values and comments stay unchanged. A backup is kept in staging.</p><div className="flex gap-2"><Button disabled={busy} onClick={() => void merge()}>Confirm merge</Button><Button variant="outline" disabled={busy} onClick={() => setConfirmMerge(false)}>Cancel</Button></div></div>}
         </>}
-        <div className="flex flex-wrap gap-2"><Button disabled={!file?.editable || !changed || busy || file.content === null} onClick={() => void save()}>Save configuration</Button><Button variant="outline" disabled={!file?.editable || !file.defaultAvailable || busy} onClick={() => setConfirmReset(true)}>Restore defaults</Button></div>
+        <div className="flex flex-wrap gap-2"><Button disabled={!file?.editable || !changed || busy || file.content === null} onClick={() => void save()}>Save configuration</Button><Button variant="outline" disabled={!file?.editable || !file.defaultAvailable || busy} onClick={() => setConfirmReset(true)}>Restore defaults</Button><Button variant="outline" disabled={!file?.editable || !file.mergeAvailable || changed || busy} title={!file?.mergeSupported ? "Automatic merging supports INI/CFG text configurations." : changed ? "Save or discard your edits before merging." : !file.defaultAvailable ? "No verified default is available." : !file.mergeAvailable ? "No new settings or comments were detected." : "Add missing settings and comments without replacing existing values."} onClick={() => setConfirmMerge(true)}>Merge new defaults</Button></div>
       </>}
     </div>
   </Modal>

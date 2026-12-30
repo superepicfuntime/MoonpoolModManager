@@ -123,6 +123,7 @@ pub fn run() {
             commands::mod_settings,
             commands::save_mod_setting,
             commands::reset_mod_setting,
+            commands::merge_mod_setting,
             commands::plan_deployment,
             commands::verify_deployments,
             commands::staging_issues,

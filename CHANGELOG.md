@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.1
+
+- Add an explicit configuration merge that preserves user values while adding missing INI/CFG settings and comments from verified defaults.
+- Avoid confusing Fair Races with its FairRacesAuto extension when linking sources or matching installed mods; filter GTA6 Mods FR navigation and legal pages from discovery.
+- Auto-increment folder mod versions with a suffix iterator without changing the base semantic version.
+
 ## 1.7.0
 
 - Add a per-mod text editor with syntax highlighting, automatic configuration detection, and verified default restoration with backups and conflict protection. Keep Mod settings visible but disabled when no configuration is detected.
