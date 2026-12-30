@@ -7,7 +7,7 @@ the interface.
 It never replaces an unowned file or a managed file you edited without asking.
 Originals are backed up and restored when you disable a mod unless you choose
 to keep your edits. Mod configuration files are handled separately and are never
-overwritten.
+overwritten during deployment.
 
 [Download](#download) · [Getting started](#getting-started) ·
 [Mod metadata](#mod-metadata) · [Settings](#settings) ·
@@ -62,6 +62,19 @@ also work. Navigating to a new view clears forward history.
 3. Use **Deploy** in the Library. It applies immediately unless a conflict
    needs your decision.
 
+Use **Mod settings** in the Library to edit detected configuration files for
+the current version. The editor shows the deployed text or, before deployment,
+the staged default when available. Deploy the mod first to save changes. A
+default can be restored from a verified archive or staged copy; Moonpool asks
+before replacing an existing game file and keeps a backup in staging. Common
+configuration files are detected automatically; Edit can mark other files as
+configuration. Newly generated game configuration is recognized when its name
+or containing folder matches the mod ID. UTF-8 text up to 1 MB is supported.
+Syntax colors cover INI/CFG, JSON, TOML, YAML, and XML; unknown text stays plain.
+Configuration editing is text-only, with syntax highlighting where supported.
+The Library keeps **Mod settings** visible but disabled when no configuration
+is detected.
+
 ## Adding mods
 
 The experimental **Discovery** page searches VISE, GTA6Mods, and GTA6 Mods FR and can
@@ -70,7 +83,8 @@ mod independently before installing. Filter by source or unified category and
 sort by popularity, date, or installed update status when available.
 Known public Git repositories are included as an additional source; matching
 website and Git listings are grouped, and installed mods are identified.
-Discovery is paginated; use the page controls to load more results. Curated
+Discovery requests sources only after you search, browse, or select a source.
+It is paginated; use the page controls to load more results. Curated
 Git results use repository previews and are not endorsements or affiliations.
 GTA6 Mods FR thumbnails and descriptions are shown when its public pages are
 accessible; if it blocks requests, results from the other sources remain usable.
@@ -224,13 +238,19 @@ VISE dependency is present.
   errors. The Library also marks failed checks on the mod row. Manual mod
   update checks also check for a new Moonpool release.
 - Folder updates suggest the next unused patch version when the manifest repeats
-  the staged version. A different explicit manifest version is preserved.
+  the staged version. A different explicit manifest version is preserved. Known
+  folder changes can be staged and deployed without opening manual review;
+  new files or removed runtime files still need a decision.
 - **Update All** stages the updates you select, reusing each mod's destinations
-  and exclusions. Updates that need a decision, including changed manifest
+  and exclusions, including folder changes and native Git release assets
+  (`.asi` and `.dll`) alongside archives. Updates that need a decision, including changed manifest
   dependencies or exclusions, are left for you to review. When metadata is
   absent, earlier dependency and exclusion choices are retained.
 - Individual updates with only existing files also stage directly when earlier
   choices are available; new runtime files or changed metadata still open review.
+- A single supported release asset is used directly. If a release has several
+  assets, an explicit choice is remembered across versions; use **Edit** →
+  **Review releases** to choose another asset.
 - Updates to already deployed mods are applied automatically when safe. New
   files or changed metadata may still need review; conflicts remain staged for
   manual resolution. Mods that were not deployed stay staged.

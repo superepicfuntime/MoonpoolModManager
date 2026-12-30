@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.0
+
+- Add a per-mod text editor with syntax highlighting, automatic configuration detection, and verified default restoration with backups and conflict protection. Keep Mod settings visible but disabled when no configuration is detected.
+- Expand safe update staging and automatic deployment to folder changes and native `.asi`/`.dll` release assets alongside archives; remember explicitly chosen assets across versions and skip redundant release review.
+- Lock game launch throughout automatic update deployment and clarify when updates are deploying or remain staged.
+- Defer Discovery requests until you search, browse, or select a source.
+
 ## 1.6.0
 
 - Add experimental Discovery with VISE, GTA6Mods, GTA6 Mods FR, and curated public Git repositories; group matching listings and show available sources.

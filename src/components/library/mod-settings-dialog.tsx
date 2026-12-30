@@ -1,0 +1,85 @@
+import { useEffect, useRef, useState } from "react"
+import { ask } from "@tauri-apps/plugin-dialog"
+
+import { Button } from "@/components/ui/button"
+import { Modal } from "@/components/ui/modal"
+import { ErrorNotice } from "@/components/error-notice"
+import { ConfigEditor } from "@/components/library/config-editor"
+import { getModSettings, resetModSetting, saveModSetting, type ModSettingFile } from "@/lib/mod-settings"
+import { errorMessage } from "@/lib/errors"
+import type { CatalogMod } from "@/lib/imports"
+
+export function ModSettingsDialog({ mod, onClose }: { mod: CatalogMod; onClose: () => void }) {
+  const [files, setFiles] = useState<ModSettingFile[]>([])
+  const [selected, setSelected] = useState("")
+  const [draft, setDraft] = useState("")
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [confirmReset, setConfirmReset] = useState(false)
+  const dirty = useRef(false)
+  const file = files.find((item) => item.path === selected)
+  const changed = Boolean(file && draft !== (file.content ?? ""))
+  dirty.current = changed
+
+  useEffect(() => {
+    let active = true
+    getModSettings(mod.id, mod.version).then((items) => {
+      if (!active) return
+      setFiles(items); setSelected(items[0]?.path ?? ""); setDraft(items[0]?.content ?? "")
+    }).catch((error: unknown) => { if (active) setError(errorMessage(error)) }).finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [mod.id, mod.version])
+
+  async function choose(path: string) {
+    if (changed && !await ask("Discard unsaved configuration changes?", { title: "Discard changes", kind: "warning" })) return
+    const next = files.find((item) => item.path === path)
+    setSelected(path); setDraft(next?.content ?? ""); setConfirmReset(false); setNotice(null); setError(null)
+  }
+
+  async function close() {
+    if (busy || (dirty.current && !await ask("Discard unsaved configuration changes?", { title: "Discard changes", kind: "warning" }))) return
+    onClose()
+  }
+
+  function update(next: ModSettingFile) {
+    setFiles((items) => items.map((item) => item.path === next.path ? next : item))
+    setDraft(next.content ?? ""); setConfirmReset(false); setError(null)
+  }
+
+  async function save() {
+    if (!file) return
+    setBusy(true); setError(null)
+    try { update(await saveModSetting(mod.id, mod.version, file.path, draft, file.hash)); setNotice("Configuration saved.") }
+    catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
+  }
+
+  async function reset() {
+    if (!file || !confirmReset) return
+    setBusy(true); setError(null)
+    try { update(await resetModSetting(mod.id, mod.version, file.path, file.hash, true)); setNotice("Default configuration restored.") }
+    catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
+  }
+
+  return <Modal open title={`Mod settings: ${mod.name}`} description="Edit configuration for the selected version. Staged versions stay unchanged." onClose={() => void close()}>
+    <div className="space-y-3">
+      {error && <ErrorNotice source="Mod settings" modId={mod.id} message={error} onDismiss={() => setError(null)} />}
+      {notice && <p role="status" className="text-sm text-emerald-200">{notice}</p>}
+      {loading ? <p role="status" className="text-sm text-muted-foreground">Looking for configuration…</p> : files.length === 0 ? <p role="status" className="text-sm text-muted-foreground">No configuration files were detected for this version. {mod.status === "enabled" ? "This mod may not expose any settings; you can mark files as configuration in Edit." : "Deploy the mod to discover files it creates, or mark files as configuration in Edit."}</p> : null}
+      {!loading && <>
+        <label className="flex flex-wrap items-center gap-2 text-sm">Configuration <select aria-label="Configuration file" value={selected} disabled={busy || !files.length} onChange={(event) => void choose(event.target.value)} className="h-8 max-w-full rounded-lg border border-input bg-card px-2 text-xs disabled:cursor-not-allowed disabled:opacity-50">{!files.length && <option value="">No configuration files</option>}{files.map((item) => <option key={item.path} value={item.path}>{item.path}</option>)}</select></label>
+        {file && <>
+          <p className="break-all text-xs text-muted-foreground">Game path: {file.destination} · {file.exists ? "Existing game file" : "Not yet in game folder"} · {file.defaultAvailable ? "Verified default available" : "No verified default available"}</p>
+          {file.issue && <p role="status" className="text-sm text-amber-200">{file.issue}</p>}
+          {!file.editable && !file.issue && <p className="text-sm text-muted-foreground">{mod.status === "enabled" ? "Choose an available game folder in Settings to edit this configuration." : "Deploy this mod to edit its game configuration. The staged default is shown when available."}</p>}
+        </>}
+        <label className="block space-y-1 text-xs"><span>Configuration text</span><ConfigEditor path={file?.path ?? ""} value={draft} disabled={!file?.editable || busy || file.content === null} onChange={(value) => { setDraft(value); setNotice(null) }} /></label>
+        {file && <>
+          {confirmReset && <div className="space-y-2 rounded-lg border border-amber-300/25 p-3 text-sm"><p>Replace this game configuration with its verified default? A backup is kept in staging.</p><div className="flex gap-2"><Button variant="destructive" disabled={busy} onClick={() => void reset()}>Confirm restore</Button><Button variant="outline" disabled={busy} onClick={() => setConfirmReset(false)}>Cancel</Button></div></div>}
+        </>}
+        <div className="flex flex-wrap gap-2"><Button disabled={!file?.editable || !changed || busy || file.content === null} onClick={() => void save()}>Save configuration</Button><Button variant="outline" disabled={!file?.editable || !file.defaultAvailable || busy} onClick={() => setConfirmReset(true)}>Restore defaults</Button></div>
+      </>}
+    </div>
+  </Modal>
+}

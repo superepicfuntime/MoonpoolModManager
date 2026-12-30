@@ -43,6 +43,7 @@ export type CatalogMod = {
   sourceUrl: string | null
   addedAt: string
   loader: boolean
+  settingsAvailable?: boolean | null
 }
 
 export type FolderUpdate = { path: string; changed: string[]; added: string[]; removed: string[]; suggestedVersion: string | null; error: string | null }

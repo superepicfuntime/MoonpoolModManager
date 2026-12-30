@@ -34,7 +34,13 @@ export type OwnershipConflict = { destination: string; owner: OwnershipClaim | n
 let activeDeployments = 0
 const deploymentListeners = new Set<(active: boolean) => void>()
 const activeMods = new Set<string>()
+const automaticMods = new Set<string>()
 const modListeners = new Set<(mods: ReadonlySet<string>) => void>()
+
+function notifyMods() {
+  const mods = new Set([...activeMods, ...automaticMods])
+  for (const listener of modListeners) listener(mods)
+}
 
 export function subscribeDeploymentActivity(listener: (active: boolean) => void): () => void {
   deploymentListeners.add(listener)
@@ -44,11 +50,28 @@ export function subscribeDeploymentActivity(listener: (active: boolean) => void)
 
 export function subscribeModDeployments(listener: (mods: ReadonlySet<string>) => void): () => void {
   modListeners.add(listener)
-  listener(new Set(activeMods))
+  listener(new Set([...activeMods, ...automaticMods]))
   return () => { modListeners.delete(listener) }
 }
 
-export function isModDeploying(modId: string): boolean { return activeMods.has(modId.toLowerCase()) }
+export function isModDeploying(modId: string): boolean { return activeMods.has(modId.toLowerCase()) || automaticMods.has(modId.toLowerCase()) }
+
+export function isDeploymentActive(): boolean { return activeDeployments > 0 }
+
+export async function runAutomaticDeployment<T>(modId: string, operation: (apply: typeof applyDeployment) => Promise<T>): Promise<T> {
+  const key = modId.toLowerCase()
+  if (isModDeploying(key)) throw new Error(`${modId} is already being deployed; wait for the current deployment to finish.`)
+  automaticMods.add(key)
+  notifyMods()
+  activeDeployments++
+  if (activeDeployments === 1) for (const listener of deploymentListeners) listener(true)
+  try { return await operation(performDeployment) } finally {
+    automaticMods.delete(key)
+    notifyMods()
+    activeDeployments--
+    if (!activeDeployments) for (const listener of deploymentListeners) listener(false)
+  }
+}
 
 export function conflictGroups(files: PlanFile[]): Array<{ owner: string; files: PlanFile[] }> {
   const groups = new Map<string, PlanFile[]>()
@@ -98,15 +121,21 @@ export function resetStaging(modId: string, version: string, confirm: boolean): 
 
 export async function applyDeployment(request: ApplyRequest): Promise<DeploymentResult> {
   const key = request.modId.toLowerCase()
+  if (isModDeploying(key)) throw new Error(`${request.modId} is already being deployed; wait for the current deployment to finish.`)
+  return performDeployment(request)
+}
+
+async function performDeployment(request: ApplyRequest): Promise<DeploymentResult> {
+  const key = request.modId.toLowerCase()
   if (activeMods.has(key)) throw new Error(`${request.modId} is already being deployed; wait for the current deployment to finish.`)
   activeMods.add(key)
-  for (const listener of modListeners) listener(new Set(activeMods))
+  notifyMods()
   activeDeployments++
   if (activeDeployments === 1) for (const listener of deploymentListeners) listener(true)
   try { return await command<DeploymentResult>("apply_deployment", { request }) }
   finally {
     activeMods.delete(key)
-    for (const listener of modListeners) listener(new Set(activeMods))
+    notifyMods()
     activeDeployments--
     if (!activeDeployments) for (const listener of deploymentListeners) listener(false)
   }

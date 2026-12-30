@@ -21,7 +21,7 @@ import { getErrors, type ErrorHistoryItem } from "@/lib/history"
 import { cleanupOldVersions, cleanupSignificant, getCleanupUsage } from "@/lib/history"
 import { latestError, readErrorCursor, unreadErrors } from "@/lib/error-attention"
 import { ask } from "@tauri-apps/plugin-dialog"
-import { subscribeDeploymentActivity } from "@/lib/deployment"
+import { isDeploymentActive, subscribeDeploymentActivity } from "@/lib/deployment"
 
 const ActivityView = lazy(() => import("@/views/activity-view").then((module) => ({ default: module.ActivityView })))
 const SetupWizard = lazy(() => import("@/components/setup-wizard").then((module) => ({ default: module.SetupWizard })))
@@ -319,11 +319,12 @@ function App() {
   }
 
   async function startGame() {
-    if (deploying || gameLaunch?.deploying) { setError("Mods are currently being deployed. Wait for deployment to finish before launching the game."); return }
+    if (isDeploymentActive() || deploying || gameLaunch?.deploying) { setError("Mods are currently being deployed. Wait for deployment to finish before launching the game."); return }
     setLaunching(true)
     try {
       const staged = (await listMods()).filter((mod) => mod.status === "staged")
       if (staged.length && !await ask(`${staged.length} mod${staged.length === 1 ? " is" : "s are"} staged but not deployed: ${staged.map((mod) => mod.name).join(", ")}. Launch anyway?`, { title: "Launch with undeployed mods?", kind: "warning", okLabel: "Launch anyway", cancelLabel: "Cancel" })) return
+      if (isDeploymentActive()) { setError("Mods are currently being deployed. Wait for deployment to finish before launching the game."); return }
       await launchGame(); setGameLaunch(await getGameLaunch()); setError(null)
     } catch (error) { setError(errorMessage(error)) } finally { setLaunching(false) }
   }

@@ -32,12 +32,12 @@ export function UpdateAllDialog({ targets, selected, progress, running, error, s
       Select all updates
     </label>}
     <div className="space-y-2">
-      {targets.map(({ mod, update }) => {
+      {targets.map(({ mod, update, folder }) => {
         const state = progress[mod.id]
         return <div key={mod.id} className="flex items-center justify-between gap-3 rounded-lg border border-white/8 p-2">
           <label className="flex items-center gap-2 text-sm">
             <Checkbox checked={Boolean(selected[mod.id])} disabled={running || state?.status === "staged"} onChange={(event) => onSelect({ [mod.id]: event.target.checked })} />
-            {mod.name} · {mod.version} → {update.release?.tag}
+            {mod.name} · {mod.version} → {folder ? folder.suggestedVersion ?? "source changes" : update.release?.tag}
           </label>
           {state?.status === "running" && <span role="status" className="flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle className="size-4 animate-spin text-theme-accent" />{state.detail}</span>}
           {state?.status === "staged" && <span className="text-xs text-theme-accent-soft">{state.detail}</span>}

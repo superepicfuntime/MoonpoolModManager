@@ -20,6 +20,7 @@ use crate::core::github_auth::{self, GithubAuthStatus};
 use crate::core::history::{DashboardSummary, ErrorHistoryItem, HistoryItem, VersionInfo};
 use crate::core::import::{CatalogMod, ImportDecision, Inspection, SourceKind, StageRequest};
 use crate::core::launch::{GameLaunch, GameLaunchSettings};
+use crate::core::mod_settings::{ModSettingFile, ModSettingReset, ModSettingSave};
 use crate::core::profiles::{DeploymentProfile, ProfileInput};
 use crate::core::settings::Settings;
 use crate::core::staging_repair::StagingIssue;
@@ -393,6 +394,31 @@ pub fn mod_edit_data(
 #[tauri::command(async)]
 pub fn save_mod_edit(state: State<'_, CatalogState>, edit: ModEdit) -> Result<(), CommandError> {
     with_catalog(&state, |catalog| catalog.save_mod_edit(edit))
+}
+
+#[tauri::command(async)]
+pub fn mod_settings(
+    state: State<'_, CatalogState>,
+    mod_id: String,
+    version: String,
+) -> Result<Vec<ModSettingFile>, CommandError> {
+    with_catalog(&state, |catalog| catalog.mod_settings(mod_id, version))
+}
+
+#[tauri::command(async)]
+pub fn save_mod_setting(
+    state: State<'_, CatalogState>,
+    save: ModSettingSave,
+) -> Result<ModSettingFile, CommandError> {
+    with_catalog(&state, |catalog| catalog.save_mod_setting(save))
+}
+
+#[tauri::command(async)]
+pub fn reset_mod_setting(
+    state: State<'_, CatalogState>,
+    reset: ModSettingReset,
+) -> Result<ModSettingFile, CommandError> {
+    with_catalog(&state, |catalog| catalog.reset_mod_setting(reset))
 }
 
 #[tauri::command(async)]

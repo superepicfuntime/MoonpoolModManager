@@ -22,6 +22,18 @@ uses the existing individual removal command after a single UI confirmation,
 preserving the selected and enabled versions. Each operation remains individually
 rollback-safe; partial failures are reported and the remaining list is refreshed.
 
+`core/mod_settings.rs` resolves configuration files for the current profile and
+version from explicit/import metadata and known configuration destinations.
+It reads deployed copies without modifying immutable staging, verifies archive
+or staged defaults against stored hashes, and saves explicit text changes with
+backups and hash conflict detection. Generated game configuration is linked only
+when its filename or parent matches the mod ID and no other mod claims it.
+The native configuration text editor overlays lightweight syntax colors without
+changing input behavior. Automatic update deployment reserves the mod through
+planning and applying so a manual action cannot race it.
+Configuration editing is text-only; syntax highlighting is independent of
+file mutations and preserves the original text.
+
 `ErrorNotice` and `ErrorRecorder` persist UI failures to `error_history` through
 the catalog command; identical failures are grouped until history is cleared. The
 Activity Errors panel reads this separately from successful history, and can

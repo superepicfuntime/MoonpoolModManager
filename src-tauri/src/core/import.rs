@@ -155,6 +155,8 @@ pub struct CatalogMod {
     pub added_at: String,
     #[serde(default)]
     pub loader: bool,
+    #[serde(default)]
+    pub settings_available: Option<bool>,
 }
 
 #[derive(Default)]
@@ -970,6 +972,12 @@ impl Catalog {
             source_url: saved_url,
             added_at,
             loader,
+            settings_available: Some(request.destinations.iter().any(|file| {
+                !file.exclude
+                    && file.destination.as_deref().is_some_and(|destination| {
+                        paths::config_for(destination, file.config_override)
+                    })
+            })),
         })
     }
 
@@ -993,9 +1001,21 @@ impl Catalog {
                 added_at: row.get(6)?,
                 source_url: row.get(7)?,
                 loader: row.get(8)?,
+                settings_available: None,
             })
         })?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+        let mut mods = rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(CoreError::from)?;
+        for mod_item in &mut mods {
+            mod_item.settings_available = super::mod_settings::settings_available(
+                connection,
+                &mod_item.id,
+                &mod_item.version,
+                mod_item.status == "enabled",
+            )?;
+        }
+        Ok(mods)
     }
 
     pub fn import_decisions(

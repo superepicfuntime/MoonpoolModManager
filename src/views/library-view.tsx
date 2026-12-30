@@ -24,7 +24,9 @@ import { DeploymentReviewDialog } from "@/components/library/deployment-review-d
 import { DisableAllDialog } from "@/components/library/disable-all-dialog"
 import { FileReviewDialog } from "@/components/library/file-review-dialog"
 import { UpdateAllDialog } from "@/components/library/update-all-dialog"
-import { stageUpdate, stageUpdates, UpdateReviewError, type UpdateProgress, type UpdateTarget } from "@/lib/bulk-update"
+import { stageUpdate, stageUpdates, UpdateReviewError, type UpdateOperations, type UpdateProgress, type UpdateTarget } from "@/lib/bulk-update"
+import { releaseAssetSource } from "@/lib/pending-import"
+import { preferredReleaseAsset, rememberedReleaseAsset, rememberReleaseAsset, renameReleaseAssetPreference } from "@/lib/release-selection"
 import { deployUpdatedMod, updateDeploymentMessage } from "@/lib/update-deployment"
 import { LibraryTable } from "@/components/library/library-table"
 import { coalesce } from "@/lib/coalesce"
@@ -39,6 +41,13 @@ import { Notice } from "@/components/notice"
 export type DeployTarget = { modId: string; version: string; request: number }
 const DiagnosticsDialog = lazy(() => import("@/components/library/diagnostics-dialog").then((module) => ({ default: module.DiagnosticsDialog })))
 const EditModDialog = lazy(() => import("@/components/library/edit-mod-dialog").then((module) => ({ default: module.EditModDialog })))
+const ModSettingsDialog = lazy(() => import("@/components/library/mod-settings-dialog").then((module) => ({ default: module.ModSettingsDialog })))
+
+const updateOperations: UpdateOperations = {
+  download: downloadGithub, inspect: (path) => inspectImport(path, "archive"), inspectLoader, inspectFolder: (path) => inspectImport(path, "folder"), inspectSource: inspectImport,
+  decisions: getImportDecisions, stage: stageImport, discard: discardImport, versions: async (id) => (await getVersions(id)).map((item) => item.version),
+  previous: async (id, version) => { const data = await getModEditData(id); return { dependencies: data.dependencies[version] ?? [], exclusions: data.exclusions, destinations: data.destinations[version] ?? [] } },
+}
 
 export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges, onFolderChanges, onUpdatesChecked, onUpdateChecks, onCheckAppUpdates, onCatalogChange, revision = 0, searchRequest = 0, deployTarget = null }: { onOpenImport: (pending: PendingImport) => void; updates: Record<string, UpdateResult>; updateChecks: Record<string, UpdateCheck>; folderChanges: Record<string, FolderUpdate>; onFolderChanges: (updates: Record<string, FolderUpdate>) => void; onUpdatesChecked: (updates: Record<string, UpdateResult>) => void; onUpdateChecks: () => void; onCheckAppUpdates: () => void; onCatalogChange: () => void; revision?: number; searchRequest?: number; deployTarget?: DeployTarget | null }) {
   const [query, setQuery] = useState("")
@@ -78,6 +87,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
   const [versionNotice, setVersionNotice] = useState<string | null>(null)
   const [sourceMod, setSourceMod] = useState<CatalogMod | null>(null)
   const [editingMod, setEditingMod] = useState<CatalogMod | null>(null)
+  const [settingsMod, setSettingsMod] = useState<CatalogMod | null>(null)
   const editCheckError = useRef<string | null>(null)
   const editCache = useRef<Record<string, ModEditData>>({})
   const [update, setUpdate] = useState<UpdateResult | null>(null)
@@ -102,7 +112,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
   const [updating, setUpdating] = useState(false)
   const [enableProgress, setEnableProgress] = useState<{ done: number; total: number } | null>(null)
   const handledDeploy = useRef(0)
-  const availableUpdates = mods.filter((mod) => mod.status !== "disabled" && ["newer", "manual"].includes(updates[mod.id]?.comparison ?? "") && updates[mod.id]?.release)
+  const availableUpdates = mods.filter((mod) => mod.status !== "disabled" && (["newer", "manual"].includes(updates[mod.id]?.comparison ?? "") && updates[mod.id]?.release || folderHasChanges(folderChanges[mod.id])))
   const selectedMods = mods.filter((mod) => selection[mod.id])
   const selectedOnly = selectedMods.length > 0
   const selectedUpdates = availableUpdates.filter((mod) => !selectedOnly || selection[mod.id])
@@ -320,6 +330,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
   }
 
   function editSaved(previousId: string, saved: CatalogMod) {
+    renameReleaseAssetPreference(previousId, saved.id)
     setEditingMod(saved)
     setMods((current) => current.map((mod) => mod.id === previousId ? saved : mod))
     setNotice(previousId !== saved.id ? `Mod ID changed to ${saved.id}. Dependency references were updated.` : "Mod changes saved.")
@@ -512,8 +523,16 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
 
   function openUpdate(mod: CatalogMod) {
     const result = updates[mod.id]
-    if (!result?.release) { void checkUpdate(mod); return }
+    if (!result?.release) { if (folderHasChanges(folderChanges[mod.id])) void reviewFolder(mod); else void checkUpdate(mod); return }
     if (mod.loader && viseAsset(result.release)) { void updateVise(mod, result.release); return }
+    const preferred = preferredReleaseAsset(result.release.assets, null, rememberedReleaseAsset(mod.id))
+    if (preferred) { void downloadUpdate(preferred, false, mod, result); return }
+    showUpdate(mod)
+  }
+
+  function showUpdate(mod: CatalogMod) {
+    const result = updates[mod.id]
+    if (!result?.release) { void checkUpdate(mod); return }
     setSourceMod(mod)
     setUpdate(result)
     setReleases(result.release ? [result.release] : [])
@@ -550,7 +569,11 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
   }
 
   function openUpdateAll() {
-    const targets = selectedUpdates.map((mod) => ({ mod, update: updates[mod.id] }))
+    const targets = selectedUpdates.map((mod): UpdateTarget => {
+      const linked = ["newer", "manual"].includes(updates[mod.id]?.comparison ?? "") && updates[mod.id]?.release
+      const folder = folderHasChanges(folderChanges[mod.id]) && !linked ? folderChanges[mod.id] : undefined
+      return { mod, update: linked ? updates[mod.id] : { repository: "", release: null, comparison: "newer" }, ...(folder ? { folder } : {}) }
+    })
     setError(null)
     setNotice(null)
     setUpdateTargets(targets)
@@ -563,11 +586,18 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
     setUpdating(true)
     setBusy(true)
     setError(null)
-    const staged = await stageUpdates(targets, { download: downloadGithub, inspect: (path) => inspectImport(path, "archive"), inspectLoader, decisions: getImportDecisions, stage: stageImport, discard: discardImport, previous: async (id, version) => { const data = await getModEditData(id); return { dependencies: data.dependencies[version] ?? [], exclusions: data.exclusions, destinations: data.destinations[version] ?? [] } } }, (id, progress) => setUpdateProgress((current) => ({ ...current, [id]: progress })), async (mod, result) => {
-      const deployment = await deployUpdatedMod(mod.id, result.version, mod.status === "enabled")
-      return deployment.deployed ? "deployed" : deployment.conflict ? `staged; review conflicts for ${deployment.detail}` : "staged"
+    let deployed = 0
+    let conflicts = 0
+    let failedDeployments = 0
+    const staged = await stageUpdates(targets, updateOperations, (id, progress) => setUpdateProgress((current) => ({ ...current, [id]: progress })), async (mod, result) => {
+      try {
+        const deployment = await deployUpdatedMod(mod.id, result.version, mod.status === "enabled")
+        if (deployment.deployed) deployed++
+        if (deployment.conflict) conflicts++
+        return deployment.deployed ? "deployed" : deployment.conflict ? `staged; review conflicts for ${deployment.detail}` : "staged"
+      } catch (error) { failedDeployments++; throw error }
     })
-    if (staged) setNotice(`Updated ${staged} mod(s). Deployed mods were applied when safe; others remain staged.`)
+    if (staged) setNotice(`Updated ${staged} mod(s): ${deployed} deployed automatically; ${staged - deployed} remain staged.${conflicts ? " Review conflicts." : ""}${failedDeployments ? " Deployment failed for some mods." : ""}`)
     await recheck()
     setUpdating(false)
     setBusy(false)
@@ -600,14 +630,14 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
       } catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
   }
 
-  async function downloadUpdate(asset: ReleaseAsset) {
-      if (!update?.release || !sourceMod) { setError("Select an update before downloading."); return }
-      if (sourceMod.loader) { await updateVise(sourceMod, update.release, asset); return }
-      const mod = sourceMod
-      const current = update
+  async function downloadUpdate(asset: ReleaseAsset, explicit = false, target = sourceMod, current = update) {
+      if (!current?.release || !target) { setError("Select an update before downloading."); return }
+      if (target.loader) { await updateVise(target, current.release, asset); return }
+      const mod = target
       setBusy(true)
       try {
-        const staged = await stageUpdate({ mod, update: current }, { download: downloadGithub, inspect: (path) => inspectImport(path, "archive"), inspectLoader, decisions: getImportDecisions, stage: stageImport, discard: discardImport, previous: async (id, version) => { const data = await getModEditData(id); return { dependencies: data.dependencies[version] ?? [], exclusions: data.exclusions, destinations: data.destinations[version] ?? [] } } }, asset)
+        if (explicit) rememberReleaseAsset(mod.id, asset)
+        const staged = await stageUpdate({ mod, update: current }, updateOperations, asset)
         setSourceMod(null)
         const deployment = await deployUpdatedMod(mod.id, staged.version, mod.status === "enabled")
         setNotice(updateDeploymentMessage(mod.name, staged.version, deployment))
@@ -616,15 +646,24 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
         const message = errorMessage(error)
         if (error instanceof UpdateReviewError) {
           setSourceMod(null)
-          onOpenImport({ asset, modId: mod.id, name: mod.name, repository: current.release?.repository ?? current.repository, version: current.release?.tag ?? "", loader: mod.loader })
+          onOpenImport({ asset, source: releaseAssetSource(asset.name), modId: mod.id, name: mod.name, repository: current.release?.repository ?? current.repository, version: current.release?.tag ?? "", loader: mod.loader })
         } else setError(message)
       } finally { setBusy(false) }
   }
 
-  function reviewFolder(mod: CatalogMod) {
+  async function reviewFolder(mod: CatalogMod) {
     const update = folderChanges[mod.id]
     if (!update || update.error) { setError(update?.error ?? "No folder changes to review."); return }
-    onOpenImport({ path: update.path, source: "folder", modId: mod.id, name: mod.name, repository: "", version: update.suggestedVersion ?? "", currentVersion: mod.version })
+    setBusy(true); setError(null)
+    try {
+      const staged = await stageUpdate({ mod, update: { repository: "", release: null, comparison: "newer" }, folder: update }, updateOperations)
+      const deployment = await deployUpdatedMod(mod.id, staged.version, mod.status === "enabled")
+      setNotice(updateDeploymentMessage(mod.name, staged.version, deployment))
+      await recheck()
+    } catch (error) {
+      if (error instanceof UpdateReviewError) onOpenImport({ path: update.path, source: "folder", modId: mod.id, name: mod.name, repository: "", version: update.suggestedVersion ?? "", currentVersion: mod.version })
+      else setError(errorMessage(error))
+    } finally { setBusy(false) }
   }
 
   async function openDeployAll() {
@@ -723,11 +762,12 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
           onSelect={selectMods}
           onOpenSource={(url) => void openSource(url)}
           onOpenFolder={(mod, source) => void openFolder(mod, source)}
-          onReviewFolder={reviewFolder}
+          onReviewFolder={(mod) => void reviewFolder(mod)}
           onUpdate={openUpdate}
           onDeploy={(mod) => void (mod.status === "disabled" ? enable(mod) : deploy(mod))}
           onReviewFiles={(mod) => void openFileReview(mod)}
           onEdit={openEdit}
+          onSettings={setSettingsMod}
           onVersions={(mod) => void showVersions(mod)}
           onDisable={(mod) => void disable(mod)}
           onRemove={(mod) => void remove(mod)}
@@ -758,7 +798,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
       running={updating}
       error={error}
       onSelect={(selection) => setUpdateSelected((current) => ({ ...current, ...selection }))}
-      onReview={(mod) => { setUpdateTargets(null); openUpdate(mod) }}
+      onReview={(mod) => { setUpdateTargets(null); if (folderHasChanges(folderChanges[mod.id]) && !updates[mod.id]?.release) { const folder = folderChanges[mod.id]; onOpenImport({ path: folder.path, source: "folder", modId: mod.id, name: mod.name, repository: "", version: folder.suggestedVersion ?? "", currentVersion: mod.version }) } else showUpdate(mod) }}
       onUpdate={() => void updateAll()}
       onClose={() => setUpdateTargets(null)}
     />}
@@ -789,10 +829,12 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
       onError={setError}
       onDismissNotice={() => setNotice(null)}
       onCheckUpdate={(mod) => void checkUpdate(mod)}
+      onReviewUpdate={updates[editingMod.id]?.release ? (mod) => { setEditingMod(null); showUpdate(mod) } : undefined}
       onSaved={editSaved}
       onClose={() => setEditingMod(null)}
     /></Suspense>}
-    {sourceMod && <Modal open title={`Update: ${sourceMod.name}`} description="Review a release before downloading it." onClose={() => setSourceMod(null)}><div className="space-y-3">{error && <ErrorNotice source="Library updates" modId={sourceMod.id} message={error} onDismiss={() => setError(null)} />}{update && <p className="text-xs text-muted-foreground">{update.comparison === "manual" ? "The release tag is not semantic; review it manually." : update.comparison === "newer" ? "A newer release is available." : update.comparison === "same" ? "This release matches the current version." : update.comparison === "older" ? "This release is older than the current version." : "No stable release found."}</p>}{update?.release && <><div className="flex flex-wrap items-center gap-3"><label className="flex items-center gap-2 text-xs"><span>Release version</span><select aria-label="Release version" value={update.release.tag} disabled={releasesBusy} onChange={(event) => { const selected = releases.find((release) => release.tag === event.target.value); if (selected) setUpdate((current) => current ? { ...current, release: selected } : current) }} className="h-8 rounded-lg border border-input bg-card px-2 text-xs">{releases.map((release) => <option key={release.tag} value={release.tag}>{release.tag}{release.prerelease ? " (prerelease)" : ""}</option>)}</select></label><label className="flex items-center gap-2 text-xs"><Checkbox checked={includePrereleases} disabled={releasesBusy} onChange={(event) => { setIncludePrereleases(event.target.checked); void loadReleases(sourceMod.id, event.target.checked) }} />Include prereleases</label></div><GithubRelease key={update.release.url} release={update.release} busy={busy} onDownload={(asset) => void downloadUpdate(asset)} /></>}</div></Modal>}
+    {settingsMod && <Suspense fallback={<div role="status" className="text-sm text-muted-foreground">Loading mod settings…</div>}><ModSettingsDialog mod={settingsMod} onClose={() => setSettingsMod(null)} /></Suspense>}
+    {sourceMod && <Modal open title={`Update: ${sourceMod.name}`} description="Review a release before downloading it." onClose={() => setSourceMod(null)}><div className="space-y-3">{error && <ErrorNotice source="Library updates" modId={sourceMod.id} message={error} onDismiss={() => setError(null)} />}{update && <p className="text-xs text-muted-foreground">{update.comparison === "manual" ? "The release tag is not semantic; review it manually." : update.comparison === "newer" ? "A newer release is available." : update.comparison === "same" ? "This release matches the current version." : update.comparison === "older" ? "This release is older than the current version." : "No stable release found."}</p>}{update?.release && <><div className="flex flex-wrap items-center gap-3"><label className="flex items-center gap-2 text-xs"><span>Release version</span><select aria-label="Release version" value={update.release.tag} disabled={releasesBusy} onChange={(event) => { const selected = releases.find((release) => release.tag === event.target.value); if (selected) setUpdate((current) => current ? { ...current, release: selected } : current) }} className="h-8 rounded-lg border border-input bg-card px-2 text-xs">{releases.map((release) => <option key={release.tag} value={release.tag}>{release.tag}{release.prerelease ? " (prerelease)" : ""}</option>)}</select></label><label className="flex items-center gap-2 text-xs"><Checkbox checked={includePrereleases} disabled={releasesBusy} onChange={(event) => { setIncludePrereleases(event.target.checked); void loadReleases(sourceMod.id, event.target.checked) }} />Include prereleases</label></div><GithubRelease key={update.release.url} release={update.release} preferred={preferredReleaseAsset(update.release.assets, null, rememberedReleaseAsset(sourceMod.id))} busy={busy} onDownload={(asset, explicit) => void downloadUpdate(asset, explicit)} /></>}</div></Modal>}
     {versionMod && <Modal open title={`Versions: ${versionMod.name}`} description="Choose a staged version to deploy or remove. Versions are immutable." onClose={() => { if (!busy) setVersionMod(null) }}><div className="space-y-3">
       {error && <ErrorNotice source="Library" modId={versionMod.id} message={error} onDismiss={() => setError(null)} />}
       {versionNotice && <Notice message={versionNotice} onDismiss={() => setVersionNotice(null)} />}

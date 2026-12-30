@@ -315,7 +315,7 @@ impl GitProvider for GitClient {
         paths::component(filename)?;
         if !supported(filename) {
             return Err(source_error(
-                "only .zip, .vmod, .7z and .rar assets can be staged",
+                "only .zip, .vmod, .7z, .rar, .asi and .dll assets can be staged",
             ));
         }
         let releases = self.source_releases(&repository, true)?;
@@ -445,7 +445,7 @@ fn asset(
     let reason = if !hosted {
         Some("External asset host is not supported".into())
     } else if !format {
-        Some("Unsupported format; .zip, .vmod, .7z and .rar are supported".into())
+        Some("Unsupported format; .zip, .vmod, .7z, .rar, .asi and .dll are supported".into())
     } else {
         None
     };
@@ -628,7 +628,7 @@ fn supported(name: &str) -> bool {
             .and_then(|ext| ext.to_str())
             .map(str::to_ascii_lowercase)
             .as_deref(),
-        Some("zip" | "vmod" | "7z" | "rar")
+        Some("zip" | "vmod" | "7z" | "rar" | "asi" | "dll")
     )
 }
 fn token(provider: Provider, host: &str) -> Option<String> {

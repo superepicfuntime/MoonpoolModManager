@@ -240,7 +240,7 @@ impl GithubClient {
         paths::component(filename)?;
         if !supported(filename) {
             return Err(CoreError::Github(
-                "only .zip, .vmod, .7z and .rar assets can be staged".into(),
+                "only .zip, .vmod, .7z, .rar, .asi and .dll assets can be staged".into(),
             ));
         }
         self.download_file(&repo, asset_id, filename, directory, MAX_DOWNLOAD)
@@ -931,7 +931,7 @@ pub(super) fn supported(name: &str) -> bool {
             .and_then(|ext| ext.to_str())
             .map(str::to_ascii_lowercase)
             .as_deref(),
-        Some("zip" | "vmod" | "7z" | "rar")
+        Some("zip" | "vmod" | "7z" | "rar" | "asi" | "dll")
     )
 }
 
@@ -981,6 +981,14 @@ fn github(error: impl std::fmt::Display) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_mod_assets_are_supported_alongside_archives() {
+        assert!(supported("mod.ASI"));
+        assert!(supported("mod.dll"));
+        assert!(supported("mod.zip"));
+        assert!(!supported("notes.txt"));
+    }
 
     #[test]
     fn validates_repository_urls_and_semver_comparison() {

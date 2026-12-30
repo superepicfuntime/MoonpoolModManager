@@ -4,7 +4,7 @@
   const clone = (value) => JSON.parse(JSON.stringify(value))
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   const file = (destination, extra = {}) => ({ destination, status: "ready", owner: null, mode: "hard_link", existingHash: null, detail: "Destination is clear.", remove: false, excluded: false, changed: true, ...extra })
-  const mod = (id, name, status, extra = {}) => ({ id, name, version: "1.0.0", source: "archive", status, repository: null, sourceUrl: null, addedAt: "2026-01-01T00:00:00.000Z", loader: false, ...extra })
+  const mod = (id, name, status, extra = {}) => ({ id, name, version: "1.0.0", source: "archive", status, repository: null, sourceUrl: null, addedAt: "2026-01-01T00:00:00.000Z", loader: false, settingsAvailable: id === "active", ...extra })
   const release = { tag: "v1.1.0", name: "1.1.0", url: "https://github.com/owner/active/releases/v1.1.0", prerelease: false, assets: [{ id: 7, name: "active-1.1.0.zip", url: "https://github.com/owner/active/a.zip", size: 1024, supported: true, reason: null }] }
   const callbacks = new Map()
   let callbackId = 0
@@ -34,6 +34,7 @@
     ownership: [],
     inspectionFiles: null,
     editDestinations: {},
+    modSettings: {},
     editDependencies: {},
     editExclusions: {},
     versionLists: {},
@@ -113,7 +114,7 @@
     get_cached_updates: () => state.updates,
     get_update_checks: () => state.checks,
     check_mod_updates: ({ modId }) => { state.checks[modId] = { checkedAt: new Date().toISOString(), error: null }; return state.updates[modId] ?? { repository: "", release: null, comparison: "none" } },
-    list_mod_releases: () => [release],
+    list_mod_releases: ({ modId }) => [state.updates[modId]?.release ?? release],
     check_repository: () => state.repositoryRelease,
     staging_issues: ({ modId }) => state.staging[modId] ?? [],
     reset_staging: ({ modId }) => { const count = state.staging[modId].length; state.staging[modId] = []; return count },
@@ -122,6 +123,9 @@
     disable_mod: ({ modId }) => { find(modId).status = "disabled" },
     remove_mod: ({ modId }) => { state.mods = state.mods.filter((item) => item.id !== modId) },
     mod_edit_data: ({ modId }) => ({ versions: versions(modId), dependencies: state.editDependencies[modId] ?? Object.fromEntries(versions(modId).map((item) => [item.version, []])), exclusions: state.editExclusions[modId] ?? [], strategy: null, destinations: state.editDestinations[modId] ?? { "1.0.0": [{ path: `${modId}.asi`, destination: `plugins/${modId}.asi` }] }, folderPath: find(modId).source === "folder" ? "D:\\mods\\folder" : null }),
+    mod_settings: ({ modId }) => state.modSettings[modId] ?? [],
+    save_mod_setting: ({ save }) => { const item = state.modSettings[save.modId].find((item) => item.path === save.path); return Object.assign(item, { content: save.content, hash: save.content, exists: true }) },
+    reset_mod_setting: ({ reset }) => { const item = state.modSettings[reset.modId].find((item) => item.path === reset.path); if (!reset.confirm) throw { code: "mock", message: "confirmation required" }; return Object.assign(item, { content: item.defaultContent, hash: item.defaultContent, exists: true }) },
     save_mod_edit: ({ edit }) => { Object.assign(find(edit.modId), { id: edit.id, name: edit.name, repository: edit.repository, sourceUrl: edit.sourceUrl }) },
     inspect_import: ({ path, source }) => ({ token: "token", source, originalName: path.split("\\").pop(), sourcePath: path, id: "new-mod", name: "New Mod", version: state.inspectionVersion, loader: false, dependencies: [], metadata: state.inspectionMetadata, files: state.inspectionFiles ?? [
       { path: "plugins/new.asi", destination: "plugins/new.asi", suggestedDestination: null, size: 10, sha256: "a", metadata: false, optional: false, autoExcluded: false, exclusionReason: null },
@@ -133,7 +137,7 @@
     discard_import: () => null,
     set_repository: ({ repository }) => repository,
     save_game_launch: ({ settings }) => settings,
-    stage_import: ({ request }) => { const existing = find(request.id); const next = mod(request.id, request.name, "staged", { version: request.version, loader: request.id === "vise" || Boolean(existing?.loader), sourceUrl: request.sourceUrl ?? existing?.sourceUrl ?? null }); if (existing) Object.assign(existing, next); else state.mods.push(next); delete state.updates[request.id]; return next },
+    stage_import: ({ request }) => { const existing = find(request.id); const next = mod(request.id, request.name, "staged", { version: request.version, loader: request.id === "vise" || Boolean(existing?.loader), source: existing?.source ?? "archive", repository: existing?.repository ?? null, sourceUrl: request.sourceUrl ?? existing?.sourceUrl ?? null }); if (existing) Object.assign(existing, next); else state.mods.push(next); delete state.updates[request.id]; return next },
     "plugin:dialog|message": ({ buttons }) => (state.confirm ? buttons?.OkCancelCustom?.[0] ?? "Yes" : "Cancel"),
     "plugin:dialog|open": () => state.picked,
     "plugin:opener|open_url": () => null,

@@ -1,4 +1,4 @@
-import { CircleAlert, Download, Files, FolderOpen, FolderSync, FolderX, GitBranch, Layers3, Pencil, Rocket, ShieldAlert, ShieldCheck, ToggleLeft, ToggleRight, Trash2, type LucideIcon } from "lucide-react"
+import { CircleAlert, Download, Files, FolderOpen, FolderSync, FolderX, GitBranch, Layers3, Pencil, Rocket, Settings2, ShieldAlert, ShieldCheck, ToggleLeft, ToggleRight, Trash2, type LucideIcon } from "lucide-react"
 import { useRef, type MouseEvent } from "react"
 import { Tooltip } from "radix-ui"
 
@@ -31,6 +31,7 @@ type LibraryTableProps = {
   onDeploy: (mod: CatalogMod) => void
   onReviewFiles: (mod: CatalogMod) => void
   onEdit: (mod: CatalogMod) => void
+  onSettings: (mod: CatalogMod) => void
   onVersions: (mod: CatalogMod) => void
   onDisable: (mod: CatalogMod) => void
   onRemove: (mod: CatalogMod) => void
@@ -95,7 +96,7 @@ function LibraryRow({ mod, busy, updates, updateChecks, folderChanges, verificat
       </div>
     </td>
     <td className="w-px px-3 py-3">
-      <div className="grid w-[208px] grid-cols-7 gap-0.5">
+      <div className="grid w-[238px] grid-cols-8 gap-0.5">
         {folder && !folder.error
           ? <IconAction label="Review source changes" disabled={busy} onClick={() => actions.onReviewFolder(mod)}><Download /></IconAction>
           : updateAvailable && update?.release
@@ -107,6 +108,7 @@ function LibraryRow({ mod, busy, updates, updateChecks, folderChanges, verificat
             ? <IconAction label="Review deployed changes" variant="outline" disabled={busy} onClick={() => actions.onReviewFiles(mod)}><ShieldAlert /></IconAction>
             : <EmptyAction />}
         <IconAction label="Edit" disabled={busy} onClick={() => actions.onEdit(mod)}><Pencil /></IconAction>
+        <IconAction label="Mod settings" detail={mod.settingsAvailable === false ? "No configuration files were detected. Mark a file as configuration in Edit, or deploy the mod to discover files it creates." : mod.settingsAvailable === null ? "Could not determine configuration availability. Open to check." : undefined} disabled={busy || mod.settingsAvailable === false} onClick={() => actions.onSettings(mod)}><Settings2 /></IconAction>
         <IconAction label="Versions" disabled={busy} onClick={() => actions.onVersions(mod)}><Layers3 /></IconAction>
         <IconAction label="Open staged folder" disabled={busy} onClick={() => actions.onOpenFolder(mod, false)}><FolderOpen /></IconAction>
         {!disabled
