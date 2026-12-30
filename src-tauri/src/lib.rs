@@ -131,6 +131,8 @@ pub fn run() {
             commands::clear_errors,
             commands::get_dashboard,
             commands::get_versions,
+            commands::cleanup_usage,
+            commands::cleanup_old_versions,
             commands::remove_version,
             commands::remove_mod,
             commands::set_repository,

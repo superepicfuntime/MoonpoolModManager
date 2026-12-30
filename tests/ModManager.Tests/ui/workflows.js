@@ -439,13 +439,15 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
         for (const id of ["base", "conflict"]) state.mods.find((mod) => mod.id === id).repository = `owner/${id}`
         state.updates.conflict = { ...state.updates.active, repository: "owner/conflict" }
         state.failures = { stage_import: { base: "that version is already staged" } }
+        state.editDestinations = { active: { "1.0.0": [{ path: "plugins/new.asi", destination: "plugins/new.asi" }] }, base: { "1.0.0": [{ path: "plugins/new.asi", destination: "plugins/new.asi" }] }, conflict: { "1.0.0": [{ path: "plugins/new.asi", destination: "plugins/new.asi" }] } }
       })
       await button("Disable", row("Folder Mod")).click()
       await button("Update All (3)").click()
       await button("Update 3 Mod(s)", dialog()).click()
       await seen("that version is already staged", dialog())
       equal((await calls("stage_import")).map((call) => call.request.id), ["active", "base", "conflict"], "attempted updates")
-      equal(await dialog().getByText("Staged 1.1.0").count(), 2, "staged updates")
+      equal(await dialog().getByText("Staged 1.1.0").count(), 1, "staged updates")
+      equal(await dialog().getByText("Deployed 1.1.0").count(), 1, "deployed updates")
       await button("Review", dialog()).click()
       await dialog().getByRole("heading", { name: "Update: Base Mod" }).waitFor()
     },
@@ -555,15 +557,25 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Remove", row("Off Mod")).click()
       await row("Off Mod").waitFor({ state: "detached" })
     },
-    async "an update downloads, is reviewed and stages under the same mod"() {
+    async "an update downloads, stages, and deploys an already deployed mod"() {
       await library()
+      await mock({ editDestinations: { active: { "1.0.0": [{ path: "plugins/new.asi", destination: "plugins/new.asi" }] } } })
       await button("Update to v1.1.0", row("Active Mod")).click()
       await dialog().getByRole("button", { name: /Download/ }).click()
-      await seen("Review active-1.1.0.zip")
-      equal(await dialog().count(), 0, "open dialogs over the import review")
-      equal(await page.getByLabel("Mod ID", { exact: true }).inputValue(), "active", "mod ID")
-      await button("Stage mod").click()
-      await seen(/Staged Active Mod 1\.1\.0/)
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "stage_import" || call.name === "apply_deployment"))
+      if (await page.getByRole("heading", { name: "Review active-1.1.0.zip" }).count()) { await button("Stage mod").click(); await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "apply_deployment")) }
+      equal((await calls("stage_import"))[0].request.id, "active", "mod ID")
+      equal((await calls("apply_deployment"))[0].request, { modId: "active", version: "1.1.0", resolutions: [] }, "deployed update")
+    },
+    async "updates leave conflicts staged for explicit review"() {
+      await library()
+      await mock({ editDestinations: { active: { "1.0.0": [{ path: "plugins/new.asi", destination: "plugins/new.asi" }] } } })
+      await mock({ plans: { active: { files: [{ destination: "plugins/active.asi", status: "unowned", owner: null, mode: "copy", existingHash: null, detail: "Unowned file", remove: false, excluded: false }], warnings: [] } } })
+      await button("Update to v1.1.0", row("Active Mod")).click()
+      await dialog().getByRole("button", { name: /Download/ }).click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "stage_import"))
+      if (await page.getByRole("heading", { name: "Review active-1.1.0.zip" }).count()) await button("Stage mod").click()
+      equal(await calls("apply_deployment"), [], "conflicts not automatically overwritten")
     },
     async "manual mod checks also check Moonpool updates"() {
       await seen("2 enabled")
@@ -627,7 +639,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await library()
       equal(await calls("stage_import"), [], "checking does not stage automatically")
       await button("Update to v2.0.0", row("VISE")).click()
-      await seen("Staged VISE 2.0.0. Deploy it from Library when ready.")
+      await seen(/Updated and deployed VISE/)
       equal((await calls("stage_import"))[0].request.id, "vise", "explicit update stages directly")
     },
     async "VISE remembers an explicitly selected asset for future updates"() {
@@ -653,6 +665,9 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal(await page.getByLabel("Mod metadata exclusions").inputValue(), "docs/**", "new exclusions")
       await button("Stage mod").click()
       equal((await calls("stage_import"))[0].request.exclusions, ["docs/**"], "metadata exclusions staged")
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "apply_deployment"))
+      await seen("Deployed Active Mod 1.1.0.")
+      equal(await page.getByRole("status").getByRole("button", { name: "Deploy", exact: true }).count(), 0, "automatically deployed notification does not offer Deploy again")
     },
     async "folder import excludes documentation and discards cleanly"() {
       await button("Add Mod", page.getByRole("navigation")).click()
@@ -766,6 +781,22 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal((await calls("switch_profile")).at(-1), { id: 2, confirm: true }, "profile switch is confirmed")
       equal((await calls("save_profile")).at(-1).input.runner, "D:\\game\\larp-launcher.exe", "same runner is explicitly saved")
       await seen("Alternate · Active")
+    },
+    async "Settings cleans old versions and Dashboard warns when usage is significant"() {
+      await button("Settings").click()
+      await mock({ cleanupUsage: { totalBytes: 1073741824, currentBytes: 0, oldBytes: 1073741824, versions: [{ modId: "active", name: "Active Mod", version: "0.9.0", sizeBytes: 1073741824 }] } })
+      await button("Dashboard").click()
+      await button("Settings").click()
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      await seen("1 GB in 1 removable old version(s); 1 GB staged in total.")
+      await button("Dashboard").click()
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      await seen("Old staged versions use 1 GB")
+      await button("Settings").click()
+      await button("Clean up old versions").click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "cleanup_old_versions"))
+      equal((await calls("cleanup_old_versions")).at(-1), { confirm: true }, "cleanup confirmed")
+      await seen("0 B in 0 removable old version(s); 0 B staged in total.")
     },
     async "settings show save failures and successes"() {
       await button("Settings").click()

@@ -6,9 +6,19 @@ No active milestones.
 
 ## Later milestones
 
-No current later milestones.
+- [ ] Add mod settings page for configuring individual mod options
+  - Automatically detected based on mod metadata and available configuration options
+  - Decide whether simply incorporating a text editor is sufficient for editing mod options or if a more structured UI is appropriate
+- [ ] Test a mod discovery page that retrieves mods from various sources.
+  - Experimental: May not make it into a release version.
 
 ## Completed
+
+### 1.5.2
+
+- [x] Skipped update review for existing files when earlier choices could be reused; kept new runtime files and changed metadata under review.
+- [x] Added Settings cleanup, Dashboard usage alerts, and opt-in automatic cleanup; preserved latest and profile-selected or enabled versions.
+- [x] Automatically deployed safe updates to previously deployed mods and reflected the outcome in notifications; conflicts remain staged for review.
 
 ### 1.5.1
 

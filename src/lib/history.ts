@@ -10,6 +10,11 @@ export type HistoryItem = {
 
 export type DashboardSummary = { mods: number; enabled: number; recent: HistoryItem[] }
 export type VersionInfo = { version: string; status: string; importedAt: string; sizeBytes?: number }
+export type CleanupUsage = { totalBytes: number; currentBytes: number; oldBytes: number; versions: Array<{ modId: string; name: string; version: string; sizeBytes: number }> }
+
+export function getCleanupUsage(): Promise<CleanupUsage> { return command<CleanupUsage>("cleanup_usage") }
+export function cleanupOldVersions(confirm: boolean): Promise<string[]> { return command<string[]>("cleanup_old_versions", { confirm }) }
+export function cleanupSignificant(usage: CleanupUsage): boolean { return usage.oldBytes >= 1024 ** 3 || (usage.oldBytes >= 100 * 1024 ** 2 && usage.oldBytes >= usage.totalBytes * 0.5) }
 
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`

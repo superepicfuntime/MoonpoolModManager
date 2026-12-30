@@ -57,3 +57,29 @@ test("metadata changes require review and absent metadata preserves previous dep
   assert.equal(await stageUpdates([target("first")], operations, () => {}), 1)
   assert.deepEqual(staged[0].dependencies, [{ id: "old", range: null }])
 })
+
+test("updates with only existing files stage without review and new files need a decision", async () => {
+  const staged = []
+  const previous = { dependencies: [], exclusions: [], destinations: [{ path: "existing.asi", destination: "plugins/custom.asi" }] }
+  let files = [file("existing.asi", "plugins/existing.asi")]
+  const operations = {
+    download: async () => "archive", inspect: async () => ({ token: "token", files, dependencies: [] }), inspectLoader: async () => { throw new Error("not loader") },
+    decisions: async () => ({ "existing.asi": { destination: "plugins/custom.asi", exclude: false } }), previous: async () => previous,
+    stage: async (request) => { staged.push(request); return { id: request.id, version: request.version } }, discard: async () => {},
+  }
+  assert.equal(await stageUpdates([target("first")], operations, () => {}), 1)
+  assert.equal(staged[0].destinations[0].destination, "plugins/custom.asi")
+  files = [...files, file("new.asi", "plugins/new.asi")]
+  assert.equal(await stageUpdates([target("first")], operations, () => {}), 0)
+  assert.equal(staged.length, 1)
+})
+
+test("post-stage deployment failures preserve a staged update and continue with other mods", async () => {
+  const reports = {}
+  const operations = { download: async () => "archive", inspect: async () => ({ token: "token", files: [], dependencies: [] }), inspectLoader: async () => { throw new Error("not loader") }, decisions: async () => ({}), stage: async (request) => ({ id: request.id, version: request.version }), discard: async () => {} }
+  const count = await stageUpdates([target("first"), target("second")], operations, (id, progress) => { reports[id] = progress }, async (mod) => { if (mod.id === "first") throw new Error("disk full"); return "deployed" })
+  assert.equal(count, 2)
+  assert.equal(reports.first.status, "staged")
+  assert.match(reports.first.detail, /deployment failed: disk full/)
+  assert.equal(reports.second.detail, "Deployed 1.1.0")
+})

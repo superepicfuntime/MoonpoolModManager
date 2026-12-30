@@ -25,7 +25,7 @@ export function UpdateAllDialog({ targets, selected, progress, running, error, s
   const selectedCount = remaining.filter(({ mod }) => selected[mod.id]).length
   const allSelected = remaining.length > 0 && selectedCount === remaining.length
 
-  return <Modal open title={selectedOnly ? "Update Selected Mods" : "Update All Mods"} description="Downloads and stages the selected updates with each mod's earlier destinations and exclusions. Game files do not change until you deploy." onClose={() => { if (!running) onClose() }}>
+  return <Modal open title={selectedOnly ? "Update Selected Mods" : "Update All Mods"} description="Downloads and stages updates using earlier choices. Previously deployed mods are applied when safe; conflicts still require review." onClose={() => { if (!running) onClose() }}>
     {error && <ErrorNotice source="Library bulk updates" message={error} className="mb-3" />}
     {remaining.length > 0 && <label className="mb-3 flex items-center gap-2 text-sm">
       <Checkbox checked={allSelected} indeterminate={selectedCount > 0 && !allSelected} disabled={running} onChange={(event) => onSelect(Object.fromEntries(remaining.map(({ mod }) => [mod.id, event.target.checked])))} />

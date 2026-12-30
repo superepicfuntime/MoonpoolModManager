@@ -218,9 +218,11 @@ VISE dependency is present.
   and exclusions. Updates that need a decision, including changed manifest
   dependencies or exclusions, are left for you to review. When metadata is
   absent, earlier dependency and exclusion choices are retained.
-- Updates are not deployed automatically, even when only existing files
-  changed. Review and stage updates first, then deploy them separately in the
-  Library.
+- Individual updates with only existing files also stage directly when earlier
+  choices are available; new runtime files or changed metadata still open review.
+- Updates to already deployed mods are applied automatically when safe. New
+  files or changed metadata may still need review; conflicts remain staged for
+  manual resolution. Mods that were not deployed stay staged.
 
 Dependencies can be entered with separate minimum and maximum versions.
 `min_vise_version` and `max_vise_version` in mod metadata become inclusive
@@ -228,6 +230,11 @@ minimum and maximum dependencies for `vise`.
 
 ## Settings
 
+- **Old staged versions** shows removable payload space across all mods and
+  offers a single cleanup confirmation. The latest version and any version
+  selected or enabled in a profile are kept. Dashboard warns when removable
+  versions use at least 1 GB, or at least 100 MB and 50% of staged space.
+  Automatic cleanup at the same threshold is optional and off by default.
 - **Run Setup Wizard** is beside **Save Folders** if you want to review your
   folder setup again.
 - Failed Settings and Edit Mod saves offer **Revert** to restore the last

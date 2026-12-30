@@ -34,6 +34,8 @@ import { stageVise } from "@/lib/vise-update"
 import { errorMessage } from "@/lib/errors"
 import { ErrorNotice, ErrorRecorder } from "@/components/error-notice"
 import { Notice } from "@/components/notice"
+import { cleanupSignificant, formatBytes, getCleanupUsage, type CleanupUsage } from "@/lib/history"
+import { deployUpdatedMod, updateDeploymentMessage } from "@/lib/update-deployment"
 
 type DashboardViewProps = {
   onNavigate: (view: ViewId) => void
@@ -57,6 +59,7 @@ export function DashboardView({ onNavigate, settings, updateCount, checkingUpdat
   const [summary, setSummary] = useState<DashboardSummary | null>(null)
   const [mods, setMods] = useState<CatalogMod[]>([])
   const [modsLoaded, setModsLoaded] = useState(false)
+  const [cleanup, setCleanup] = useState<CleanupUsage | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [strategy, setStrategy] = useState<DeploymentStrategy>("auto")
   const [viseBusy, setViseBusy] = useState(false)
@@ -73,8 +76,14 @@ export function DashboardView({ onNavigate, settings, updateCount, checkingUpdat
     getDashboard().then((summary) => { if (active) setSummary(summary) }).catch((error: unknown) => { if (active) setError(errorMessage(error)) })
     listMods().then((mods) => { if (active) setMods(mods) }).catch((error: unknown) => { if (active) setError(errorMessage(error)) }).finally(() => { if (active) setModsLoaded(true) })
     getStrategy().then((value) => { if (active) setStrategy(value) }).catch((error: unknown) => { if (active) setError(errorMessage(error)) })
+    getCleanupUsage().then((usage) => { if (active) setCleanup(usage) }).catch((failure: unknown) => { if (active) setError(errorMessage(failure)) })
     return () => { active = false }
   }, [revision])
+  useEffect(() => {
+    const refresh = () => { getCleanupUsage().then(setCleanup).catch((failure: unknown) => setError(errorMessage(failure))) }
+    window.addEventListener("focus", refresh)
+    return () => window.removeEventListener("focus", refresh)
+  }, [])
 
   async function updateVise() {
     setViseBusy(true)
@@ -86,7 +95,8 @@ export function DashboardView({ onNavigate, settings, updateCount, checkingUpdat
       if (!release) throw new Error("No stable VISE release found.")
       if (!viseAsset(release)) throw new Error("Choose a Windows VISE asset in Settings to continue.")
       const result = await stageVise(release, vise)
-      setViseMessage(`Staged VISE ${result.version}. Deploy it from Library when ready.`)
+      const deployment = await deployUpdatedMod(result.id, result.version, vise?.status === "enabled")
+      setViseMessage(updateDeploymentMessage("VISE", result.version, deployment))
       onCatalogChange()
     } catch (error) { setError(errorMessage(error)) } finally { setViseBusy(false); onUpdateChecks() }
   }
@@ -94,6 +104,7 @@ export function DashboardView({ onNavigate, settings, updateCount, checkingUpdat
   return (
     <div className="space-y-6">
       {error && <ErrorNotice source="Dashboard" message={error} onDismiss={() => setError(null)} />}
+      {cleanup && cleanupSignificant(cleanup) && <div role="status" className="space-y-2 rounded-xl border border-amber-300/20 bg-amber-300/8 p-4 text-sm text-amber-100"><p>Old staged versions use {formatBytes(cleanup.oldBytes)} ({Math.round(cleanup.oldBytes / Math.max(cleanup.totalBytes, 1) * 100)}% of staged space).</p><Button size="sm" variant="outline" onClick={() => onNavigate("settings")}>Review old versions in Settings</Button></div>}
       {viseMessage && <Notice message={viseMessage} onDismiss={() => setViseMessage(null)} />}
       {updateError && !unsupportedUpdate(updateError) && !failedChecks.some(([, check]) => check.error === updateError) && <ErrorRecorder source="Updates" message={updateError} />}
       {failedChecks.filter(([, check]) => !unsupportedUpdate(check.error!)).map(([id, check]) => <ErrorRecorder key={id} source="Updates" modId={id} message={check.error!} />)}

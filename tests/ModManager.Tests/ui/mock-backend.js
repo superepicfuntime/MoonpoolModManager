@@ -59,6 +59,7 @@
     appUpdateError: null,
     repositoryRelease: null,
     configurationResult: { applied: 0, missing: [], deploymentPending: [] },
+    cleanupUsage: { totalBytes: 0, currentBytes: 0, oldBytes: 0, versions: [] },
     profiles: [{ id: 1, name: "Default", gamePath: "D:\\game", runner: "D:\\game\\larp-launcher.exe", configuredRunner: null, active: true, modCount: 0 }],
     calls: [],
   }
@@ -99,6 +100,8 @@
     list_mods: () => state.mods,
     open_mod_folder: () => null,
     get_versions: ({ modId }) => versions(modId),
+    cleanup_usage: () => state.cleanupUsage,
+    cleanup_old_versions: () => { state.cleanupUsage = { totalBytes: state.cleanupUsage.currentBytes, currentBytes: state.cleanupUsage.currentBytes, oldBytes: 0, versions: [] }; return [] },
     remove_version: ({ modId, version }) => { state.versionLists[modId] = versions(modId).filter((item) => item.version !== version) },
     get_dependency_issues: () => state.issues,
     get_dependencies: ({ modId }) => state.dependencies[modId] ?? [],

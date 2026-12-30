@@ -467,6 +467,21 @@ pub fn get_versions(
 }
 
 #[tauri::command(async)]
+pub fn cleanup_usage(
+    state: State<'_, CatalogState>,
+) -> Result<crate::core::removal::CleanupUsage, CommandError> {
+    with_catalog(&state, Catalog::cleanup_usage)
+}
+
+#[tauri::command(async)]
+pub fn cleanup_old_versions(
+    state: State<'_, CatalogState>,
+    confirm: bool,
+) -> Result<Vec<String>, CommandError> {
+    with_catalog(&state, |catalog| catalog.cleanup_old_versions(confirm))
+}
+
+#[tauri::command(async)]
 pub fn remove_version(
     state: State<'_, CatalogState>,
     mod_id: String,

@@ -18,6 +18,7 @@ import { ErrorNotice } from "@/components/error-notice"
 import { useImportDrop } from "@/lib/use-import-drop"
 import { FeedbackHost } from "@/components/feedback"
 import { getErrors, type ErrorHistoryItem } from "@/lib/history"
+import { cleanupOldVersions, cleanupSignificant, getCleanupUsage } from "@/lib/history"
 import { latestError, readErrorCursor, unreadErrors } from "@/lib/error-attention"
 import { ask } from "@tauri-apps/plugin-dialog"
 import { subscribeDeploymentActivity } from "@/lib/deployment"
@@ -188,6 +189,22 @@ function App() {
   }, [settings.gamePath])
 
   useEffect(() => subscribeDeploymentActivity(setDeploying), [])
+
+  useEffect(() => {
+    let active = true
+    const refresh = () => {
+      if (localStorage.getItem("modmanager.cleanup-automatic") !== "true") return
+      getCleanupUsage().then(async (usage) => {
+        if (!active || !cleanupSignificant(usage)) return
+        const failures = await cleanupOldVersions(true)
+        if (active && failures.length) setError(failures.join("; "))
+        if (active && failures.length < usage.versions.length) setCatalogRevision((current) => current + 1)
+      }).catch((failure: unknown) => { if (active) setError(errorMessage(failure)) })
+    }
+    refresh()
+    window.addEventListener("moonpool:cleanup-settings", refresh)
+    return () => { active = false; window.removeEventListener("moonpool:cleanup-settings", refresh) }
+  }, [catalogRevision])
 
   const refreshProfiles = useCallback(async () => {
     try {

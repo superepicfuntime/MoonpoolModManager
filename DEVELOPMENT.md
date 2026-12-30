@@ -51,6 +51,12 @@ that require sign-in or browser challenges surface a manual import fallback.
 Dependency links such as VISE requirements are ignored when identifying a mod's
 own Git repository. Dashboard update requests run concurrently.
 
+Old-version cleanup is computed in the core from `version_files.size_bytes`.
+It preserves the latest version and every version selected or enabled in any
+profile, including inactive profiles. The UI uses the same usage and threshold
+for Dashboard warnings and opt-in automatic cleanup; manual cleanup still asks
+for one confirmation.
+
 ## Commands
 
 ```sh

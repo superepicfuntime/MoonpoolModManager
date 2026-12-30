@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
 use uuid::Uuid;
 
 use super::catalog::Catalog;
@@ -9,7 +10,81 @@ use super::error::CoreError;
 use super::import::{managed_dir, remove_managed};
 use super::paths;
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OldVersion {
+    pub mod_id: String,
+    pub name: String,
+    pub version: String,
+    pub size_bytes: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupUsage {
+    pub total_bytes: i64,
+    pub current_bytes: i64,
+    pub old_bytes: i64,
+    pub versions: Vec<OldVersion>,
+}
+
 impl Catalog {
+    pub fn cleanup_usage(&self) -> Result<CleanupUsage, CoreError> {
+        let connection = self.connect()?;
+        let mut query = connection.prepare("SELECT m.id,m.name,v.version,COALESCE((SELECT SUM(f.size_bytes) FROM version_files f WHERE f.version_id=v.id),0),v.id=(SELECT x.id FROM mod_versions x WHERE x.mod_id=m.id ORDER BY x.imported_at DESC,x.id DESC LIMIT 1),EXISTS(SELECT 1 FROM deployments d WHERE d.version_id=v.id AND d.status='enabled'),EXISTS(SELECT 1 FROM profile_selections s WHERE s.mod_id=m.id AND s.version=v.version),EXISTS(SELECT 1 FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id WHERE f.version_id=v.id) FROM mods m JOIN mod_versions v ON v.mod_id=m.id ORDER BY m.name COLLATE NOCASE,v.imported_at DESC,v.id DESC")?;
+        let mut total_bytes = 0;
+        let mut versions = Vec::new();
+        let mut counts = std::collections::HashMap::new();
+        for row in query.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, bool>(4)?,
+                row.get::<_, bool>(5)?,
+                row.get::<_, bool>(6)?,
+                row.get::<_, bool>(7)?,
+            ))
+        })? {
+            let (id, name, version, size, latest, enabled, selected, owned) = row?;
+            total_bytes += size;
+            *counts.entry(id.clone()).or_insert(0) += 1;
+            if !latest && !enabled && !selected && !owned {
+                versions.push(OldVersion {
+                    mod_id: id,
+                    name,
+                    version,
+                    size_bytes: size,
+                });
+            }
+        }
+        versions.retain(|item| counts.get(&item.mod_id).is_some_and(|count| *count > 1));
+        let old_bytes = versions.iter().map(|item| item.size_bytes).sum();
+        Ok(CleanupUsage {
+            total_bytes,
+            current_bytes: total_bytes - old_bytes,
+            old_bytes,
+            versions,
+        })
+    }
+
+    pub fn cleanup_old_versions(&self, confirm: bool) -> Result<Vec<String>, CoreError> {
+        if !confirm {
+            return Err(CoreError::InvalidImport(
+                "confirm cleanup before removing old staged versions".into(),
+            ));
+        }
+        let mut errors = Vec::new();
+        for item in self.cleanup_usage()?.versions {
+            if let Err(error) = self.remove_version(item.mod_id.clone(), item.version.clone(), true)
+            {
+                errors.push(format!("{} {}: {error}", item.name, item.version));
+            }
+        }
+        Ok(errors)
+    }
+
     pub fn remove_version(
         &self,
         mod_id: String,
@@ -43,7 +118,7 @@ impl Catalog {
             ));
         }
         let owned: i64 = connection.query_row("SELECT COUNT(*) FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id WHERE f.version_id=?1", [id], |row| row.get(0))?;
-        let enabled: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM deployments WHERE version_id=?1 AND profile_id=(SELECT id FROM active_profile) AND status='enabled')", [id], |row| row.get(0))?;
+        let enabled: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM deployments WHERE version_id=?1 AND status='enabled') OR EXISTS(SELECT 1 FROM profile_selections WHERE mod_id=?2 AND version=?3)", params![id, mod_id, version], |row| row.get(0))?;
         if owned > 0 || enabled {
             return Err(CoreError::InvalidImport(
                 "disable this version or deploy another version before removing it".into(),
@@ -223,6 +298,38 @@ fn validate_root(staging: &Path, id: &str) -> Result<Option<PathBuf>, CoreError>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cleanup_keeps_latest_and_any_profile_selection_and_reports_usage() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(super::super::catalog::catalog_path(
+            &root.path().join("data"),
+        ));
+        let connection = catalog.connect().unwrap();
+        connection
+            .execute(
+                "INSERT INTO mods (id,name,source_type) VALUES ('sample','Sample','archive')",
+                [],
+            )
+            .unwrap();
+        connection.execute("INSERT INTO mod_versions (id,mod_id,version,payload_path) VALUES (1,'sample','1','sample/1/payload'),(2,'sample','2','sample/2/payload'),(3,'sample','3','sample/3/payload')", []).unwrap();
+        connection.execute("INSERT INTO version_files (version_id,relative_path,sha256,size_bytes) VALUES (1,'a',?1,100),(2,'a',?1,200),(3,'a',?1,300)", [format!("{:0<64}", "a")]).unwrap();
+        connection
+            .execute("INSERT INTO profiles (id,name) VALUES (2,'Second')", [])
+            .unwrap();
+        connection.execute("INSERT INTO profile_selections (profile_id,mod_id,version) VALUES (2,'sample','2')", []).unwrap();
+        let usage = catalog.cleanup_usage().unwrap();
+        assert_eq!(usage.total_bytes, 600);
+        assert_eq!(usage.old_bytes, 100);
+        assert_eq!(usage.versions[0].version, "1");
+        assert!(
+            catalog
+                .remove_version("sample".into(), "2".into(), true)
+                .is_err()
+        );
+        assert!(catalog.cleanup_old_versions(false).is_err());
+        assert!(catalog.cleanup_old_versions(true).unwrap().is_empty());
+        assert!(catalog.cleanup_usage().unwrap().versions.is_empty());
+    }
     use crate::core::catalog::catalog_path;
     use crate::core::deployment::ApplyRequest;
     use crate::core::import::{Destination, SourceKind, StageRequest};

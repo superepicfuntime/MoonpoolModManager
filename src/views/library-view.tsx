@@ -24,7 +24,8 @@ import { DeploymentReviewDialog } from "@/components/library/deployment-review-d
 import { DisableAllDialog } from "@/components/library/disable-all-dialog"
 import { FileReviewDialog } from "@/components/library/file-review-dialog"
 import { UpdateAllDialog } from "@/components/library/update-all-dialog"
-import { stageUpdates, type UpdateProgress, type UpdateTarget } from "@/lib/bulk-update"
+import { stageUpdate, stageUpdates, UpdateReviewError, type UpdateProgress, type UpdateTarget } from "@/lib/bulk-update"
+import { deployUpdatedMod, updateDeploymentMessage } from "@/lib/update-deployment"
 import { LibraryTable } from "@/components/library/library-table"
 import { coalesce } from "@/lib/coalesce"
 import { HorizontalScrollHint } from "@/components/horizontal-scroll-hint"
@@ -524,7 +525,8 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
     setError(null)
     try {
       const result = await stageVise(release, mod, selected)
-      setNotice(`Staged VISE ${result.version}. Deploy it from Library when ready.`)
+      const deployment = await deployUpdatedMod(mod.id, result.version, mod.status === "enabled")
+      setNotice(updateDeploymentMessage("VISE", result.version, deployment))
       setSourceMod(null)
       await recheck()
     } catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
@@ -557,8 +559,11 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
     setUpdating(true)
     setBusy(true)
     setError(null)
-    const staged = await stageUpdates(targets, { download: downloadGithub, inspect: (path) => inspectImport(path, "archive"), inspectLoader, decisions: getImportDecisions, stage: stageImport, discard: discardImport, previous: async (id, version) => { const data = await getModEditData(id); return { dependencies: data.dependencies[version] ?? [], exclusions: data.exclusions, destinations: data.destinations[version] ?? [] } } }, (id, progress) => setUpdateProgress((current) => ({ ...current, [id]: progress })))
-    if (staged) setNotice(`Staged ${staged} update(s). Use Deploy All to apply them.`)
+    const staged = await stageUpdates(targets, { download: downloadGithub, inspect: (path) => inspectImport(path, "archive"), inspectLoader, decisions: getImportDecisions, stage: stageImport, discard: discardImport, previous: async (id, version) => { const data = await getModEditData(id); return { dependencies: data.dependencies[version] ?? [], exclusions: data.exclusions, destinations: data.destinations[version] ?? [] } } }, (id, progress) => setUpdateProgress((current) => ({ ...current, [id]: progress })), async (mod, result) => {
+      const deployment = await deployUpdatedMod(mod.id, result.version, mod.status === "enabled")
+      return deployment.deployed ? "deployed" : deployment.conflict ? `staged; review conflicts for ${deployment.detail}` : "staged"
+    })
+    if (staged) setNotice(`Updated ${staged} mod(s). Deployed mods were applied when safe; others remain staged.`)
     await recheck()
     setUpdating(false)
     setBusy(false)
@@ -594,8 +599,22 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
   async function downloadUpdate(asset: ReleaseAsset) {
       if (!update?.release || !sourceMod) { setError("Select an update before downloading."); return }
       if (sourceMod.loader) { await updateVise(sourceMod, update.release, asset); return }
-      setSourceMod(null)
-      onOpenImport({ asset, modId: sourceMod.id, name: sourceMod.name, repository: update.release.repository ?? update.repository, version: update.release.tag, loader: sourceMod.loader })
+      const mod = sourceMod
+      const current = update
+      setBusy(true)
+      try {
+        const staged = await stageUpdate({ mod, update: current }, { download: downloadGithub, inspect: (path) => inspectImport(path, "archive"), inspectLoader, decisions: getImportDecisions, stage: stageImport, discard: discardImport, previous: async (id, version) => { const data = await getModEditData(id); return { dependencies: data.dependencies[version] ?? [], exclusions: data.exclusions, destinations: data.destinations[version] ?? [] } } }, asset)
+        setSourceMod(null)
+        const deployment = await deployUpdatedMod(mod.id, staged.version, mod.status === "enabled")
+        setNotice(updateDeploymentMessage(mod.name, staged.version, deployment))
+        await recheck()
+      } catch (error) {
+        const message = errorMessage(error)
+        if (error instanceof UpdateReviewError) {
+          setSourceMod(null)
+          onOpenImport({ asset, modId: mod.id, name: mod.name, repository: current.release?.repository ?? current.repository, version: current.release?.tag ?? "", loader: mod.loader })
+        } else setError(message)
+      } finally { setBusy(false) }
   }
 
   function reviewFolder(mod: CatalogMod) {

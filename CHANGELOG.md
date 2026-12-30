@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.2
+
+- Skip update review when only existing files change and earlier destinations can be reused; still review new runtime files and changed metadata.
+- Automatically deploy updates to previously deployed mods when safe; conflicts stay staged for manual resolution, and notifications distinguish staged and deployed updates.
+- Add old-version cleanup in Settings, a Dashboard warning when removable versions take significant space, and opt-in automatic cleanup. Keep the latest version and versions selected or enabled in any profile.
+
 ## 1.5.1
 
 - Identify profiles by their runner executable as well as their game folder; profiles for the same runner switch safely even when their folders differ.

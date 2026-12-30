@@ -29,6 +29,8 @@ import { errorMessage } from "@/lib/errors"
 import { AppUpdateCard, type AppUpdateState } from "@/components/app-update"
 import { ErrorNotice } from "@/components/error-notice"
 import { Notice } from "@/components/notice"
+import { VersionCleanup } from "@/components/version-cleanup"
+import { deployUpdatedMod, updateDeploymentMessage } from "@/lib/update-deployment"
 
 type SettingsViewProps = {
   settings: Settings
@@ -282,11 +284,12 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
     try {
       if (!selected && !viseAsset(loaderRelease)) { setChooseLoaderAsset(true); return }
       const result = await stageVise(loaderRelease, loader, selected)
+      const deployment = await deployUpdatedMod(result.id, result.version, loader?.status === "enabled")
       setLoader(result)
       setLoaderRelease(null)
       setChooseLoaderAsset(false)
       onCatalogChange()
-      setConfigurationMessage(`Staged VISE ${result.version}. Deploy it from Library when ready.`)
+      setConfigurationMessage(updateDeploymentMessage("VISE", result.version, deployment))
     } catch (error) { setPickerError(errorMessage(error)) } finally { setLoaderBusy(false) }
   }
 
@@ -398,6 +401,7 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
       <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>GitHub Authentication</CardTitle><CardDescription>Use your system GitHub CLI account for private repositories and higher API limits.</CardDescription></CardHeader><CardContent className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-sm font-medium">{githubAuth?.authenticated ? githubAuth.login ? `Signed in as ${githubAuth.login}` : "Signed in through the environment" : !githubAuth ? "Checking GitHub CLI..." : githubAuth.available ? "Not signed in" : "GitHub CLI not detected"}</p><p className="text-xs text-muted-foreground">{!githubAuth || githubAuth.available ? "Sign-in opens your browser; credentials are managed by GitHub CLI." : "Install GitHub CLI (gh) to use system sign-in."}</p></div><div className="flex gap-2">{githubAuth?.authenticated && githubAuth.source !== "environment" ? <Button variant="outline" disabled={authBusy} onClick={() => void signOutGithub()}>Sign Out</Button> : <Button variant="outline" disabled={authBusy || !githubAuth?.available || githubAuth.authenticated} onClick={() => void authenticateGithub()}>{authBusy ? "Waiting for browser..." : "Sign In with GitHub"}</Button>}</div></CardContent></Card>
       </SettingsSection>
       <SettingsSection id="settings-backup" title="Backup & restore" description="Back up or share settings separately from the database catalog.">
+      <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>Old staged versions</CardTitle><CardDescription>Reclaim space without removing the latest or any profile-selected or enabled version.</CardDescription></CardHeader><CardContent><VersionCleanup revision={revision} onChanged={onCatalogChange} settings /></CardContent></Card>
       <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>Mod Configuration</CardTitle><CardDescription>Back up and restore sources, dependencies, file destinations, exclusions, and conflict choices. Payloads and machine-specific paths are not included; deploy manually after import.</CardDescription></CardHeader><CardContent className="space-y-3"><div className="flex flex-wrap items-center gap-2"><Button variant="outline" onClick={() => void exportConfig()}>Export Configuration</Button><Button variant="outline" onClick={() => void importConfig()}>Import Configuration</Button></div>{configurationMessage && <Notice message={configurationMessage} />}{configurationResult && (configurationResult.missing.length > 0 || Boolean(configurationResult.deploymentPending?.length)) && <div className="space-y-2 text-xs"><p className="text-muted-foreground">Nothing was deployed. Review the following items before using the restored configuration.</p>{configurationResult.missing.length > 0 && <div><p className="font-medium">Missing items</p><ul className="list-inside list-disc text-muted-foreground">{configurationResult.missing.map((item) => <li key={item}>{item}</li>)}</ul></div>}{Boolean(configurationResult.deploymentPending?.length) && <div><p className="font-medium">Manual deployment actions</p><ul className="list-inside list-disc text-muted-foreground">{configurationResult.deploymentPending?.map((item) => <li key={item}>{item}</li>)}</ul></div>}</div>}</CardContent></Card>
       <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>Database Catalog Backup</CardTitle><CardDescription>Export or import the database only, including history and ownership. Staged files and archives are not included. A backup is also made before schema migrations.</CardDescription></CardHeader><CardContent className="flex flex-wrap items-center gap-2"><Button variant="outline" onClick={() => void backupCatalog()}>Export Catalog</Button><Button variant="outline" onClick={() => void restoreCatalog()}>Import Catalog</Button></CardContent></Card>
       </SettingsSection>
