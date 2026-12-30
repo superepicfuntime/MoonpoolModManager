@@ -25,7 +25,7 @@ import {
 import { Progress } from "@/components/ui/progress"
 import { getDashboard, actionLabel, historyTime, type DashboardSummary } from "@/lib/history"
 import { listMods, statusLabel, type CatalogMod } from "@/lib/imports"
-import { shortUpdateCheckLabel, sourceLabel, updateCheckLabel, type UpdateCheck } from "@/lib/github"
+import { shortUpdateCheckLabel, sourceLabel, unsupportedUpdate, updateCheckLabel, type UpdateCheck } from "@/lib/github"
 import type { Settings } from "@/lib/settings"
 import { getStrategy, type DeploymentStrategy } from "@/lib/settings"
 import type { ViewId } from "@/types"
@@ -67,7 +67,7 @@ export function DashboardView({ onNavigate, settings, updateCount, checkingUpdat
   const pendingVise = viseUpdate && (!vise || !viseVersion || normalizedVersion(vise.version) !== normalizedVersion(viseVersion))
   const showVise = modsLoaded && (!vise || pendingVise)
   const lastCheck = Object.values(updateChecks).sort((a, b) => b.checkedAt.localeCompare(a.checkedAt))[0]
-  const failedChecks = Object.entries(updateChecks).filter(([, check]) => check.error)
+  const failedChecks = Object.entries(updateChecks).filter(([, check]) => check.error && !unsupportedUpdate(check.error))
   useEffect(() => {
     let active = true
     getDashboard().then((summary) => { if (active) setSummary(summary) }).catch((error: unknown) => { if (active) setError(errorMessage(error)) })
@@ -95,8 +95,8 @@ export function DashboardView({ onNavigate, settings, updateCount, checkingUpdat
     <div className="space-y-6">
       {error && <ErrorNotice source="Dashboard" message={error} onDismiss={() => setError(null)} />}
       {viseMessage && <Notice message={viseMessage} onDismiss={() => setViseMessage(null)} />}
-      {updateError && !failedChecks.some(([, check]) => check.error === updateError) && <ErrorRecorder source="Updates" message={updateError} />}
-      {failedChecks.map(([id, check]) => <ErrorRecorder key={id} source="Updates" modId={id} message={check.error!} />)}
+      {updateError && !unsupportedUpdate(updateError) && !failedChecks.some(([, check]) => check.error === updateError) && <ErrorRecorder source="Updates" message={updateError} />}
+      {failedChecks.filter(([, check]) => !unsupportedUpdate(check.error!)).map(([id, check]) => <ErrorRecorder key={id} source="Updates" modId={id} message={check.error!} />)}
 
       <section className={showSetup ? "grid items-start gap-4 xl:grid-cols-[1.55fr_1fr]" : "grid gap-4"}>
         {showSetup && <Card className="overflow-hidden border-white/7 bg-card/70">

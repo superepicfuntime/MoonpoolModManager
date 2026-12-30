@@ -478,7 +478,10 @@ impl Catalog {
         };
         Ok(releases
             .into_iter()
-            .filter(|release| matches!(compare(&version, &release.tag), "newer" | "manual"))
+            .filter(|release| {
+                !release.tag.trim().is_empty()
+                    && matches!(compare(&version, &release.tag), "newer" | "manual")
+            })
             .collect())
     }
 
@@ -610,6 +613,22 @@ impl Catalog {
                 return Err(error);
             }
         };
+        if release
+            .as_ref()
+            .is_some_and(|release| release.tag.trim().is_empty())
+        {
+            Self::record_check(
+                &connection,
+                &mod_id,
+                Some("This source does not publish a version; check it manually."),
+            )?;
+            connection.execute("DELETE FROM update_cache WHERE mod_id=?1", [&mod_id])?;
+            return Ok(UpdateResult {
+                repository,
+                release: None,
+                comparison: "none".into(),
+            });
+        }
         let comparison = release
             .as_ref()
             .map(|release| compare(&version, &release.tag))
@@ -639,7 +658,7 @@ impl Catalog {
 
     pub fn cached_updates(&self) -> Result<HashMap<String, UpdateResult>, CoreError> {
         let connection = self.connect()?;
-        let mut query = connection.prepare("SELECT c.mod_id, c.repository, c.release_json, c.comparison FROM update_cache c LEFT JOIN mods m ON m.id=c.mod_id WHERE (c.mod_id='vise' AND (m.id IS NULL OR m.repository IS NULL OR m.repository=c.repository)) OR m.repository=c.repository OR m.source_url=c.repository OR (m.source_url IS NOT NULL AND c.repository IS NOT NULL)")?;
+        let mut query = connection.prepare("SELECT c.mod_id, c.repository, c.release_json, c.comparison FROM update_cache c LEFT JOIN mods m ON m.id=c.mod_id WHERE (c.mod_id='vise' AND (m.id IS NULL OR m.repository IS NULL OR m.repository=c.repository)) OR m.repository=c.repository OR m.source_url=c.repository OR (m.source_url IS NOT NULL AND c.repository NOT IN ('letilav0/vise','letilav0/VISE','https://github.com/letilav0/vise','https://github.com/letilav0/VISE'))")?;
         let rows = query.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -658,6 +677,9 @@ impl Catalog {
             let version = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&id], |row| row.get::<_, String>(0)).optional()?;
             if let Some(version) = version {
                 comparison = compare(&version, &release.tag).into();
+            }
+            if release.tag.trim().is_empty() {
+                continue;
             }
             if comparison == "newer"
                 || comparison == "manual"
@@ -1157,5 +1179,24 @@ mod tests {
         assert_eq!(result.comparison, "none");
         assert!(catalog.cached_updates().unwrap().is_empty());
         mock.assert();
+    }
+
+    #[test]
+    fn manual_sources_do_not_reuse_cached_vise_releases() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(crate::core::catalog::catalog_path(root.path()));
+        let connection = catalog.connect().unwrap();
+        connection.execute("INSERT INTO mods (id,name,source_type,source_url) VALUES ('sample','Sample','archive','https://gta6-mods.fr/en/example/')", []).unwrap();
+        connection.execute("INSERT INTO mod_versions (mod_id,version,payload_path) VALUES ('sample','1','sample')", []).unwrap();
+        let release = Release {
+            tag: "v9".into(),
+            name: "VISE".into(),
+            url: "https://github.com/letilav0/VISE".into(),
+            assets: vec![],
+            prerelease: false,
+        };
+        connection.execute("INSERT INTO update_cache (mod_id,repository,release_json,comparison) VALUES ('sample','letilav0/VISE',?1,'newer')", [serde_json::to_string(&release).unwrap()]).unwrap();
+        drop(connection);
+        assert!(catalog.cached_updates().unwrap().is_empty());
     }
 }

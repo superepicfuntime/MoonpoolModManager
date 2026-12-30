@@ -19,6 +19,17 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal(await page.getByRole("alert").count(), 0, "alerts")
       check(await button("Launch Game").isEnabled(), "launch should be available")
     },
+    async "launch warns about staged mods and respects cancellation"() {
+      await mock({ confirm: false })
+      await button("Launch Game").click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "plugin:dialog|message"))
+      const confirmation = (await calls("plugin:dialog|message"))[0]
+      check(confirmation.message.includes("Addon Mod") && confirmation.message.includes("Base Mod"), "warning lists staged mods")
+      equal(await calls("launch_game"), [], "cancel does not launch")
+      await mock({ confirm: true })
+      await button("Launch Game").click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "launch_game"))
+    },
     async "top-bar search focuses, filters and clears"() {
       await button("Search library").click()
       const search = page.getByRole("textbox", { name: "Search mods" })
@@ -541,6 +552,11 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Check All Updates").click()
       await page.waitForFunction((count) => window.__MOCK__.calls.filter((call) => call.name === "check_app_update").length > count, libraryBefore)
     },
+    async "dashboard checks supported manual mod sources alongside repositories"() {
+      await page.evaluate(() => { window.__MOCK__.mods.push({ id: "website", name: "Website Mod", version: "1.0.0", source: "archive", status: "enabled", repository: null, sourceUrl: "https://gta6-mods.fr/en/example/", addedAt: "2026-01-01", loader: false }) })
+      await button("Check updates").click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "check_mod_updates" && call.args.modId === "website"))
+    },
     async "dashboard shows a short last check inside the Updates card"() {
       await mock({ checks: { active: { checkedAt: new Date().toISOString(), error: null } } })
       await button("Check updates").click()
@@ -565,6 +581,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Review source changes", row("Folder Mod")).click()
       await seen("Review folder")
       equal(await page.getByRole("textbox", { name: "Version", exact: true }).inputValue(), "1.0.2", "duplicate parsed version and existing patch are skipped")
+      equal(await page.getByText(/A mod with this ID already exists/).count(), 0, "existing folder update does not warn about its own ID")
     },
     async "explicit VISE updates stage the Windows asset without review"() {
       const release = { tag: "v2.0.0", name: "VISE 2", url: "https://github.com/letilav0/VISE/releases/v2.0.0", prerelease: false, assets: [{ id: 10, name: "VISE v2.0.0 for Windows.zip", url: "https://github.com/letilav0/VISE/windows.zip", size: 10, supported: true, reason: null }, { id: 11, name: "VISE v2.0.0 for Linux.zip", url: "https://github.com/letilav0/VISE/linux.zip", size: 10, supported: true, reason: null }] }
@@ -639,6 +656,16 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal((await calls("stage_import"))[0].request.sourceUrl, "https://example.com/mod", "manual URL saved atomically")
       await button("View Library").click()
       await row("New Mod").getByRole("link").waitFor()
+    },
+    async "third-party mod safety notice is visible without blocking import"() {
+      await button("Add Mod", page.getByRole("navigation")).click()
+      await seen("Moonpool does not endorse or guarantee the safety of third-party mods or sources.")
+      equal(await dialog().count(), 0, "notice is informational and non-blocking")
+      await mock({ picked: "D:\\mods\\new.zip" })
+      await page.getByRole("button", { name: /Archive Import/ }).click()
+      await button("Choose archive").click()
+      await seen("Moonpool does not endorse or guarantee the safety of third-party mods or sources.")
+      check(await button("Stage mod").isEnabled(), "notice does not block staging")
     },
     async "automatic exclusions stay hidden unless revealed and explicit overrides remain visible"() {
       await button("Add Mod", page.getByRole("navigation")).click()
@@ -949,6 +976,21 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Download & Review").click()
       await page.getByRole("textbox", { name: "Manual source URL" }).waitFor()
       equal(await page.getByRole("textbox", { name: "Manual source URL" }).inputValue(), source, "website remains available as a manual source")
+    },
+    async "LibertyCity imports allow a manual version when the page omits it"() {
+      await button("Add Mod", page.getByRole("navigation")).click()
+      await button(/Git repository or mod page/).click()
+      const source = "https://libertycity.net/files/gta-6/250733-fair-races.html"
+      await mock({ repositoryRelease: { tag: "", name: "Fair Races", url: source, prerelease: false, assets: [{ id: 0, name: "fair-races.zip", url: source, size: 10, supported: true, reason: null }] }, inspectionVersion: "" })
+      await page.getByRole("textbox", { name: "Git repository or mod page URL" }).fill(source)
+      await button("Check stable release").click()
+      await seen("This page does not list a version. Enter it during import review.")
+      await button("Download & Review").click()
+      const version = page.getByRole("textbox", { name: "Version", exact: true })
+      await version.waitFor()
+      equal(await version.inputValue(), "", "missing version is left for the user")
+      await version.fill("1.0.0")
+      check(await button("Stage mod").isEnabled(), "user can stage after entering the version")
     },
     async "old versions are removed together and the selected and enabled versions are kept"() {
       await library()

@@ -21,6 +21,15 @@ No active milestones.
 
 ## Completed
 
+### 1.4.1 (unreleased)
+
+- [x] Warned before launching with undeployed mods.
+- [x] Kept LibertyCity update checks active, inferred filename versions, and allowed manual versions when absent.
+- [x] Fixed false VISE updates and dependency-link detection for GTA6 Mods FR.
+- [x] Suppressed duplicate folder-update ID warnings and redundant single-asset selection.
+- [x] Ran Dashboard checks concurrently, included manual sources, and added VISE package dependencies.
+- [x] Added non-blocking third-party authenticity and safety guidance.
+
 ### 1.4.0 (unreleased)
 
 - [x] Added per-file and grouped mod conflict resolution, including a winner for all files in a group and individual overrides.

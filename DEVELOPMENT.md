@@ -39,6 +39,8 @@ Mod website parsing lives in `core/web_sources.rs` independently of Tauri.
 Git links found on supported pages take precedence; GTA6Modding is update-only.
 Direct public downloads are validated by host and optional SHA-256; websites
 that require sign-in or browser challenges surface a manual import fallback.
+Dependency links such as VISE requirements are ignored when identifying a mod's
+own Git repository. Dashboard update requests run concurrently.
 
 ## Commands
 

@@ -5,6 +5,8 @@ export type Release = { tag: string; name: string; url: string; assets: ReleaseA
 export type UpdateResult = { repository: string; release: Release | null; comparison: string }
 export type UpdateCheck = { checkedAt: string; error: string | null }
 export type GithubAuthStatus = { available: boolean; authenticated: boolean; login: string | null; source: string | null }
+export const unsupportedUpdateMessage = "This source does not publish a version; check it manually."
+export function unsupportedUpdate(message: string): boolean { return message === unsupportedUpdateMessage || message.includes("does not list a mod version") }
 export function githubAuthStatus(): Promise<GithubAuthStatus> { return command<GithubAuthStatus>("github_auth_status") }
 export function githubLogin(): Promise<GithubAuthStatus> { return command<GithubAuthStatus>("github_auth_login") }
 export function githubLogout(): Promise<GithubAuthStatus> { return command<GithubAuthStatus>("github_auth_logout") }
