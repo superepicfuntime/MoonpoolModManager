@@ -49,7 +49,7 @@ impl Catalog {
     pub fn settings(&self) -> Result<Settings, CoreError> {
         let connection = self.connect()?;
         let paths = connection.query_row(
-            "SELECT staging_path, game_path FROM profile_paths WHERE profile_id = 1",
+            "SELECT staging_path, game_path FROM profile_paths WHERE profile_id=(SELECT id FROM active_profile)",
             [],
             |row| {
                 Ok(Settings {
@@ -80,13 +80,13 @@ impl Catalog {
         let mut connection = self.connect()?;
         let transaction = connection.transaction()?;
         let current: (Option<String>, Option<String>) = transaction.query_row(
-            "SELECT staging_path, game_path FROM profile_paths WHERE profile_id=1",
+            "SELECT staging_path, game_path FROM profile_paths WHERE profile_id=(SELECT id FROM active_profile)",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let mods: i64 = transaction.query_row("SELECT COUNT(*) FROM mods", [], |row| row.get(0))?;
         let owned: i64 = transaction.query_row(
-            "SELECT COUNT(*) FROM file_ownership WHERE profile_id=1",
+            "SELECT COUNT(*) FROM file_ownership WHERE profile_id=(SELECT id FROM active_profile)",
             [],
             |row| row.get(0),
         )?;
@@ -104,11 +104,15 @@ impl Catalog {
             });
         }
         transaction.execute(
-            "UPDATE profile_paths SET staging_path = ?1, game_path = ?2 WHERE profile_id = 1",
+            "UPDATE profile_paths SET staging_path = ?1, game_path = ?2 WHERE profile_id=(SELECT id FROM active_profile)",
             params![settings.staging_path, settings.game_path],
         )?;
         transaction.execute(
-            "INSERT INTO history (profile_id, action, detail) VALUES (1, 'settings_saved', 'Updated staging and game folders')",
+            "UPDATE profile_paths SET staging_path=?1",
+            [&settings.staging_path],
+        )?;
+        transaction.execute(
+            "INSERT INTO history (profile_id, action, detail) VALUES ((SELECT id FROM active_profile), 'settings_saved', 'Updated staging and game folders')",
             [],
         )?;
         transaction.commit()?;
@@ -116,7 +120,7 @@ impl Catalog {
     }
 }
 
-fn normalize_folder(
+pub(super) fn normalize_folder(
     value: Option<&str>,
     field: &'static str,
 ) -> Result<Option<PathBuf>, CoreError> {

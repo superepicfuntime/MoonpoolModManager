@@ -6,7 +6,7 @@ use tauri::State;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::core::catalog::Catalog;
-use crate::core::configuration::ImportConfigurationResult;
+use crate::core::configuration::{ImportConfigurationResult, ModListItem};
 use crate::core::dependencies::Dependency;
 use crate::core::deployment::{ApplyRequest, DeploymentPlan, DeploymentResult};
 use crate::core::editing::{ModEdit, ModEditData};
@@ -17,13 +17,47 @@ use crate::core::git_sources::GitClient;
 use crate::core::github::GithubClient;
 use crate::core::github::{Release, UpdateResult};
 use crate::core::github_auth::{self, GithubAuthStatus};
-use crate::core::history::{DashboardSummary, ErrorHistoryItem, HistoryItem, VersionInfo};
+use crate::core::history::{
+    DashboardSummary, ErrorHistoryItem, HistoryItem, RollbackCandidate, RollbackResult, VersionInfo,
+};
 use crate::core::import::{CatalogMod, ImportDecision, Inspection, SourceKind, StageRequest};
 use crate::core::launch::{GameLaunch, GameLaunchSettings};
+use crate::core::mod_settings::{
+    ModSettingBackup, ModSettingBackupRequest, ModSettingFile, ModSettingPreview, ModSettingReset,
+    ModSettingSave,
+};
+use crate::core::profiles::{DeploymentProfile, ProfileInput};
 use crate::core::settings::Settings;
 use crate::core::staging_repair::StagingIssue;
 
 pub struct CatalogState(pub Mutex<Catalog>);
+
+#[tauri::command]
+pub async fn discover_mods(
+    query: String,
+    page: Option<usize>,
+    source: Option<String>,
+    state: State<'_, CatalogState>,
+) -> Result<crate::core::discovery::DiscoveryResult, CommandError> {
+    let catalog = state
+        .0
+        .lock()
+        .map_err(|_| CommandError {
+            code: "catalog_unavailable".into(),
+            message: "The catalog is currently unavailable.".into(),
+        })?
+        .clone();
+    background(move || {
+        let mut result = crate::core::discovery::discover(
+            &query,
+            page.unwrap_or(1),
+            source.as_deref().unwrap_or(""),
+        )?;
+        crate::core::discovery::installed(&mut result, &catalog.list_mods()?);
+        Ok(result)
+    })
+    .await
+}
 
 #[tauri::command]
 pub async fn check_app_update(
@@ -119,6 +153,36 @@ fn with_catalog<T>(
 #[tauri::command(async)]
 pub fn get_settings(state: State<'_, CatalogState>) -> Result<Settings, CommandError> {
     with_catalog(&state, Catalog::settings)
+}
+
+#[tauri::command(async)]
+pub fn get_profiles(
+    state: State<'_, CatalogState>,
+) -> Result<Vec<DeploymentProfile>, CommandError> {
+    with_catalog(&state, Catalog::profiles)
+}
+
+#[tauri::command(async)]
+pub fn save_profile(
+    state: State<'_, CatalogState>,
+    id: Option<i64>,
+    input: ProfileInput,
+) -> Result<DeploymentProfile, CommandError> {
+    with_catalog(&state, |catalog| catalog.save_profile(id, input))
+}
+
+#[tauri::command(async)]
+pub fn remove_profile(state: State<'_, CatalogState>, id: i64) -> Result<(), CommandError> {
+    with_catalog(&state, |catalog| catalog.remove_profile(id))
+}
+
+#[tauri::command(async)]
+pub fn switch_profile(
+    state: State<'_, CatalogState>,
+    id: i64,
+    confirm: bool,
+) -> Result<Vec<String>, CommandError> {
+    with_catalog(&state, |catalog| catalog.switch_profile(id, confirm))
 }
 
 #[tauri::command(async)]
@@ -338,6 +402,114 @@ pub fn save_mod_edit(state: State<'_, CatalogState>, edit: ModEdit) -> Result<()
 }
 
 #[tauri::command(async)]
+pub fn mod_settings(
+    state: State<'_, CatalogState>,
+    mod_id: String,
+    version: String,
+) -> Result<Vec<ModSettingFile>, CommandError> {
+    with_catalog(&state, |catalog| catalog.mod_settings(mod_id, version))
+}
+
+#[tauri::command(async)]
+pub fn save_mod_setting(
+    state: State<'_, CatalogState>,
+    save: ModSettingSave,
+) -> Result<ModSettingFile, CommandError> {
+    with_catalog(&state, |catalog| catalog.save_mod_setting(save))
+}
+
+#[tauri::command(async)]
+pub fn reset_mod_setting(
+    state: State<'_, CatalogState>,
+    reset: ModSettingReset,
+) -> Result<ModSettingFile, CommandError> {
+    with_catalog(&state, |catalog| catalog.reset_mod_setting(reset))
+}
+
+#[tauri::command(async)]
+pub fn merge_mod_setting(
+    state: State<'_, CatalogState>,
+    merge: ModSettingReset,
+) -> Result<ModSettingFile, CommandError> {
+    with_catalog(&state, |catalog| catalog.merge_mod_setting(merge))
+}
+
+#[tauri::command(async)]
+pub fn rollback_candidates(
+    state: State<'_, CatalogState>,
+    mod_id: Option<String>,
+) -> Result<Vec<RollbackCandidate>, CommandError> {
+    with_catalog(&state, |catalog| catalog.rollback_candidates(mod_id))
+}
+
+#[tauri::command(async)]
+pub fn rollback_mods(
+    state: State<'_, CatalogState>,
+    mod_id: Option<String>,
+    confirm: bool,
+) -> Result<RollbackResult, CommandError> {
+    with_catalog(&state, |catalog| catalog.rollback_mods(mod_id, confirm))
+}
+
+#[tauri::command(async)]
+pub fn export_mod_list(state: State<'_, CatalogState>, path: String) -> Result<(), CommandError> {
+    with_catalog(&state, |catalog| catalog.export_mod_list(path))
+}
+
+#[tauri::command(async)]
+pub fn import_mod_list(
+    state: State<'_, CatalogState>,
+    path: String,
+) -> Result<Vec<ModListItem>, CommandError> {
+    with_catalog(&state, |catalog| catalog.import_mod_list(path))
+}
+
+#[tauri::command(async)]
+pub fn preview_mod_setting_merge(
+    state: State<'_, CatalogState>,
+    mod_id: String,
+    version: String,
+    path: String,
+    expected_hash: Option<String>,
+) -> Result<ModSettingPreview, CommandError> {
+    with_catalog(&state, |catalog| {
+        catalog.preview_mod_setting_merge(mod_id, version, path, expected_hash)
+    })
+}
+
+#[tauri::command(async)]
+pub fn mod_setting_backups(
+    state: State<'_, CatalogState>,
+    mod_id: String,
+    version: String,
+    path: String,
+) -> Result<Vec<ModSettingBackup>, CommandError> {
+    with_catalog(&state, |catalog| {
+        catalog.mod_setting_backups(mod_id, version, path)
+    })
+}
+
+#[tauri::command(async)]
+pub fn preview_mod_setting_backup(
+    state: State<'_, CatalogState>,
+    request: ModSettingBackupRequest,
+) -> Result<ModSettingPreview, CommandError> {
+    with_catalog(&state, |catalog| {
+        catalog.preview_mod_setting_backup(request)
+    })
+}
+
+#[tauri::command(async)]
+pub fn restore_mod_setting_backup(
+    state: State<'_, CatalogState>,
+    request: ModSettingBackupRequest,
+) -> Result<ModSettingFile, CommandError> {
+    with_catalog(&state, |catalog| {
+        catalog.restore_mod_setting_backup(request)
+    })
+}
+
+#[tauri::command(async)]
 pub fn plan_deployment(
     state: State<'_, CatalogState>,
     mod_id: String,
@@ -433,6 +605,21 @@ pub fn get_versions(
     mod_id: String,
 ) -> Result<Vec<VersionInfo>, CommandError> {
     with_catalog(&state, |catalog| catalog.versions(mod_id))
+}
+
+#[tauri::command(async)]
+pub fn cleanup_usage(
+    state: State<'_, CatalogState>,
+) -> Result<crate::core::removal::CleanupUsage, CommandError> {
+    with_catalog(&state, Catalog::cleanup_usage)
+}
+
+#[tauri::command(async)]
+pub fn cleanup_old_versions(
+    state: State<'_, CatalogState>,
+    confirm: bool,
+) -> Result<Vec<String>, CommandError> {
+    with_catalog(&state, |catalog| catalog.cleanup_old_versions(confirm))
 }
 
 #[tauri::command(async)]

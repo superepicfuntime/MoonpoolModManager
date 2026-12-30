@@ -10,6 +10,59 @@ pub fn without_package_suffix(value: &str) -> &str {
         .unwrap_or(value)
 }
 
+pub(super) fn mod_name_key(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+pub(super) fn distinct_mod_extension(left: &str, right: &str) -> bool {
+    let left = mod_name_key(left);
+    let right = mod_name_key(right);
+    if left.is_empty() || right.is_empty() || left == right {
+        return false;
+    }
+    let variants = |value: &str| {
+        [
+            value.to_owned(),
+            value.trim_start_matches("gta6").to_owned(),
+            value.trim_start_matches("gtavi").to_owned(),
+        ]
+    };
+    let suffix = |value: &str| {
+        [
+            "auto",
+            "addon",
+            "extension",
+            "companion",
+            "helper",
+            "extra",
+            "plus",
+            "patch",
+            "expanded",
+            "lite",
+            "pro",
+            "advanced",
+            "ultimate",
+        ]
+        .contains(&value)
+    };
+    for left in variants(&left) {
+        for right in variants(&right) {
+            if left.len() >= 4
+                && right.len() >= 4
+                && (left.strip_prefix(&right).is_some_and(suffix)
+                    || right.strip_prefix(&left).is_some_and(suffix))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn relative(value: &str) -> Result<PathBuf, CoreError> {
     let value = value.replace('\\', "/");
     if value.is_empty() || value.starts_with('/') || value.contains(':') || value.contains('\0') {
@@ -135,6 +188,7 @@ pub fn known_destination(path: &str) -> Option<String> {
     {
         return Some(parts[index..].join("/"));
     }
+
     let relative = if parts.len() > 1
         && ["bin", "game", "content", "root"]
             .iter()
@@ -161,6 +215,17 @@ pub fn known_destination(path: &str) -> Option<String> {
         }
     }
     None
+}
+
+pub fn asi_mod_destination(path: &str) -> Option<String> {
+    let parts = path.split('/').collect::<Vec<_>>();
+    let index = parts
+        .iter()
+        .position(|part| part.eq_ignore_ascii_case("mods"))?;
+    if index + 1 >= parts.len() {
+        return None;
+    }
+    Some(format!("plugins/{}", parts[index + 1..].join("/")))
 }
 
 pub fn is_metadata(path: &str) -> bool {

@@ -2370,7 +2370,7 @@ dependencies = [
 
 [[package]]
 name = "modmanager"
-version = "1.4.1"
+version = "1.7.2"
 dependencies = [
  "dirs",
  "dunce",
@@ -2385,6 +2385,7 @@ dependencies = [
  "serde_json",
  "sevenz-rust2",
  "sha2",
+ "similar",
  "sysinfo",
  "tauri",
  "tauri-build",

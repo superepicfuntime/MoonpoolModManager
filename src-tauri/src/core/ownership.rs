@@ -39,7 +39,7 @@ pub(super) fn conflicts(
     mods: &[CatalogMod],
 ) -> Result<Vec<OwnershipConflict>, CoreError> {
     let mut grouped: BTreeMap<String, OwnershipConflict> = BTreeMap::new();
-    let mut owners = connection.prepare("SELECT o.destination,m.id,m.name,v.version FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id JOIN mods m ON m.id=v.mod_id WHERE o.profile_id=1 ORDER BY o.destination")?;
+    let mut owners = connection.prepare("SELECT o.destination,m.id,m.name,v.version FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id JOIN mods m ON m.id=v.mod_id WHERE o.profile_id=(SELECT id FROM active_profile) ORDER BY o.destination")?;
     for row in owners.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
@@ -138,7 +138,7 @@ pub(super) fn resolved(
     loser: &str,
     winner: &str,
 ) -> Result<bool, CoreError> {
-    connection.query_row("SELECT EXISTS(SELECT 1 FROM ownership_priority WHERE profile_id=1 AND destination=?1 COLLATE NOCASE AND mod_id=?2 AND overrider_mod_id=?3)", [destination, loser, winner], |row| row.get(0)).map_err(CoreError::from)
+    connection.query_row("SELECT EXISTS(SELECT 1 FROM ownership_priority WHERE profile_id=(SELECT id FROM active_profile) AND destination=?1 COLLATE NOCASE AND mod_id=?2 AND overrider_mod_id=?3)", [destination, loser, winner], |row| row.get(0)).map_err(CoreError::from)
 }
 
 fn destination_key(destination: &str) -> Result<String, CoreError> {

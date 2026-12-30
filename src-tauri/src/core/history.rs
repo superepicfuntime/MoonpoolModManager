@@ -28,6 +28,23 @@ pub struct VersionInfo {
     pub version: String,
     pub status: String,
     pub imported_at: String,
+    pub size_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RollbackCandidate {
+    pub mod_id: String,
+    pub name: String,
+    pub current: String,
+    pub previous: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RollbackResult {
+    pub applied: Vec<String>,
+    pub failures: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -52,7 +69,7 @@ impl Catalog {
     pub fn dashboard(&self) -> Result<DashboardSummary, CoreError> {
         let connection = self.connect()?;
         let mods = connection.query_row("SELECT COUNT(*) FROM mods", [], |row| row.get(0))?;
-        let enabled = connection.query_row("SELECT COUNT(DISTINCT v.mod_id) FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=1 AND d.status='enabled'", [], |row| row.get(0))?;
+        let enabled = connection.query_row("SELECT COUNT(DISTINCT v.mod_id) FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=(SELECT id FROM active_profile) AND d.status='enabled'", [], |row| row.get(0))?;
         Ok(DashboardSummary {
             mods,
             enabled,
@@ -63,6 +80,94 @@ impl Catalog {
     pub fn versions(&self, mod_id: String) -> Result<Vec<VersionInfo>, CoreError> {
         let connection = self.connect()?;
         versions(&connection, &mod_id)
+    }
+
+    pub fn rollback_candidates(
+        &self,
+        mod_id: Option<String>,
+    ) -> Result<Vec<RollbackCandidate>, CoreError> {
+        if let Some(id) = &mod_id {
+            super::paths::id(id)?;
+        }
+        let connection = self.connect()?;
+        let mut query = connection.prepare("SELECT m.id,m.name,v.version,(SELECT p.version FROM mod_versions p JOIN history h ON h.mod_id=p.mod_id AND h.profile_id=(SELECT id FROM active_profile) AND h.action IN ('mod_enabled','mod_rolled_back') AND h.detail='Enabled '||p.mod_id||' '||p.version WHERE p.mod_id=m.id AND p.version<>v.version ORDER BY h.id DESC LIMIT 1) FROM mods m JOIN mod_versions v ON v.mod_id=m.id JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) AND d.status='enabled' WHERE (?1 IS NULL OR m.id=?1) ORDER BY m.name COLLATE NOCASE")?;
+        let rows = query.query_map([mod_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })?;
+        let mut candidates = Vec::new();
+        for row in rows {
+            let (mod_id, name, current, previous) = row?;
+            if let Some(previous) = previous {
+                candidates.push(RollbackCandidate {
+                    mod_id,
+                    name,
+                    current,
+                    previous,
+                });
+            }
+        }
+        Ok(candidates)
+    }
+
+    pub fn rollback_mods(
+        &self,
+        mod_id: Option<String>,
+        confirm: bool,
+    ) -> Result<RollbackResult, CoreError> {
+        if !confirm {
+            return Err(CoreError::Deployment(
+                "confirm before rolling back deployed versions".into(),
+            ));
+        }
+        let candidates = self.rollback_candidates(mod_id)?;
+        if candidates.is_empty() {
+            return Err(CoreError::Deployment(
+                "no previous successfully deployed version is available".into(),
+            ));
+        }
+        let mut applied = Vec::new();
+        let mut failures = Vec::new();
+        for candidate in candidates {
+            let result = self
+                .plan_deployment(candidate.mod_id.clone(), candidate.previous.clone())
+                .and_then(|plan| {
+                    let conflicts = plan
+                        .files
+                        .iter()
+                        .filter(|file| {
+                            matches!(
+                                file.status,
+                                super::deployment::PlanStatus::Unowned
+                                    | super::deployment::PlanStatus::Edited
+                                    | super::deployment::PlanStatus::OtherMod
+                                    | super::deployment::PlanStatus::Unsafe
+                            ) || file.excluded && file.remove
+                        })
+                        .map(|file| file.destination.clone())
+                        .collect::<Vec<_>>();
+                    if !conflicts.is_empty() {
+                        return Err(CoreError::Deployment(format!(
+                            "review conflicts for {}",
+                            conflicts.join(", ")
+                        )));
+                    }
+                    self.apply_deployment(super::deployment::ApplyRequest {
+                        mod_id: candidate.mod_id.clone(),
+                        version: candidate.previous.clone(),
+                        resolutions: Vec::new(),
+                    })
+                });
+            match result {
+                Ok(_) => applied.push(candidate.mod_id),
+                Err(error) => failures.push(format!("{}: {error}", candidate.name)),
+            }
+        }
+        Ok(RollbackResult { applied, failures })
     }
 
     pub fn record_error(
@@ -82,10 +187,10 @@ impl Catalog {
         }
         let mut connection = self.connect()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let updated = transaction.execute("UPDATE error_history SET last_seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), occurrences=occurrences+1, minor=MIN(minor,?4) WHERE id=(SELECT id FROM error_history WHERE profile_id=1 AND (source=?1 OR (?3 IS NOT NULL AND mod_id=?3 AND ?1 IN ('Updates','Library','Edit Mod','Library updates') AND source IN ('Updates','Library','Edit Mod','Library updates'))) AND message=?2 AND mod_id IS ?3 ORDER BY last_seen_at DESC,id DESC LIMIT 1)", params![source, message, mod_id, minor])?;
+        let updated = transaction.execute("UPDATE error_history SET last_seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), occurrences=occurrences+1, minor=MIN(minor,?4) WHERE id=(SELECT id FROM error_history WHERE profile_id=(SELECT id FROM active_profile) AND (source=?1 OR (?3 IS NOT NULL AND mod_id=?3 AND ?1 IN ('Updates','Library','Edit Mod','Library updates') AND source IN ('Updates','Library','Edit Mod','Library updates'))) AND message=?2 AND mod_id IS ?3 ORDER BY last_seen_at DESC,id DESC LIMIT 1)", params![source, message, mod_id, minor])?;
         if updated == 0 {
             transaction.execute(
-                "INSERT INTO error_history (profile_id,source,message,mod_id,minor) VALUES (1,?1,?2,?3,?4)",
+                "INSERT INTO error_history (profile_id,source,message,mod_id,minor) VALUES ((SELECT id FROM active_profile),?1,?2,?3,?4)",
                 params![source, message, mod_id, minor],
             )?;
         }
@@ -95,7 +200,7 @@ impl Catalog {
 
     pub fn errors(&self) -> Result<Vec<ErrorHistoryItem>, CoreError> {
         let connection = self.connect()?;
-        let mut query = connection.prepare("SELECT id,mod_id,source,message,created_at,last_seen_at,occurrences,minor FROM error_history WHERE profile_id=1 ORDER BY last_seen_at DESC,id DESC LIMIT 100")?;
+        let mut query = connection.prepare("SELECT id,mod_id,source,message,created_at,last_seen_at,occurrences,minor FROM error_history WHERE profile_id=(SELECT id FROM active_profile) ORDER BY last_seen_at DESC,id DESC LIMIT 100")?;
         let rows = query.query_map([], |row| {
             Ok(ErrorHistoryItem {
                 id: row.get(0)?,
@@ -112,8 +217,10 @@ impl Catalog {
     }
 
     pub fn clear_errors(&self) -> Result<(), CoreError> {
-        self.connect()?
-            .execute("DELETE FROM error_history WHERE profile_id=1", [])?;
+        self.connect()?.execute(
+            "DELETE FROM error_history WHERE profile_id=(SELECT id FROM active_profile)",
+            [],
+        )?;
         Ok(())
     }
 }
@@ -128,12 +235,13 @@ pub(super) fn versions(
     if exists.is_none() {
         return Err(CoreError::InvalidImport("mod not found".into()));
     }
-    let mut query = connection.prepare("SELECT v.version, COALESCE(d.status, 'staged'), v.imported_at FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY v.imported_at DESC, v.id DESC")?;
+    let mut query = connection.prepare("SELECT v.version, COALESCE(d.status, 'staged'), v.imported_at, COALESCE((SELECT SUM(size_bytes) FROM version_files WHERE version_id=v.id),0) FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 ORDER BY v.imported_at DESC, v.id DESC")?;
     let rows = query.query_map([mod_id], |row| {
         Ok(VersionInfo {
             version: row.get(0)?,
             status: row.get(1)?,
             imported_at: row.get(2)?,
+            size_bytes: row.get(3)?,
         })
     })?;
     rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
@@ -144,7 +252,7 @@ fn history(
     mod_id: Option<&str>,
     limit: i64,
 ) -> Result<Vec<HistoryItem>, CoreError> {
-    let mut query = connection.prepare("SELECT id, mod_id, action, detail, created_at FROM history WHERE profile_id=1 AND action <> 'update_checked' AND (?1 IS NULL OR mod_id=?1) ORDER BY created_at DESC, id DESC LIMIT ?2")?;
+    let mut query = connection.prepare("SELECT id, mod_id, action, detail, created_at FROM history WHERE profile_id=(SELECT id FROM active_profile) AND action <> 'update_checked' AND (?1 IS NULL OR mod_id=?1) ORDER BY created_at DESC, id DESC LIMIT ?2")?;
     let rows = query.query_map(params![mod_id, limit], |row| {
         Ok(HistoryItem {
             id: row.get(0)?,
@@ -163,6 +271,23 @@ mod tests {
     use crate::core::catalog::catalog_path;
 
     #[test]
+    fn rollback_candidates_use_previous_successful_deployments() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(root.path()));
+        let connection = catalog.connect().unwrap();
+        connection.execute_batch("INSERT INTO mods (id,name,source_type) VALUES ('sample','Sample','archive'); INSERT INTO mod_versions (id,mod_id,version,payload_path) VALUES (1,'sample','1','one'),(2,'sample','2','two'); INSERT INTO deployments (profile_id,version_id,status) VALUES (1,2,'enabled'); INSERT INTO history (profile_id,mod_id,action,detail) VALUES (1,'sample','mod_enabled','Enabled sample 1'),(1,'sample','mod_enabled','Enabled sample 2');").unwrap();
+        let candidates = catalog.rollback_candidates(Some("sample".into())).unwrap();
+        assert_eq!(candidates[0].previous, "1");
+        assert_eq!(candidates[0].current, "2");
+        assert!(
+            catalog
+                .rollback_candidates(Some("missing".into()))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn hides_update_checks_from_activity() {
         let root = tempfile::tempdir().unwrap();
         let catalog = Catalog::new(catalog_path(root.path()));
@@ -176,6 +301,32 @@ mod tests {
             .unwrap();
         drop(connection);
         assert_eq!(catalog.history(None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn versions_report_staged_payload_size() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(root.path()));
+        let connection = catalog.connect().unwrap();
+        connection.execute_batch("INSERT INTO mods (id,name,source_type) VALUES ('sample','Sample','folder'); INSERT INTO mod_versions (id,mod_id,version,payload_path) VALUES (1,'sample','1','one'),(2,'sample','2','two'); INSERT INTO version_files (version_id,relative_path,sha256,size_bytes) VALUES (1,'a','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',100),(1,'b','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',200);").unwrap();
+        drop(connection);
+        let versions = catalog.versions("sample".into()).unwrap();
+        assert_eq!(
+            versions
+                .iter()
+                .find(|version| version.version == "1")
+                .unwrap()
+                .size_bytes,
+            300
+        );
+        assert_eq!(
+            versions
+                .iter()
+                .find(|version| version.version == "2")
+                .unwrap()
+                .size_bytes,
+            0
+        );
     }
 
     #[test]

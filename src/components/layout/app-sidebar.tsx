@@ -3,6 +3,7 @@ import {
   Boxes,
   Gauge,
   Play,
+  Search,
   Plus,
   Settings as SettingsIcon,
 } from "lucide-react"
@@ -11,13 +12,14 @@ import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { cn } from "@/lib/utils"
 import { version } from "../../../package.json"
-import type { Settings } from "@/lib/settings"
+import type { DeploymentProfile, Settings } from "@/lib/settings"
 import type { ViewId } from "@/types"
 import { FeedbackSlot } from "@/components/feedback"
 
 const navigation = [
   { id: "dashboard", label: "Dashboard", icon: Gauge },
   { id: "library", label: "Library", icon: Boxes },
+  { id: "discover", label: "Discovery", icon: Search },
   { id: "add-mod", label: "Add Mod", icon: Plus },
   { id: "activity", label: "Activity", icon: Activity },
   { id: "settings", label: "Settings", icon: SettingsIcon },
@@ -38,6 +40,10 @@ type AppSidebarProps = {
   gameAvailable: boolean
   gameRunning: boolean
   launching: boolean
+  deploying: boolean
+  profiles: DeploymentProfile[]
+  switching: boolean
+  onSwitchProfile: (id: number) => void
   onLaunch: () => void
 }
 
@@ -52,6 +58,10 @@ export function AppSidebar({
   gameAvailable,
   gameRunning,
   launching,
+  deploying,
+  profiles,
+  switching,
+  onSwitchProfile,
   onLaunch,
 }: AppSidebarProps) {
   const ready = settings.stagingPath && settings.gamePath
@@ -65,6 +75,7 @@ export function AppSidebar({
         </div>
       </div>
 
+      {profiles.length > 1 && <label className="mt-3 px-3 text-xs text-muted-foreground"><span className="mb-1 block">Deployment profile</span><select aria-label="Deployment profile" value={profiles.find((profile) => profile.active)?.id ?? ""} disabled={switching || deploying} onChange={(event) => onSwitchProfile(Number(event.target.value))} className="h-8 w-full rounded-lg border border-input bg-card px-2 text-xs text-foreground">{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></label>}
       <nav className="mt-7 space-y-1" aria-label="Primary navigation">
         {navigation.map(({ id, label, icon: Icon }) => {
           const isActive = activeView === id
@@ -94,7 +105,7 @@ export function AppSidebar({
       </nav>
 
       <div className="mt-auto px-2">
-        <div className="relative"><FeedbackSlot /><Button variant="outline" className="mb-4 h-16 w-full justify-start gap-3 rounded-xl border-white/7 bg-white/[0.025] px-3 text-sm hover:bg-white/[0.045]" disabled={!gameAvailable || launching || gameRunning} title={gameRunning ? "The game is already running" : gameAvailable ? "Launch GTA VI" : "Configure a game executable in Settings"} onClick={onLaunch}><Play className="size-6 text-theme-accent" />{gameRunning ? "Game Running" : launching ? "Launching..." : "Launch Game"}</Button></div>
+        <div className="relative"><FeedbackSlot /><Button variant="outline" className="mb-4 h-16 w-full justify-start gap-3 rounded-xl border-white/7 bg-white/[0.025] px-3 text-sm hover:bg-white/[0.045]" disabled={!gameAvailable || launching || gameRunning || deploying} aria-label={deploying ? "Launch Game" : undefined} title={deploying ? "Wait for mod deployment to finish before launching" : gameRunning ? "The game is already running" : gameAvailable ? "Launch GTA VI" : "Configure a game executable in Settings"} onClick={onLaunch}><Play className="size-6 text-theme-accent" />{deploying ? "Deploying mods..." : gameRunning ? "Game Running" : launching ? "Launching..." : "Launch Game"}</Button></div>
         <Separator className="mb-4 bg-white/6" />
         <button
           className="w-full rounded-xl border border-white/7 bg-white/[0.025] p-3 text-left transition-colors hover:bg-white/[0.045]"

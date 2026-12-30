@@ -1,5 +1,18 @@
 # Moonpool contributor guide
 
+## Workflow
+
+See [DEVELOPMENT.md](DEVELOPMENT.md) for architecture, commands, tests, and
+release procedures.
+
+## Project rules
+
+Keep the existing project and language conventions unless a change is explicitly
+requested: TypeScript and React files use lowercase kebab-case where
+applicable, React components use PascalCase, Rust modules use snake_case, and
+migrations keep their numbered filenames. Do not rename existing files solely
+to match a general naming preference.
+
 - Keep core operations in `src-tauri/src/core` independent of Tauri; commands
   should adapt typed inputs and outputs while the React UI displays errors.
 - Keep staged versions immutable after import.
@@ -15,6 +28,8 @@
   and screen-reader behavior.
 - Update `README.md` for user-visible behavior, `DEVELOPMENT.md` for
   architecture, `TODO.md` for approved roadmap changes, and `CHANGELOG.md` for
-  release changes.
+  release changes. Put exhaustive user guidance in `docs/mods.md` or
+  `docs/settings.md`, and implementation details in `docs/architecture.md`;
+  keep the entry-point documents linked to those topics.
 - Do not add Copilot as a commit co-author or contributor. Use human author
   attribution.

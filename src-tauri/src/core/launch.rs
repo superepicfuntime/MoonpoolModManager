@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sysinfo::{ProcessesToUpdate, System};
 use url::Url;
@@ -25,6 +25,7 @@ pub struct GameLaunch {
     pub detected: bool,
     pub available: bool,
     pub running: bool,
+    pub deploying: bool,
     pub error: Option<String>,
 }
 
@@ -45,20 +46,10 @@ const GAMES: [&str; 6] = [
 impl Catalog {
     pub fn game_launch(&self) -> Result<GameLaunch, CoreError> {
         let connection = self.connect()?;
-        let saved: Option<String> = connection
-            .query_row(
-                "SELECT value FROM settings WHERE key='game_launch'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let saved = saved
-            .map(|value| serde_json::from_str::<GameLaunchSettings>(&value))
-            .transpose()
-            .map_err(|error| CoreError::Catalog(error.to_string()))?
-            .unwrap_or_default();
+        let id = super::profiles::active_id(&connection)?;
+        let saved = launch_settings(&connection, id)?;
         let game = connection.query_row(
-            "SELECT game_path FROM profile_paths WHERE profile_id=1",
+            "SELECT game_path FROM profile_paths WHERE profile_id=(SELECT id FROM active_profile)",
             [],
             |row| row.get::<_, Option<String>>(0),
         )?;
@@ -76,6 +67,7 @@ impl Catalog {
             configured_target: saved.target,
             available: target.is_some() && error.is_none(),
             running: target.as_deref().is_some_and(game_running),
+            deploying: self.deployment_guard()?.is_none(),
             target,
             arguments: saved.arguments,
             detected,
@@ -84,33 +76,21 @@ impl Catalog {
     }
 
     pub fn save_game_launch(&self, settings: GameLaunchSettings) -> Result<GameLaunch, CoreError> {
-        let (target, extra) = settings
-            .target
-            .as_deref()
-            .map(split_target)
-            .unwrap_or_default();
-        let settings = GameLaunchSettings {
-            target,
-            arguments: format!("{extra} {}", settings.arguments).trim().to_owned(),
-        };
-        parse_arguments(&settings.arguments)?;
-        if let Some(target) = &settings.target {
-            validate_target(target)?;
-        }
-        if settings.target.as_deref().is_some_and(is_steam) && !settings.arguments.is_empty() {
-            return Err(CoreError::InvalidPath {
-                field: "game arguments",
-                message: "Steam launch URLs do not take separate arguments".into(),
-            });
-        }
+        let settings = validate_launch_settings(settings)?;
         let value = serde_json::to_string(&settings)
             .map_err(|error| CoreError::Catalog(error.to_string()))?;
-        self.connect()?.execute("INSERT INTO settings (key,value) VALUES ('game_launch',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [value])?;
+        let connection = self.connect()?;
+        let key = super::profiles::launch_key(super::profiles::active_id(&connection)?);
+        connection.execute("INSERT INTO settings (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, value])?;
         self.game_launch()
     }
 
     pub fn launch_game(&self) -> Result<(), CoreError> {
         let launch = self.game_launch()?;
+        let _deployment = self.deployment_guard()?.ok_or_else(|| CoreError::InvalidPath {
+            field: "game executable",
+            message: "mods are currently being deployed; wait for deployment to finish before launching the game".into(),
+        })?;
         let target = launch.target.ok_or_else(|| CoreError::InvalidPath { field: "game executable", message: "configure a game executable in Settings or select a game folder containing a launcher".into() })?;
         validate_target(&target)?;
         if launch.running {
@@ -174,6 +154,53 @@ impl Catalog {
     }
 }
 
+pub(super) fn launch_settings(
+    connection: &rusqlite::Connection,
+    id: i64,
+) -> Result<GameLaunchSettings, CoreError> {
+    let key = super::profiles::launch_key(id);
+    let saved: Option<String> = connection
+        .query_row("SELECT value FROM settings WHERE key=?1", [&key], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    saved
+        .map(|value| serde_json::from_str::<GameLaunchSettings>(&value))
+        .transpose()
+        .map_err(|error| CoreError::Catalog(error.to_string()))
+        .map(Option::unwrap_or_default)
+}
+
+pub(super) fn validate_launch_settings(
+    settings: GameLaunchSettings,
+) -> Result<GameLaunchSettings, CoreError> {
+    let (target, extra) = settings
+        .target
+        .as_deref()
+        .map(split_target)
+        .unwrap_or_default();
+    let settings = GameLaunchSettings {
+        target,
+        arguments: format!("{extra} {}", settings.arguments).trim().to_owned(),
+    };
+    parse_arguments(&settings.arguments)?;
+    if let Some(target) = &settings.target {
+        validate_target(target)?;
+    }
+    if settings.target.as_deref().is_some_and(is_steam) && !settings.arguments.is_empty() {
+        return Err(CoreError::InvalidPath {
+            field: "game arguments",
+            message: "Steam launch URLs do not take separate arguments".into(),
+        });
+    }
+    Ok(settings)
+}
+
+pub(super) fn detected_launcher(game: Option<&str>) -> Option<String> {
+    game.and_then(detect_launcher)
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
 fn is_steam(target: &str) -> bool {
     target.starts_with("steam://")
 }
@@ -186,21 +213,38 @@ fn game_running(target: &str) -> bool {
     } else {
         Some(Path::new(target))
     };
-    let known = configured.is_none() || configured.is_some_and(is_known_launcher);
-    system.processes().values().any(|process| {
-        if let Some(path) = configured
-            && process.exe().is_some_and(|exe| same_executable(exe, path))
-        {
-            return true;
+    system
+        .processes()
+        .values()
+        .any(|process| running_process_matches(configured, process.name().to_str(), process.exe()))
+}
+
+pub(super) fn runner_for_launcher(path: &Path) -> Option<&'static str> {
+    let name = path.file_name()?.to_str()?;
+    if name.eq_ignore_ascii_case("larp-launcher.exe") {
+        Some("larp.exe")
+    } else if name.eq_ignore_ascii_case("vodka-launcher.exe") {
+        Some("vodka.exe")
+    } else if name.eq_ignore_ascii_case("tequila-launcher.exe") {
+        Some("tequila.exe")
+    } else {
+        None
+    }
+}
+
+fn running_process_matches(target: Option<&Path>, name: Option<&str>, exe: Option<&Path>) -> bool {
+    if let Some(target) = target {
+        if let Some(runner) = runner_for_launcher(target) {
+            let runner_path = target.with_file_name(runner);
+            if exe.is_some_and(|exe| same_executable(exe, &runner_path)) {
+                return true;
+            }
+            return (exe.is_none() || !runner_path.is_file())
+                && name.is_some_and(|name| name.eq_ignore_ascii_case(runner));
         }
-        known
-            && process.name().to_str().is_some_and(|name| {
-                GAMES
-                    .iter()
-                    .chain(&LAUNCHERS)
-                    .any(|known| name.eq_ignore_ascii_case(known))
-            })
-    })
+        return exe.is_some_and(|exe| same_executable(exe, target));
+    }
+    name.is_some_and(|name| GAMES.iter().any(|known| name.eq_ignore_ascii_case(known)))
 }
 
 fn same_executable(left: &Path, right: &Path) -> bool {
@@ -461,6 +505,67 @@ mod tests {
     fn detects_an_already_running_executable() {
         let executable = std::env::current_exe().unwrap();
         assert!(game_running(executable.to_str().unwrap()));
+    }
+
+    #[test]
+    fn known_launchers_only_report_their_corresponding_runner() {
+        let root = tempfile::tempdir().unwrap();
+        for (launcher, runner) in [
+            ("tequila-launcher.exe", "tequila.exe"),
+            ("vodka-launcher.exe", "vodka.exe"),
+            ("larp-launcher.exe", "larp.exe"),
+        ] {
+            let launcher = root.path().join(launcher);
+            let runner = root.path().join(runner);
+            assert!(!running_process_matches(
+                Some(&launcher),
+                launcher.file_name().unwrap().to_str(),
+                Some(&launcher)
+            ));
+            assert!(running_process_matches(
+                Some(&launcher),
+                runner.file_name().unwrap().to_str(),
+                Some(&runner)
+            ));
+            assert!(running_process_matches(
+                Some(&launcher),
+                runner.file_name().unwrap().to_str(),
+                None
+            ));
+            assert!(!running_process_matches(
+                Some(&launcher),
+                Some("unrelated.exe"),
+                None
+            ));
+        }
+        let launcher = root.path().join("tequila-launcher.exe");
+        assert!(!running_process_matches(
+            Some(&launcher),
+            Some("vodka.exe"),
+            Some(&root.path().join("vodka.exe"))
+        ));
+        assert!(!running_process_matches(
+            None,
+            Some("tequila-launcher.exe"),
+            None
+        ));
+        assert!(running_process_matches(None, Some("gta6.exe"), None));
+    }
+
+    #[test]
+    fn blocks_launch_during_deployment_until_the_guard_is_released() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(&root.path().join("data")));
+        catalog.connect().unwrap();
+        assert!(!catalog.game_launch().unwrap().deploying);
+        let guard = catalog.begin_deployment().unwrap();
+        assert!(catalog.game_launch().unwrap().deploying);
+        assert!(catalog.deployment_guard().unwrap().is_none());
+        let error = catalog.launch_game().unwrap_err().to_string();
+        assert!(error.contains("currently being deployed"), "{error}");
+        drop(guard);
+        assert!(!catalog.game_launch().unwrap().deploying);
+        assert!(catalog.deployment_guard().unwrap().is_some());
     }
 
     #[test]

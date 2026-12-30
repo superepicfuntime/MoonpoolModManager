@@ -9,7 +9,23 @@ export type HistoryItem = {
 }
 
 export type DashboardSummary = { mods: number; enabled: number; recent: HistoryItem[] }
-export type VersionInfo = { version: string; status: string; importedAt: string }
+export type VersionInfo = { version: string; status: string; importedAt: string; sizeBytes?: number }
+export type RollbackCandidate = { modId: string; name: string; current: string; previous: string }
+export type RollbackResult = { applied: string[]; failures: string[] }
+export type CleanupUsage = { totalBytes: number; currentBytes: number; oldBytes: number; versions: Array<{ modId: string; name: string; version: string; sizeBytes: number }> }
+
+export function getCleanupUsage(): Promise<CleanupUsage> { return command<CleanupUsage>("cleanup_usage") }
+export function cleanupOldVersions(confirm: boolean): Promise<string[]> { return command<string[]>("cleanup_old_versions", { confirm }) }
+export function cleanupSignificant(usage: CleanupUsage): boolean { return usage.oldBytes >= 1024 ** 3 || (usage.oldBytes >= 100 * 1024 ** 2 && usage.oldBytes >= usage.totalBytes * 0.5) }
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  const units = ["KB", "MB", "GB", "TB"]
+  let value = bytes / 1024
+  let index = 0
+  while (value >= 1024 && index < units.length - 1) { value /= 1024; index++ }
+  return `${value.toLocaleString(undefined, { maximumFractionDigits: 1 })} ${units[index]}`
+}
 export type ErrorHistoryItem = { id: number; modId: string | null; source: string; message: string; createdAt: string; lastSeenAt: string; occurrences: number; minor?: boolean }
 
 export function getHistory(modId: string | null = null): Promise<HistoryItem[]> {
@@ -35,6 +51,9 @@ export function getDashboard(): Promise<DashboardSummary> {
 export function getVersions(modId: string): Promise<VersionInfo[]> {
   return command<VersionInfo[]>("get_versions", { modId })
 }
+
+export function getRollbackCandidates(modId?: string): Promise<RollbackCandidate[]> { return command("rollback_candidates", { modId: modId ?? null }) }
+export function rollbackMods(modId: string | null, confirm: boolean): Promise<RollbackResult> { return command("rollback_mods", { modId, confirm }) }
 
 export function removeVersion(modId: string, version: string, confirm: boolean): Promise<void> {
   return command<void>("remove_version", { modId, version, confirm })

@@ -33,7 +33,8 @@ const COMBINE_REPEAT_ERRORS: &str = include_str!("migrations/022_combine_repeat_
 const REPAIR_OWNERSHIP_PRIORITY: &str =
     include_str!("migrations/023_repair_ownership_priority.sql");
 const OWNERSHIP_SKIP: &str = include_str!("migrations/024_ownership_skip.sql");
-const SCHEMA_VERSION: i64 = 24;
+const DEPLOYMENT_PROFILES: &str = include_str!("migrations/025_deployment_profiles.sql");
+const SCHEMA_VERSION: i64 = 25;
 static MAINTENANCE: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
@@ -84,6 +85,52 @@ impl Catalog {
             .truncate(false)
             .write(true)
             .open(path)?)
+    }
+
+    pub(super) fn deployment_guard(&self) -> Result<Option<File>, CoreError> {
+        let mut path = self.path.clone().into_os_string();
+        path.push(".deployment.lock");
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)?;
+        match lock.try_lock() {
+            Ok(()) => Ok(Some(lock)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    pub(super) fn begin_deployment(&self) -> Result<File, CoreError> {
+        let lock = self.deployment_guard()?;
+        if let Some(lock) = lock {
+            return Ok(lock);
+        }
+
+        let mut path = self.path.clone().into_os_string();
+        path.push(".deployment.lock");
+        let lock = File::options().write(true).open(path)?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
+    pub(super) fn begin_mod_deployment(&self, mod_id: &str) -> Result<File, CoreError> {
+        super::paths::id(mod_id)?;
+        let mut path = self.path.clone().into_os_string();
+        path.push(format!(".deployment-{}.lock", mod_id.to_ascii_lowercase()));
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)?;
+        match lock.try_lock() {
+            Ok(()) => Ok(lock),
+            Err(TryLockError::WouldBlock) => Err(CoreError::Deployment(format!(
+                "{mod_id} is already being deployed; wait for the current deployment to finish"
+            ))),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
     }
 
     fn recover_pending(&self, connection: &Connection) -> Result<(), CoreError> {
@@ -225,6 +272,13 @@ impl Catalog {
                 transaction.execute_batch(OWNERSHIP_SKIP)?;
             }
             transaction.pragma_update(None, "user_version", 24)?;
+        }
+        if version < 25 {
+            transaction.execute_batch(DEPLOYMENT_PROFILES)?;
+            if transaction.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='deployments')", [], |row| row.get::<_, bool>(0))? {
+                transaction.execute("INSERT OR IGNORE INTO profile_selections (profile_id,mod_id,version) SELECT d.profile_id,v.mod_id,v.version FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.status='enabled'", [])?;
+            }
+            transaction.pragma_update(None, "user_version", 25)?;
         }
         transaction.commit()?;
         Ok(())
@@ -394,6 +448,24 @@ pub fn catalog_path(directory: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mod_deployment_lock_rejects_duplicate_mods_without_blocking_other_mods() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(root.path()));
+        catalog.connect().unwrap();
+        let first = catalog.begin_mod_deployment("sample").unwrap();
+        assert!(
+            catalog
+                .begin_mod_deployment("SAMPLE")
+                .unwrap_err()
+                .to_string()
+                .contains("already being deployed")
+        );
+        let other = catalog.begin_mod_deployment("other").unwrap();
+        drop(first);
+        drop(other);
+        assert!(catalog.begin_mod_deployment("sample").is_ok());
+    }
     use rusqlite::OptionalExtension;
 
     #[test]

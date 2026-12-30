@@ -81,6 +81,8 @@ pub struct Release {
     pub assets: Vec<ReleaseAsset>,
     #[serde(default)]
     pub prerelease: bool,
+    #[serde(default)]
+    pub repository: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -223,6 +225,7 @@ impl GithubClient {
             url: release.html_url,
             assets,
             prerelease: release.prerelease,
+            repository: None,
         })
     }
 
@@ -237,7 +240,7 @@ impl GithubClient {
         paths::component(filename)?;
         if !supported(filename) {
             return Err(CoreError::Github(
-                "only .zip, .vmod, .7z and .rar assets can be staged".into(),
+                "only .zip, .vmod, .7z, .rar, .asi and .dll assets can be staged".into(),
             ));
         }
         self.download_file(&repo, asset_id, filename, directory, MAX_DOWNLOAD)
@@ -393,9 +396,15 @@ impl Catalog {
         if super::web_sources::website(&repository) {
             let web = super::web_sources::WebSources::new()?;
             if let Some(git) = web.git_repository(&repository)? {
-                let release = self.check_repository(git, client)?;
-                if release.is_some() {
-                    return Ok(release);
+                match self.check_repository(git.clone(), client) {
+                    Ok(Some(mut release)) => {
+                        release.repository = Some(git);
+                        return Ok(Some(release));
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        log::warn!("could not check linked Git release; trying website: {error}")
+                    }
                 }
             }
             return web.page(&repository).map(Some);
@@ -465,11 +474,24 @@ impl Catalog {
         if mod_disabled(&connection, &mod_id)? {
             return Ok(Vec::new());
         }
-        let version: String = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| row.get(0))?;
+        let version: String = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| row.get(0))?;
         let releases = if super::web_sources::website(&repository) {
             let web = super::web_sources::WebSources::new()?;
             if let Some(git) = web.git_repository(&repository)? {
-                client.releases(&git, include_prereleases)?
+                match client.releases(&git, include_prereleases) {
+                    Ok(releases) if !releases.is_empty() => releases
+                        .into_iter()
+                        .map(|mut release| {
+                            release.repository = Some(git.clone());
+                            release
+                        })
+                        .collect(),
+                    Ok(_) => web.page(&repository).into_iter().collect(),
+                    Err(error) => {
+                        log::warn!("could not list linked Git releases; trying website: {error}");
+                        web.page(&repository).into_iter().collect()
+                    }
+                }
             } else {
                 web.page(&repository).into_iter().collect()
             }
@@ -534,7 +556,7 @@ impl Catalog {
             connection.execute("DELETE FROM update_cache WHERE mod_id=?1", [&mod_id])?;
             connection.execute("DELETE FROM update_checks WHERE mod_id=?1", [&mod_id])?;
         }
-        connection.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES (1, ?1, 'repository_linked', ?2)", params![mod_id, repository.as_deref().unwrap_or("Repository unlinked")])?;
+        connection.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES ((SELECT id FROM active_profile), ?1, 'repository_linked', ?2)", params![mod_id, repository.as_deref().unwrap_or("Repository unlinked")])?;
         Ok(repository)
     }
 
@@ -544,14 +566,15 @@ impl Catalog {
         client: &impl GitProvider,
     ) -> Result<UpdateResult, CoreError> {
         let connection = self.connect()?;
-        let (repository, source) = connection
+        let (repository, source, name) = connection
             .query_row(
-                "SELECT repository,source_url FROM mods WHERE id=?1",
+                "SELECT repository,source_url,name FROM mods WHERE id=?1",
                 [&mod_id],
                 |row| {
                     Ok((
                         row.get::<_, Option<String>>(0)?,
                         row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
                     ))
                 },
             )
@@ -577,6 +600,12 @@ impl Catalog {
             .ok_or_else(|| {
                 CoreError::Github("link a Git repository or enter a mod source URL first".into())
             })?;
+        if related_extension_repository(&name, &repository) {
+            let message = "This linked repository appears to belong to a related extension, not this mod. Verify the source in Edit.";
+            connection.execute("DELETE FROM update_cache WHERE mod_id=?1", [&mod_id])?;
+            Self::record_check(&connection, &mod_id, Some(message))?;
+            return Err(CoreError::Github(message.into()));
+        }
         if mod_disabled(&connection, &mod_id)? {
             connection.execute("DELETE FROM update_cache WHERE mod_id=?1", [&mod_id])?;
             return Ok(UpdateResult {
@@ -585,14 +614,21 @@ impl Catalog {
                 comparison: "none".into(),
             });
         }
-        let version = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| row.get::<_, String>(0))?;
+        let version = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| row.get::<_, String>(0))?;
         let (repository, release) = match if super::web_sources::website(&repository) {
             let web = super::web_sources::WebSources::new();
             web.and_then(|web| {
-                if let Some(git) = web.git_repository(&repository)?
-                    && let Some(release) = client.latest(&git)?
-                {
-                    return Ok((git, Some(release)));
+                if let Some(git) = web.git_repository(&repository)? {
+                    match client.latest(&git) {
+                        Ok(Some(mut release)) => {
+                            release.repository = Some(git.clone());
+                            return Ok((git, Some(release)));
+                        }
+                        Ok(None) => {}
+                        Err(error) => log::warn!(
+                            "could not check linked Git release; trying website: {error}"
+                        ),
+                    }
                 }
                 web.page(&repository)
                     .map(|release| (repository.clone(), Some(release)))
@@ -658,23 +694,30 @@ impl Catalog {
 
     pub fn cached_updates(&self) -> Result<HashMap<String, UpdateResult>, CoreError> {
         let connection = self.connect()?;
-        let mut query = connection.prepare("SELECT c.mod_id, c.repository, c.release_json, c.comparison FROM update_cache c LEFT JOIN mods m ON m.id=c.mod_id WHERE (c.mod_id='vise' AND (m.id IS NULL OR m.repository IS NULL OR m.repository=c.repository)) OR m.repository=c.repository OR m.source_url=c.repository OR (m.source_url IS NOT NULL AND c.repository NOT IN ('letilav0/vise','letilav0/VISE','https://github.com/letilav0/vise','https://github.com/letilav0/VISE'))")?;
+        let mut query = connection.prepare("SELECT c.mod_id, c.repository, c.release_json, c.comparison, m.name FROM update_cache c LEFT JOIN mods m ON m.id=c.mod_id WHERE (c.mod_id='vise' AND (m.id IS NULL OR m.repository IS NULL OR m.repository=c.repository)) OR m.repository=c.repository OR m.source_url=c.repository OR (m.source_url IS NOT NULL AND c.repository NOT IN ('letilav0/vise','letilav0/VISE','https://github.com/letilav0/vise','https://github.com/letilav0/VISE'))")?;
         let rows = query.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
             ))
         })?;
         let mut result = HashMap::new();
         for row in rows {
-            let (id, repository, release, mut comparison) = row?;
+            let (id, repository, release, mut comparison, name) = row?;
+            if name
+                .as_deref()
+                .is_some_and(|name| related_extension_repository(name, &repository))
+            {
+                continue;
+            }
             if mod_disabled(&connection, &id)? {
                 continue;
             }
             let release: Release = serde_json::from_str(&release).map_err(github)?;
-            let version = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&id], |row| row.get::<_, String>(0)).optional()?;
+            let version = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&id], |row| row.get::<_, String>(0)).optional()?;
             if let Some(version) = version {
                 comparison = compare(&version, &release.tag).into();
             }
@@ -733,6 +776,19 @@ impl Catalog {
     ) -> Result<String, CoreError> {
         if super::web_sources::website(&repository) {
             let web = super::web_sources::WebSources::new()?;
+            if repository.contains("gta6mods.site") && asset_id == 0 {
+                let staging = self
+                    .settings()?
+                    .staging_path
+                    .ok_or_else(|| github("choose a staging folder in Settings first"))?;
+                let directory = PathBuf::from(staging).join(".modmanager").join("downloads");
+                super::import::managed_dir(&directory, &[])?;
+                let path = web.gta6mods_download(&repository, &directory)?;
+                return path
+                    .to_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| github("download path cannot be represented"));
+            }
             if asset_id != 0 {
                 let git = web
                     .git_repository(&repository)?
@@ -878,18 +934,31 @@ pub fn compare(current: &str, tag: &str) -> &'static str {
     }
 }
 
-fn mod_disabled(connection: &Connection, mod_id: &str) -> Result<bool, CoreError> {
-    connection.query_row("SELECT EXISTS(SELECT 1 FROM mod_versions v JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 AND d.status='disabled' AND v.id=(SELECT id FROM mod_versions WHERE mod_id=?1 ORDER BY imported_at DESC,id DESC LIMIT 1)) AND NOT EXISTS(SELECT 1 FROM mod_versions v JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 AND d.status='enabled')", [mod_id], |row| row.get(0)).map_err(CoreError::from)
+fn related_extension_repository(name: &str, repository: &str) -> bool {
+    if super::web_sources::website(repository) {
+        return false;
+    }
+    let basename = repository
+        .trim_end_matches('/')
+        .trim_end_matches(".git")
+        .rsplit('/')
+        .next()
+        .unwrap_or_default();
+    super::paths::distinct_mod_extension(name, basename)
 }
 
-fn supported(name: &str) -> bool {
+fn mod_disabled(connection: &Connection, mod_id: &str) -> Result<bool, CoreError> {
+    connection.query_row("SELECT EXISTS(SELECT 1 FROM mod_versions v JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 AND d.status='disabled' AND v.id=(SELECT id FROM mod_versions WHERE mod_id=?1 ORDER BY imported_at DESC,id DESC LIMIT 1)) AND NOT EXISTS(SELECT 1 FROM mod_versions v JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 AND d.status='enabled')", [mod_id], |row| row.get(0)).map_err(CoreError::from)
+}
+
+pub(super) fn supported(name: &str) -> bool {
     matches!(
         Path::new(name)
             .extension()
             .and_then(|ext| ext.to_str())
             .map(str::to_ascii_lowercase)
             .as_deref(),
-        Some("zip" | "vmod" | "7z" | "rar")
+        Some("zip" | "vmod" | "7z" | "rar" | "asi" | "dll")
     )
 }
 
@@ -939,6 +1008,38 @@ fn github(error: impl std::fmt::Display) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_mod_assets_are_supported_alongside_archives() {
+        assert!(supported("mod.ASI"));
+        assert!(supported("mod.dll"));
+        assert!(supported("mod.zip"));
+        assert!(!supported("notes.txt"));
+    }
+
+    #[test]
+    fn rejects_related_extension_repositories_for_base_mods() {
+        assert!(related_extension_repository(
+            "Fair Races",
+            "devilflippy/FairRacesAuto"
+        ));
+        assert!(related_extension_repository(
+            "Fair Races",
+            "https://github.com/devilflippy/FairRacesAuto"
+        ));
+        assert!(!related_extension_repository(
+            "Fair Races Auto",
+            "devilflippy/FairRacesAuto"
+        ));
+        assert!(!related_extension_repository(
+            "Fair Races",
+            "har0x/FairRaces"
+        ));
+        assert!(!related_extension_repository(
+            "Fair Races",
+            "https://libertycity.net/files/gta-6/250733-fair-races.html"
+        ));
+    }
 
     #[test]
     fn validates_repository_urls_and_semver_comparison() {
@@ -1194,6 +1295,7 @@ mod tests {
             url: "https://github.com/letilav0/VISE".into(),
             assets: vec![],
             prerelease: false,
+            repository: None,
         };
         connection.execute("INSERT INTO update_cache (mod_id,repository,release_json,comparison) VALUES ('sample','letilav0/VISE',?1,'newer')", [serde_json::to_string(&release).unwrap()]).unwrap();
         drop(connection);

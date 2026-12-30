@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { stageUpdates } from "../../../src/lib/bulk-update.ts"
+import { releaseAssetSource } from "../../../src/lib/pending-import.ts"
 
 const asset = (id, supported = true) => ({ id, name: `${id}.zip`, supported })
 const target = (id, assets = [asset(1)]) => ({ mod: { id, name: id, version: "1.0.0" }, update: { repository: `owner/${id}`, release: { tag: "v1.1.0", assets } } })
@@ -56,4 +57,49 @@ test("metadata changes require review and absent metadata preserves previous dep
   operations.inspect = async () => ({ token: "token2", version: "1.1.0", files: [], dependencies: [], metadata: null })
   assert.equal(await stageUpdates([target("first")], operations, () => {}), 1)
   assert.deepEqual(staged[0].dependencies, [{ id: "old", range: null }])
+})
+
+test("updates with only existing files stage without review and new files need a decision", async () => {
+  const staged = []
+  const previous = { dependencies: [], exclusions: [], destinations: [{ path: "existing.asi", destination: "plugins/custom.asi" }] }
+  let files = [file("existing.asi", "plugins/existing.asi")]
+  const operations = {
+    download: async () => "archive", inspect: async () => ({ token: "token", files, dependencies: [] }), inspectLoader: async () => { throw new Error("not loader") },
+    decisions: async () => ({ "existing.asi": { destination: "plugins/custom.asi", exclude: false } }), previous: async () => previous,
+    stage: async (request) => { staged.push(request); return { id: request.id, version: request.version } }, discard: async () => {},
+  }
+  assert.equal(await stageUpdates([target("first")], operations, () => {}), 1)
+  assert.equal(staged[0].destinations[0].destination, "plugins/custom.asi")
+  files = [...files, file("new.asi", "plugins/new.asi")]
+  assert.equal(await stageUpdates([target("first")], operations, () => {}), 0)
+  assert.equal(staged.length, 1)
+})
+
+test("post-stage deployment failures preserve a staged update and continue with other mods", async () => {
+  const reports = {}
+  const operations = { download: async () => "archive", inspect: async () => ({ token: "token", files: [], dependencies: [] }), inspectLoader: async () => { throw new Error("not loader") }, decisions: async () => ({}), stage: async (request) => ({ id: request.id, version: request.version }), discard: async () => {} }
+  const count = await stageUpdates([target("first"), target("second")], operations, (id, progress) => { reports[id] = progress }, async (mod) => { if (mod.id === "first") throw new Error("disk full"); return "deployed" })
+  assert.equal(count, 2)
+  assert.equal(reports.first.status, "staged")
+  assert.match(reports.first.detail, /deployment failed: disk full/)
+  assert.equal(reports.second.detail, "Deployed 1.1.0")
+})
+
+test("folder updates reuse known files and route native releases to standalone inspection", async () => {
+  const calls = []
+  const operations = {
+    download: async () => "native.asi", inspect: async () => { throw new Error("wrong inspector") },
+    inspectSource: async (path, source) => { calls.push([path, source]); return { token: "token", files: [file("folder.asi", "plugins/folder.asi")], dependencies: [] } },
+    inspectFolder: async (path) => { calls.push([path, "folder"]); return { token: "token", files: [file("folder.asi", "plugins/folder.asi")], dependencies: [] } },
+    inspectLoader: async () => { throw new Error("not loader") }, decisions: async () => ({}), previous: async () => ({ dependencies: [], exclusions: [], destinations: [{ path: "folder.asi", destination: "plugins/folder.asi" }] }),
+    stage: async (request) => { calls.push([request.version, request.id]); return { id: request.id, version: request.version } }, discard: async () => {}, versions: async () => ["1.0.0"],
+  }
+  const folder = { path: "D:\\mods\\folder", changed: ["folder.asi"], added: [], removed: [], suggestedVersion: "1.0.0-1", error: null }
+  assert.equal(await stageUpdates([{ ...target("folder"), folder }], operations, () => {}), 1)
+  assert.deepEqual(calls.slice(0, 2), [["D:\\mods\\folder", "folder"], ["1.0.0-1", "folder"]])
+  assert.equal(releaseAssetSource("mod.ASI"), "standalone")
+  assert.equal(releaseAssetSource("mod.zip"), "archive")
+  const native = { ...target("native"), update: { repository: "owner/native", release: { tag: "v1.1.0", assets: [{ id: 1, name: "native.asi", supported: true }] } } }
+  assert.equal(await stageUpdates([native], operations, () => {}), 1)
+  assert.deepEqual(calls[2], ["native.asi", "standalone"])
 })

@@ -4,6 +4,7 @@ import { ask } from "@tauri-apps/plugin-dialog"
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
+import { ClearableSelect } from "@/components/ui/clearable-select"
 import { actionLabel, clearErrors, getErrors, getHistory, historyTime, type ErrorHistoryItem, type HistoryItem } from "@/lib/history"
 import { listMods, type CatalogMod } from "@/lib/imports"
 import { errorMessage } from "@/lib/errors"
@@ -77,7 +78,7 @@ export function ActivityView({ revision = 0 }: { revision?: number }) {
     <Card size="sm" className="border-white/7 bg-card/70">
       <CardHeader className="gap-3 border-b border-white/6 pb-2 sm:flex-row sm:items-center sm:justify-between">
         <div><CardTitle className="flex items-center gap-2"><Clock3 className="size-4 text-muted-foreground" />Profile History</CardTitle><CardDescription className="text-xs">Imports, deployments, settings, and rollbacks.</CardDescription></div>
-        <select aria-label="Filter history by mod" value={modId} onChange={(event) => setModId(event.target.value)} className="h-8 rounded-lg border border-input bg-card px-2 text-xs"><option value="">All mods and settings</option>{[...new Set([...mods.map((mod) => mod.id), ...knownIds])].map((id) => <option key={id} value={id}>{mods.find((mod) => mod.id === id)?.name ?? `${id} (removed)`}</option>)}</select>
+        <ClearableSelect aria-label="Filter history by mod" value={modId} onClear={() => setModId("")} clearLabel="Clear history filter" onChange={(event) => setModId(event.target.value)}><option value="">All mods and settings</option>{[...new Set([...mods.map((mod) => mod.id), ...knownIds])].map((id) => <option key={id} value={id}>{mods.find((mod) => mod.id === id)?.name ?? `${id} (removed)`}</option>)}</ClearableSelect>
       </CardHeader>
       <CardContent>
         <div>

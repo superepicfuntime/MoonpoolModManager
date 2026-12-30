@@ -4,7 +4,7 @@
   const clone = (value) => JSON.parse(JSON.stringify(value))
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   const file = (destination, extra = {}) => ({ destination, status: "ready", owner: null, mode: "hard_link", existingHash: null, detail: "Destination is clear.", remove: false, excluded: false, changed: true, ...extra })
-  const mod = (id, name, status, extra = {}) => ({ id, name, version: "1.0.0", source: "archive", status, repository: null, sourceUrl: null, addedAt: "2026-01-01T00:00:00.000Z", loader: false, ...extra })
+  const mod = (id, name, status, extra = {}) => ({ id, name, version: "1.0.0", source: "archive", status, repository: null, sourceUrl: null, addedAt: "2026-01-01T00:00:00.000Z", loader: false, settingsAvailable: id === "active", ...extra })
   const release = { tag: "v1.1.0", name: "1.1.0", url: "https://github.com/owner/active/releases/v1.1.0", prerelease: false, assets: [{ id: 7, name: "active-1.1.0.zip", url: "https://github.com/owner/active/a.zip", size: 1024, supported: true, reason: null }] }
   const callbacks = new Map()
   let callbackId = 0
@@ -34,13 +34,17 @@
     ownership: [],
     inspectionFiles: null,
     editDestinations: {},
+    modSettings: {},
+    configBackups: {},
+    rollbackCandidates: [],
+    modList: [],
     editDependencies: {},
     editExclusions: {},
     versionLists: {},
     inspectionMetadata: null,
     inspectionVersion: "2.0.0",
     loaderVersion: "2.0.0",
-    folders: { folder: { path: "D:\\mods\\folder", changed: ["folder.asi"], added: [], removed: [], suggestedVersion: "1.0.1", error: null } },
+    folders: { folder: { path: "D:\\mods\\folder", version: "1.0.0", changed: ["folder.asi"], added: [], removed: [], suggestedVersion: "1.0.0-1", error: null } },
     staging: { folder: [{ relative: "folder.asi", destination: "plugins/folder.asi", status: "changed", expectedHash: "aaa", currentHash: "bbb" }] },
     updates: { active: { repository: "owner/active", release, comparison: "newer" } },
     checks: {},
@@ -58,6 +62,9 @@
     appUpdate: null,
     appUpdateError: null,
     repositoryRelease: null,
+    configurationResult: { applied: 0, missing: [], deploymentPending: [] },
+    cleanupUsage: { totalBytes: 0, currentBytes: 0, oldBytes: 0, versions: [] },
+    profiles: [{ id: 1, name: "Default", gamePath: "D:\\game", runner: "D:\\game\\larp-launcher.exe", configuredRunner: null, active: true, modCount: 0 }],
     calls: [],
   }
   const find = (id) => state.mods.find((item) => item.id === id)
@@ -65,6 +72,11 @@
 
   const commands = {
     get_settings: () => state.settings,
+    discover_mods: ({ query, page, source }) => ({ mods: query && source !== "Git repositories" ? [{ id: "vise:casino", name: "Diamond Casino", summary: "Casino mod", source: "VISE", url: "https://vise.website/mod/diamond-casino", version: "0.4.0", category: "scripts" }] : [], errors: [], hasMore: Boolean(query && page === 1 && source !== "Git repositories") }),
+    get_profiles: () => state.profiles,
+    save_profile: ({ id, input }) => { const existing = state.profiles.find((item) => item.id === id); if (existing) return Object.assign(existing, { name: input.name, gamePath: input.gamePath, configuredRunner: input.runner ?? null, runner: input.runner ?? existing.runner }); const profile = { id: Math.max(...state.profiles.map((item) => item.id)) + 1, name: input.name, gamePath: input.gamePath ?? "D:\\game", runner: input.runner ?? "D:\\game\\larp-launcher.exe", configuredRunner: input.runner ?? null, active: false, modCount: 0 }; state.profiles.push(profile); return profile },
+    switch_profile: ({ id }) => { state.profiles.forEach((item) => { item.active = item.id === id }); return [] },
+    remove_profile: ({ id }) => { state.profiles = state.profiles.filter((item) => item.id !== id) },
     open_logs: () => null,
     classify_import_path: ({ path }) => { const extension = path.split(/[\\/]/).pop().split(".").pop().toLowerCase(); if (["zip","vmod","7z","rar"].includes(extension)) return "archive"; if (["asi","dll"].includes(extension)) return "standalone"; if (extension === "txt") throw { code: "mock", message: "unsupported drop" }; return "folder" },
     check_app_update: () => state.appUpdate,
@@ -75,9 +87,10 @@
     get_setup_attention: () => false,
     get_strategy: () => state.strategy,
     set_strategy: ({ strategy }) => (state.strategy = strategy),
+    import_configuration: () => state.configurationResult,
     get_exclusions: () => ({ global: state.exclusions, modPatterns: [] }),
     set_exclusions: ({ patterns }) => { state.exclusions = patterns },
-    get_game_launch: () => ({ target: "D:\\game\\larp-launcher.exe", configuredTarget: null, arguments: "", detected: true, available: true, running: false, error: null }),
+    get_game_launch: () => ({ target: "D:\\game\\larp-launcher.exe", configuredTarget: null, arguments: "", detected: true, available: true, running: false, deploying: false, error: null }),
     launch_game: () => null,
     github_auth_status: () => ({ available: true, authenticated: false, login: null, source: null }),
     get_dashboard: () => ({ mods: state.mods.length, enabled: state.mods.filter((item) => item.status === "enabled").length, recent: state.history }),
@@ -92,6 +105,12 @@
     list_mods: () => state.mods,
     open_mod_folder: () => null,
     get_versions: ({ modId }) => versions(modId),
+    rollback_candidates: ({ modId }) => state.rollbackCandidates.filter((item) => !modId || item.modId === modId),
+    rollback_mods: ({ modId }) => ({ applied: state.rollbackCandidates.filter((item) => !modId || item.modId === modId).map((item) => item.modId), failures: [] }),
+    export_mod_list: () => null,
+    import_mod_list: () => state.modList,
+    cleanup_usage: () => state.cleanupUsage,
+    cleanup_old_versions: () => { state.cleanupUsage = { totalBytes: state.cleanupUsage.currentBytes, currentBytes: state.cleanupUsage.currentBytes, oldBytes: 0, versions: [] }; return [] },
     remove_version: ({ modId, version }) => { state.versionLists[modId] = versions(modId).filter((item) => item.version !== version) },
     get_dependency_issues: () => state.issues,
     get_dependencies: ({ modId }) => state.dependencies[modId] ?? [],
@@ -102,7 +121,7 @@
     get_cached_updates: () => state.updates,
     get_update_checks: () => state.checks,
     check_mod_updates: ({ modId }) => { state.checks[modId] = { checkedAt: new Date().toISOString(), error: null }; return state.updates[modId] ?? { repository: "", release: null, comparison: "none" } },
-    list_mod_releases: () => [release],
+    list_mod_releases: ({ modId }) => [state.updates[modId]?.release ?? release],
     check_repository: () => state.repositoryRelease,
     staging_issues: ({ modId }) => state.staging[modId] ?? [],
     reset_staging: ({ modId }) => { const count = state.staging[modId].length; state.staging[modId] = []; return count },
@@ -111,6 +130,14 @@
     disable_mod: ({ modId }) => { find(modId).status = "disabled" },
     remove_mod: ({ modId }) => { state.mods = state.mods.filter((item) => item.id !== modId) },
     mod_edit_data: ({ modId }) => ({ versions: versions(modId), dependencies: state.editDependencies[modId] ?? Object.fromEntries(versions(modId).map((item) => [item.version, []])), exclusions: state.editExclusions[modId] ?? [], strategy: null, destinations: state.editDestinations[modId] ?? { "1.0.0": [{ path: `${modId}.asi`, destination: `plugins/${modId}.asi` }] }, folderPath: find(modId).source === "folder" ? "D:\\mods\\folder" : null }),
+    mod_settings: ({ modId }) => state.modSettings[modId] ?? [],
+    save_mod_setting: ({ save }) => { const item = state.modSettings[save.modId].find((item) => item.path === save.path); return Object.assign(item, { content: save.content, hash: save.content, exists: true }) },
+    reset_mod_setting: ({ reset }) => { const item = state.modSettings[reset.modId].find((item) => item.path === reset.path); if (!reset.confirm) throw { code: "mock", message: "confirmation required" }; return Object.assign(item, { content: item.defaultContent, hash: item.defaultContent, exists: true }) },
+    merge_mod_setting: ({ merge }) => { const item = state.modSettings[merge.modId].find((item) => item.path === merge.path); if (!merge.confirm) throw { code: "mock", message: "confirmation required" }; return Object.assign(item, { content: `${item.content}\n; new option\ncount=2`, hash: "merged", exists: true, mergeAvailable: false }) },
+    preview_mod_setting_merge: () => ({ lines: [{ kind: "context", text: "enabled=false", oldLine: 1, newLine: 1 }, { kind: "added", text: "; new option", oldLine: null, newLine: 2 }, { kind: "added", text: "count=2", oldLine: null, newLine: 3 }], additions: 2, removals: 0 }),
+    mod_setting_backups: ({ modId }) => state.configBackups[modId] ?? [],
+    preview_mod_setting_backup: () => ({ lines: [{ kind: "removed", text: "enabled=false", oldLine: 1, newLine: null }, { kind: "added", text: "enabled=true", oldLine: null, newLine: 1 }], additions: 1, removals: 1 }),
+    restore_mod_setting_backup: ({ request }) => { const item = state.modSettings[request.modId].find((item) => item.path === request.path); if (!request.confirm) throw { code: "mock", message: "confirmation required" }; return Object.assign(item, { content: "enabled=true", hash: "restored", exists: true }) },
     save_mod_edit: ({ edit }) => { Object.assign(find(edit.modId), { id: edit.id, name: edit.name, repository: edit.repository, sourceUrl: edit.sourceUrl }) },
     inspect_import: ({ path, source }) => ({ token: "token", source, originalName: path.split("\\").pop(), sourcePath: path, id: "new-mod", name: "New Mod", version: state.inspectionVersion, loader: false, dependencies: [], metadata: state.inspectionMetadata, files: state.inspectionFiles ?? [
       { path: "plugins/new.asi", destination: "plugins/new.asi", suggestedDestination: null, size: 10, sha256: "a", metadata: false, optional: false, autoExcluded: false, exclusionReason: null },
@@ -122,7 +149,7 @@
     discard_import: () => null,
     set_repository: ({ repository }) => repository,
     save_game_launch: ({ settings }) => settings,
-    stage_import: ({ request }) => { const existing = find(request.id); const next = mod(request.id, request.name, "staged", { version: request.version, loader: request.id === "vise" || Boolean(existing?.loader), sourceUrl: request.sourceUrl ?? existing?.sourceUrl ?? null }); if (existing) Object.assign(existing, next); else state.mods.push(next); delete state.updates[request.id]; return next },
+    stage_import: ({ request }) => { const existing = find(request.id); const next = mod(request.id, request.name, "staged", { version: request.version, loader: request.id === "vise" || Boolean(existing?.loader), source: existing?.source ?? "archive", repository: existing?.repository ?? null, sourceUrl: request.sourceUrl ?? existing?.sourceUrl ?? null }); if (existing) Object.assign(existing, next); else state.mods.push(next); delete state.updates[request.id]; return next },
     "plugin:dialog|message": ({ buttons }) => (state.confirm ? buttons?.OkCancelCustom?.[0] ?? "Yes" : "Cancel"),
     "plugin:dialog|open": () => state.picked,
     "plugin:opener|open_url": () => null,

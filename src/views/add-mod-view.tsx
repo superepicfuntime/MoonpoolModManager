@@ -30,7 +30,8 @@ import { formatDependencies, parseDependencies } from "@/lib/dependencies"
 import { DependencyEditor } from "@/components/lazy-dependency-editor"
 import { Checkbox } from "@/components/ui/checkbox"
 import { clearImportFiles, directoryOverride, importDirectories, importDirectoryState, importFileExcluded, setImportDirectory, visibleImportFile } from "@/lib/import-exclusions"
-import { resolvePendingImport } from "@/lib/pending-import"
+import { releaseAssetSource, resolvePendingImport } from "@/lib/pending-import"
+import { rememberReleaseAsset } from "@/lib/release-selection"
 import { errorMessage } from "@/lib/errors"
 import { ErrorNotice } from "@/components/error-notice"
 import { Notice } from "@/components/notice"
@@ -38,6 +39,8 @@ import { automaticConfig, configFile, isManifest } from "@/lib/config-files"
 import { metadataChanges, type PreviousMetadata } from "@/lib/metadata"
 import { parseExclusions } from "@/lib/exclusions"
 import { modSafetyNotice } from "@/lib/mod-safety"
+import { deployUpdatedMod, updateDeploymentMessage } from "@/lib/update-deployment"
+import { isModDeploying, subscribeModDeployments } from "@/lib/deployment"
 
 type SourceId = SourceKind | "github"
 
@@ -81,9 +84,10 @@ type AddModViewProps = {
   onCatalogChange: () => void
   pendingImport: PendingImport | null
   onPendingConsumed: () => void
+  initialRepository?: string | null
 }
 
-export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, onCatalogChange, pendingImport, onPendingConsumed }: AddModViewProps) {
+export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, onCatalogChange, pendingImport, onPendingConsumed, initialRepository }: AddModViewProps) {
   const [source, setSource] = useState<SourceId>("github")
   const [inspection, setInspection] = useState<Inspection | null>(null)
   const [id, setId] = useState("")
@@ -93,11 +97,14 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
   const [destinations, setDestinations] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [success, setSuccess] = useState<CatalogMod | null>(null)
+  const [success, setSuccess] = useState<{ mod: CatalogMod; state: "staged" | "deploying" | "deployed" } | null>(null)
+  const [deployingMods, setDeployingMods] = useState<ReadonlySet<string>>(new Set())
+  useEffect(() => subscribeModDeployments(setDeployingMods), [])
   const inspectionToken = useRef<string | null>(null)
+  const selectedAsset = useRef<ReleaseAsset | null>(null)
   const pendingRequest = useRef<{ key: string; promise: Promise<Inspection>; active: boolean; discarded: boolean } | null>(null)
   const repositoryRequest = useRef(0)
-  const [repository, setRepositoryValue] = useState("")
+  const [repository, setRepositoryValue] = useState(initialRepository ?? "")
   const [release, setRelease] = useState<Release | null>(null)
   const [linkedRepository, setLinkedRepository] = useState<string | null>(null)
   const [linkedVersion, setLinkedVersion] = useState<string | null>(null)
@@ -245,11 +252,13 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
     }
   }
 
-  async function download(asset: ReleaseAsset) {
+  async function download(asset: ReleaseAsset, explicit = false) {
       setBusy(true)
       try {
-        const path = await downloadGithub(cleanRepositoryInput(repository), asset.id, asset.name)
-        const result = await inspectImport(path, "archive")
+        selectedAsset.current = explicit ? asset : null
+        const input = cleanRepositoryInput(repository)
+        const path = await downloadGithub(release?.repository ?? input, asset.id, asset.name)
+        const result = await inspectImport(path, releaseAssetSource(asset.name))
         inspectionToken.current = result.token
         setInspection(result)
         setUpdatingModId(null)
@@ -258,9 +267,8 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
         setVersion(importVersion(result.version, release?.tag))
         await applyDecisions(result, result.id)
         setError(null)
-        const input = cleanRepositoryInput(repository)
-        setLinkedRepository(isWebSource(input) ? null : input)
-        if (isWebSource(input)) setManualLink(input)
+        setLinkedRepository(release?.repository ?? (isWebSource(input) ? null : input))
+        if (isWebSource(input) && !release?.repository) setManualLink(input)
         setLinkedVersion(release?.tag ?? null)
       } catch (error) {
         setError(errorMessage(error))
@@ -274,6 +282,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
     try {
       await discardImport(inspection.token)
       inspectionToken.current = null
+      selectedAsset.current = null
       setInspection(null)
       setUpdatingModId(null)
       setRepositoryValue("")
@@ -309,13 +318,25 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
         ...(inspection.source !== "folder" && !linkedRepository ? { sourceUrl: manualLink.trim() || null } : {}),
       })
       inspectionToken.current = null
-      setSuccess(result)
+      if (selectedAsset.current) rememberReleaseAsset(result.id, selectedAsset.current)
+      selectedAsset.current = null
+      const previous = updatingModId ? knownMods.find((mod) => mod.id === updatingModId) : undefined
+      const automatic = previous?.status === "enabled"
+      setSuccess({ mod: result, state: automatic ? "deploying" : "staged" })
       setInspection(null)
       setUpdatingModId(null)
+      let deploymentError = false
+      if (automatic) {
+          try {
+            const deployment = await deployUpdatedMod(result.id, result.version, true)
+            if (deployment.deployed) setSuccess({ mod: result, state: "deployed" })
+            if (deployment.conflict) { deploymentError = true; setSuccess({ mod: result, state: "staged" }); setError(updateDeploymentMessage(result.name, result.version, deployment)) }
+          } catch (error) { deploymentError = true; setSuccess({ mod: result, state: "staged" }); setError(`Staged successfully, but deployment failed: ${errorMessage(error)}`) }
+      }
       if (linkedRepository && inspection.source !== "folder") {
         try { await setRepository(result.id, linkedRepository) } catch (error) { setError(`Staged successfully, but the repository could not be linked: ${errorMessage(error)}`) }
       }
-      if (!linkedRepository || inspection.source === "folder") setError(null)
+      if ((!linkedRepository || inspection.source === "folder") && !deploymentError) setError(null)
       onCatalogChange()
       setRepositoryValue("")
       setRelease(null)
@@ -356,7 +377,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       {error && <ErrorNotice source="Add Mod" message={error} onDismiss={() => setError(null)} />}
       {pendingImport && !pendingFailed && <div role="status" className="rounded-xl border border-theme-accent/20 bg-theme-accent/8 px-4 py-3 text-sm text-theme-accent-soft">{pendingImport.source === "folder" ? "Inspecting changed folder files..." : pendingImport.asset ? "Downloading and inspecting the selected update..." : "Inspecting the selected update..."}</div>}
       {pendingFailed && pendingImport && <div className="flex gap-2"><Button variant="outline" onClick={() => { pendingRequest.current = null; setRetry((current) => current + 1) }}>Retry Download & Review</Button><Button variant="ghost" onClick={() => { pendingRequest.current = null; setPendingFailed(false); onPendingConsumed() }}>Cancel</Button></div>}
-      {success && <Notice summary={`Staged ${success.name} ${success.version}.`} message={`Staged ${success.name} ${success.version}. It has not been deployed.`} onDismiss={() => setSuccess(null)}><div className="flex gap-2"><Button variant="outline" onClick={onStaged}>View Library</Button><Button onClick={() => onDeploy(success.id, success.version)}>Deploy</Button></div></Notice>}
+      {success && <Notice persistent={success.state === "deploying"} summary={success.state === "deployed" ? `Deployed ${success.mod.name} ${success.mod.version}.` : success.state === "deploying" ? `Deploying ${success.mod.name} ${success.mod.version} automatically…` : `Staged ${success.mod.name} ${success.mod.version}.`} message={success.state === "deployed" ? `Deployed ${success.mod.name} ${success.mod.version} automatically after updating.` : success.state === "deploying" ? `Staged ${success.mod.name} ${success.mod.version}; deploying automatically now.` : `Staged ${success.mod.name} ${success.mod.version}. It has not been deployed.`} onDismiss={() => setSuccess(null)}><div className="flex gap-2"><Button variant="outline" onClick={onStaged}>View Library</Button>{success.state === "staged" && <Button disabled={deployingMods.has(success.mod.id.toLowerCase())} onClick={() => { if (!isModDeploying(success.mod.id)) onDeploy(success.mod.id, success.mod.version) }}>Deploy</Button>}</div></Notice>}
       <p className="text-xs leading-relaxed text-muted-foreground">{modSafetyNotice}</p>
       {!stagingConfigured && <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.035] px-4 py-3"><p className="text-sm">Choose a staging folder before importing.</p><Button variant="outline" onClick={onSettings}>Open Settings</Button></div>}
       <div className="flex items-center justify-center gap-2">
@@ -409,7 +430,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
             })}
           </div>
 
-          {source === "github" && <div className="mt-5 space-y-4"><label className="block space-y-1 text-xs"><span>Git repository or mod page URL</span><Input value={repository} onChange={(event) => { repositoryRequest.current++; setRepositoryValue(event.target.value); setRelease(null) }} placeholder="owner/repo or https://vise.website/mod/example" /></label>{release && <GithubRelease key={release.url} release={release} busy={busy} onDownload={(asset) => void download(asset)} />}</div>}
+          {source === "github" && <div className="mt-5 space-y-4"><label className="block space-y-1 text-xs"><span>Git repository or mod page URL</span><Input value={repository} onChange={(event) => { repositoryRequest.current++; setRepositoryValue(event.target.value); setRelease(null) }} placeholder="owner/repo or https://vise.website/mod/example" /></label>{release && <GithubRelease key={release.url} release={release} busy={busy} onDownload={(asset, explicit) => void download(asset, explicit)} />}</div>}
 
           {(source !== "github" || !release) && <div className="mt-6 flex items-start gap-3 rounded-xl border border-sky-300/10 bg-sky-300/[0.035] p-4">
             <Info className="mt-0.5 size-4 shrink-0 text-sky-200" />

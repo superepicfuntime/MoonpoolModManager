@@ -5,7 +5,7 @@ import { AppTopbar } from "@/components/layout/app-topbar"
 import { AddModView } from "@/views/add-mod-view"
 import { DashboardView } from "@/views/dashboard-view"
 import { LibraryView, type DeployTarget } from "@/views/library-view"
-import { getGameLaunch, getSettings, getSetupAttention, launchGame, saveGameLaunch, saveSettings, type GameLaunch, type GameLaunchSettings, type Settings } from "@/lib/settings"
+import { getGameLaunch, getProfiles, getSettings, getSetupAttention, launchGame, saveGameLaunch, saveSettings, switchProfile, type DeploymentProfile, type GameLaunch, type GameLaunchSettings, type Settings } from "@/lib/settings"
 import type { PendingImport, ViewId } from "@/types"
 import { classifyImportPath, folderHasChanges, getFolderUpdates, listMods, type FolderUpdate } from "@/lib/imports"
 import { checkModUpdates, getCachedUpdates, getUpdateChecks, unsupportedUpdate, type UpdateCheck, type UpdateResult } from "@/lib/github"
@@ -18,16 +18,21 @@ import { ErrorNotice } from "@/components/error-notice"
 import { useImportDrop } from "@/lib/use-import-drop"
 import { FeedbackHost } from "@/components/feedback"
 import { getErrors, type ErrorHistoryItem } from "@/lib/history"
+import { cleanupOldVersions, cleanupSignificant, getCleanupUsage } from "@/lib/history"
 import { latestError, readErrorCursor, unreadErrors } from "@/lib/error-attention"
 import { ask } from "@tauri-apps/plugin-dialog"
+import { getOwnershipConflicts, isDeploymentActive, subscribeDeploymentActivity } from "@/lib/deployment"
+import { getDependencyIssues } from "@/lib/dependencies"
 
 const ActivityView = lazy(() => import("@/views/activity-view").then((module) => ({ default: module.ActivityView })))
 const SetupWizard = lazy(() => import("@/components/setup-wizard").then((module) => ({ default: module.SetupWizard })))
 const SettingsView = lazy(() => import("@/views/settings-view").then((module) => ({ default: module.SettingsView })))
+const DiscoverView = lazy(() => import("@/views/discover-view").then((module) => ({ default: module.DiscoverView })))
 
 function App() {
   const appUpdate = useAppUpdate()
   const [activeView, setActiveView] = useState<ViewId>("dashboard")
+  const [navigationHistory, setNavigationHistory] = useState<{ back: ViewId[]; forward: ViewId[] }>({ back: [], forward: [] })
   const [visited, setVisited] = useState<Set<ViewId>>(() => new Set(["dashboard"]))
   const [catalogRevision, setCatalogRevision] = useState(0)
   const [libraryRevision, setLibraryRevision] = useState(0)
@@ -38,11 +43,14 @@ function App() {
   const [error, setError] = useState<string | null>(null)
   const [folderError, setFolderError] = useState<string | null>(null)
   const [pendingImport, setPendingImport] = useState<PendingImport | null>(null)
+  const [settingsSection, setSettingsSection] = useState<{ id: string; request: number } | null>(null)
+  const [discoveryUrl, setDiscoveryUrl] = useState<string | null>(null)
   const [wizard, setWizard] = useState(false)
   const [updates, setUpdates] = useState<Record<string, UpdateResult>>({})
   const [updateChecks, setUpdateChecks] = useState<Record<string, UpdateCheck>>({})
   const [folderChanges, setFolderChanges] = useState<Record<string, FolderUpdate>>({})
-  const folderUpdateCount = Object.entries(folderChanges).filter(([id, change]) => folderHasChanges(change) && (!updates[id] || !["newer","manual"].includes(updates[id].comparison))).length
+  const [catalogVersions, setCatalogVersions] = useState<Record<string, string>>({})
+  const folderUpdateCount = Object.entries(folderChanges).filter(([id, change]) => folderHasChanges(change, catalogVersions[id]) && (!updates[id] || !["newer","manual"].includes(updates[id].comparison))).length
   const [checkingUpdates, setCheckingUpdates] = useState(false)
   const [updateError, setUpdateError] = useState<string | null>(null)
   const [pendingDeployments, setPendingDeployments] = useState(0)
@@ -50,6 +58,9 @@ function App() {
   const [setupAttention, setSetupAttention] = useState(false)
   const [gameLaunch, setGameLaunch] = useState<GameLaunch | null>(null)
   const [launching, setLaunching] = useState(false)
+  const [deploying, setDeploying] = useState(false)
+  const [profiles, setProfiles] = useState<DeploymentProfile[]>([])
+  const [switching, setSwitching] = useState(false)
   const [deployTarget, setDeployTarget] = useState<DeployTarget | null>(null)
   const [newErrors, setNewErrors] = useState(0)
   const errors = useRef<ErrorHistoryItem[]>([])
@@ -68,10 +79,51 @@ function App() {
   const navigate = useCallback((view: ViewId) => {
     activeViewRef.current = view
     if (view !== activeView) window.dispatchEvent(new Event("moonpool:navigate"))
+    if (view !== activeView) setNavigationHistory((history) => ({ back: [...history.back, activeView], forward: [] }))
     if (view === "activity") markErrorsSeen(errors.current)
     setActiveView(view)
     setVisited((current) => current.has(view) ? current : new Set([...current, view]))
   }, [activeView, markErrorsSeen])
+
+  const openSettings = useCallback((id: string) => {
+    setSettingsSection((current) => ({ id, request: (current?.request ?? 0) + 1 }))
+    navigate("settings")
+  }, [navigate])
+
+  const goBack = useCallback(() => {
+    if (!navigationHistory.back.length) return
+    const previous = navigationHistory.back[navigationHistory.back.length - 1]
+    setNavigationHistory({ back: navigationHistory.back.slice(0, -1), forward: [activeView, ...navigationHistory.forward] })
+    activeViewRef.current = previous
+    window.dispatchEvent(new Event("moonpool:navigate"))
+    if (previous === "activity") markErrorsSeen(errors.current)
+    setActiveView(previous)
+  }, [activeView, navigationHistory, markErrorsSeen])
+
+  const goForward = useCallback(() => {
+    if (!navigationHistory.forward.length) return
+    const next = navigationHistory.forward[0]
+    setNavigationHistory({ back: [...navigationHistory.back, activeView], forward: navigationHistory.forward.slice(1) })
+    activeViewRef.current = next
+    window.dispatchEvent(new Event("moonpool:navigate"))
+    if (next === "activity") markErrorsSeen(errors.current)
+    setActiveView(next)
+  }, [activeView, navigationHistory, markErrorsSeen])
+
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || (event.target instanceof HTMLElement && (event.target.isContentEditable || ["INPUT","TEXTAREA","SELECT"].includes(event.target.tagName)))) return
+      if (event.key === "BrowserBack") { event.preventDefault(); goBack() }
+      if (event.key === "BrowserForward") { event.preventDefault(); goForward() }
+    }
+    const mouse = (event: MouseEvent) => {
+      if (event.button === 3) { event.preventDefault(); goBack() }
+      if (event.button === 4) { event.preventDefault(); goForward() }
+    }
+    window.addEventListener("keydown", shortcut)
+    window.addEventListener("auxclick", mouse)
+    return () => { window.removeEventListener("keydown", shortcut); window.removeEventListener("auxclick", mouse) }
+  }, [goBack, goForward])
 
   useEffect(() => {
     let active = true
@@ -118,7 +170,7 @@ function App() {
   }, [])
 
   useEffect(() => {
-    Promise.all([getCachedUpdates(), listMods()]).then(([cached, mods]) => { setUpdates((current) => ({ ...cached, ...current })); setLoaderId(mods.find((mod) => mod.loader || mod.id === "vise")?.id ?? "vise"); setPendingDeployments(mods.filter((mod) => mod.status === "staged").length) }).catch((error: unknown) => setUpdateError(errorMessage(error)))
+    Promise.all([getCachedUpdates(), listMods()]).then(([cached, mods]) => { setUpdates((current) => ({ ...cached, ...current })); setCatalogVersions(Object.fromEntries(mods.map((mod) => [mod.id, mod.version]))); setLoaderId(mods.find((mod) => mod.loader || mod.id === "vise")?.id ?? "vise"); setPendingDeployments(mods.filter((mod) => mod.status === "staged").length) }).catch((error: unknown) => setUpdateError(errorMessage(error)))
   }, [])
 
   const refreshFolders = useMemo(() => coalesce(async () => {
@@ -146,15 +198,60 @@ function App() {
     return () => { active = false; window.clearInterval(timer) }
   }, [settings.gamePath])
 
+  useEffect(() => subscribeDeploymentActivity(setDeploying), [])
+
+  useEffect(() => {
+    let active = true
+    const refresh = () => {
+      if (localStorage.getItem("modmanager.cleanup-automatic") !== "true") return
+      getCleanupUsage().then(async (usage) => {
+        if (!active || !cleanupSignificant(usage)) return
+        const failures = await cleanupOldVersions(true)
+        if (active && failures.length) setError(failures.join("; "))
+        if (active && failures.length < usage.versions.length) setCatalogRevision((current) => current + 1)
+      }).catch((failure: unknown) => { if (active) setError(errorMessage(failure)) })
+    }
+    refresh()
+    window.addEventListener("moonpool:cleanup-settings", refresh)
+    return () => { active = false; window.removeEventListener("moonpool:cleanup-settings", refresh) }
+  }, [catalogRevision])
+
+  const refreshProfiles = useCallback(async () => {
+    try {
+      const [items, settings, launch] = await Promise.all([getProfiles(), getSettings(), getGameLaunch()])
+      setProfiles(items); setSettings(settings); setGameLaunch(launch)
+    } catch (error) { setError(errorMessage(error)) }
+  }, [])
+  useEffect(() => { void refreshProfiles() }, [refreshProfiles])
+
+  async function changeProfile(id: number) {
+    const profile = profiles.find((item) => item.id === id)
+    if (!profile || profile.active || switching || deploying) return
+    try {
+      if (!await ask(`Switch to ${profile.name}? Profiles sharing the same runner or game folder will disable the current profile's mods before deploying this profile's saved selections.`, { title: "Switch deployment profile?", kind: "warning", okLabel: "Switch profile", cancelLabel: "Cancel" })) return
+      setSwitching(true)
+      const missing = await switchProfile(id, true)
+      setSettings(await getSettings())
+      setGameLaunch(await getGameLaunch())
+      await refreshProfiles()
+      await refreshCatalogUpdates()
+      if (missing.length) setError(`Profile switched; missing staged versions: ${missing.join(", ")}. Re-import them manually.`)
+      else setError(null)
+    } catch (error) { setError(errorMessage(error)); await refreshProfiles() }
+    finally { setSwitching(false) }
+  }
+
   const refreshUpdates = useCallback(async () => {
     setCheckingUpdates(true)
     setUpdateError(null)
     try {
       const mods = await listMods()
+      setCatalogVersions(Object.fromEntries(mods.map((mod) => [mod.id, mod.version])))
       void refreshFolders()
       const loader = mods.find((mod) => mod.loader || mod.id === "vise")
       setLoaderId(loader?.id ?? "vise")
       setPendingDeployments(mods.filter((mod) => mod.status === "staged").length)
+      void refreshProfiles()
       const linked = mods.filter((mod) => (mod.repository || mod.sourceUrl || mod.loader || mod.id === "vise") && mod.status !== "disabled")
       const result: Record<string, UpdateResult> = {}
       await Promise.allSettled(linked.map(async (mod) => {
@@ -184,6 +281,7 @@ function App() {
     if (source === "external") setLibraryRevision((current) => current + 1)
     try {
       const [cached, mods] = await Promise.all([getCachedUpdates(), listMods()])
+      setCatalogVersions(Object.fromEntries(mods.map((mod) => [mod.id, mod.version])))
       setUpdates(cached)
       void refreshUpdateChecks()
       void refreshFolders()
@@ -225,10 +323,19 @@ function App() {
   }
 
   async function startGame() {
+    if (isDeploymentActive() || deploying || gameLaunch?.deploying) { setError("Mods are currently being deployed. Wait for deployment to finish before launching the game."); return }
     setLaunching(true)
     try {
-      const staged = (await listMods()).filter((mod) => mod.status === "staged")
+      const mods = await listMods()
+      const staged = mods.filter((mod) => mod.status === "staged")
       if (staged.length && !await ask(`${staged.length} mod${staged.length === 1 ? " is" : "s are"} staged but not deployed: ${staged.map((mod) => mod.name).join(", ")}. Launch anyway?`, { title: "Launch with undeployed mods?", kind: "warning", okLabel: "Launch anyway", cancelLabel: "Cancel" })) return
+      const enabled = new Set(mods.filter((mod) => mod.status === "enabled").map((mod) => mod.id))
+      const [dependencies, conflicts] = await Promise.all([getDependencyIssues(), getOwnershipConflicts()])
+      const warnings = Object.entries(dependencies).filter(([id, issues]) => enabled.has(id) && issues.length).map(([id, issues]) => `${mods.find((mod) => mod.id === id)?.name ?? id}: ${issues.length} dependency issue(s)`)
+      const unresolved = conflicts.filter((conflict) => !conflict.resolved && (conflict.owner && enabled.has(conflict.owner.modId) || conflict.claimants.some((claim) => enabled.has(claim.modId) && !conflict.resolvedClaimants?.includes(claim.modId))))
+      if (unresolved.length) warnings.push(`${unresolved.length} unresolved ownership conflict(s)`)
+      if (warnings.length && !await ask(`Deployed mods have issues: ${warnings.join("; ")}. Launch anyway?`, { title: "Launch with mod issues?", kind: "warning", okLabel: "Launch anyway", cancelLabel: "Cancel" })) return
+      if (isDeploymentActive()) { setError("Mods are currently being deployed. Wait for deployment to finish before launching the game."); return }
       await launchGame(); setGameLaunch(await getGameLaunch()); setError(null)
     } catch (error) { setError(errorMessage(error)) } finally { setLaunching(false) }
   }
@@ -236,22 +343,23 @@ function App() {
   return (
     <FeedbackHost slot><div className="dark min-h-screen bg-background text-foreground" {...importDrop.handlers}>
       <div className="grid min-h-screen grid-cols-[248px_minmax(0,1fr)]">
-        <AppSidebar activeView={activeView} onNavigate={navigate} settings={settings} updateCount={Object.values(updates).filter((update) => update.comparison === "newer" || update.comparison === "manual").length + folderUpdateCount} checkingUpdates={checkingUpdates} pendingDeployments={pendingDeployments} newErrors={newErrors} gameAvailable={Boolean(gameLaunch?.available)} gameRunning={Boolean(gameLaunch?.running)} launching={launching} onLaunch={() => void startGame()} />
+        <AppSidebar activeView={activeView} onNavigate={navigate} settings={settings} updateCount={Object.values(updates).filter((update) => update.comparison === "newer" || update.comparison === "manual").length + folderUpdateCount} checkingUpdates={checkingUpdates} pendingDeployments={pendingDeployments} newErrors={newErrors} gameAvailable={Boolean(gameLaunch?.available)} gameRunning={Boolean(gameLaunch?.running)} launching={launching} deploying={deploying || Boolean(gameLaunch?.deploying)} profiles={profiles} switching={switching} onSwitchProfile={(id) => void changeProfile(id)} onLaunch={() => void startGame()} />
         <div className="min-w-0 bg-[radial-gradient(circle_at_top_right,color-mix(in_oklch,var(--theme-accent)_4%,transparent),transparent_28rem)]">
-          <AppTopbar activeView={activeView} onNavigate={navigate} onSearch={() => { navigate("library"); setLibrarySearchRequest((current) => current + 1) }} />
+          <AppTopbar activeView={activeView} onNavigate={navigate} canGoBack={navigationHistory.back.length > 0} canGoForward={navigationHistory.forward.length > 0} onBack={goBack} onForward={goForward} onSearch={() => { navigate("library"); setLibrarySearchRequest((current) => current + 1) }} />
           <main className="mx-auto max-w-[1500px] px-8 pb-10 pt-7">
             {activeView !== "settings" && <div className="mb-6 empty:hidden"><AppUpdateCard state={appUpdate} /></div>}
             {error && !wizard && !(activeView === "settings" && folderError) && (
               <ErrorNotice source={activeView === "settings" ? "Settings" : "Application"} message={error} onDismiss={() => { setError(null); setFolderError(null) }} className="mb-6" />
             )}
             {visited.has("dashboard") && (
-              <div hidden={activeView !== "dashboard"}><DashboardView onNavigate={navigate} settings={settings} setupAttention={setupAttention} viseUpdate={["newer","manual"].includes(updates[loaderId]?.comparison ?? "")} viseVersion={updates[loaderId]?.release?.tag ?? null} updateCount={Object.values(updates).filter((update) => update.comparison === "newer" || update.comparison === "manual").length + folderUpdateCount} checkingUpdates={checkingUpdates} updateError={updateError} updateChecks={updateChecks} onCheckUpdates={() => { void refreshUpdates(); void appUpdate.check() }} onUpdateChecks={() => void refreshUpdateChecks()} onCatalogChange={() => void refreshCatalogUpdates()} loading={loading} revision={catalogRevision} /></div>
+              <div hidden={activeView !== "dashboard"}><DashboardView onNavigate={navigate} onSettingsSection={openSettings} settings={settings} setupAttention={setupAttention} viseUpdate={["newer","manual"].includes(updates[loaderId]?.comparison ?? "")} viseVersion={updates[loaderId]?.release?.tag ?? null} updateCount={Object.values(updates).filter((update) => update.comparison === "newer" || update.comparison === "manual").length + folderUpdateCount} checkingUpdates={checkingUpdates} updateError={updateError} updateChecks={updateChecks} onCheckUpdates={() => { void refreshUpdates(); void appUpdate.check() }} onUpdateChecks={() => void refreshUpdateChecks()} onCatalogChange={() => void refreshCatalogUpdates()} loading={loading} revision={catalogRevision} /></div>
             )}
             {visited.has("library") && <div hidden={activeView !== "library"}><LibraryView onOpenImport={(pending) => { setPendingImport(pending); navigate("add-mod") }} updates={updates} updateChecks={updateChecks} folderChanges={folderChanges} onFolderChanges={setFolderChanges} onUpdatesChecked={(results) => { setUpdates((current) => ({ ...current, ...results })); void refreshUpdateChecks() }} onUpdateChecks={() => void refreshUpdateChecks()} onCheckAppUpdates={() => void appUpdate.check()} onCatalogChange={() => void refreshCatalogUpdates("library")} revision={libraryRevision} searchRequest={librarySearchRequest} deployTarget={deployTarget} /></div>}
-            {activeView === "add-mod" && <AddModView stagingConfigured={Boolean(settings.stagingPath)} onSettings={() => navigate("settings")} onStaged={() => navigate("library")} onDeploy={(modId, version) => { navigate("library"); setDeployTarget((current) => ({ modId, version, request: (current?.request ?? 0) + 1 })) }} onCatalogChange={() => void refreshCatalogUpdates("external")} pendingImport={pendingImport} onPendingConsumed={consumePending} />}
+            {activeView === "add-mod" && <AddModView key={discoveryUrl ?? "add"} initialRepository={discoveryUrl} stagingConfigured={Boolean(settings.stagingPath)} onSettings={() => openSettings("settings-folders")} onStaged={() => navigate("library")} onDeploy={(modId, version) => { navigate("library"); setDeployTarget((current) => ({ modId, version, request: (current?.request ?? 0) + 1 })) }} onCatalogChange={() => void refreshCatalogUpdates("external")} pendingImport={pendingImport} onPendingConsumed={consumePending} />}
+            {visited.has("discover") && <div hidden={activeView !== "discover"}><Suspense fallback={<p role="status" className="text-sm text-muted-foreground">Loading discovery...</p>}><DiscoverView onImport={(url) => { setDiscoveryUrl(url); navigate("add-mod") }} /></Suspense></div>}
             {visited.has("activity") && <div hidden={activeView !== "activity"}><Suspense fallback={<p role="status" className="text-sm text-muted-foreground">Loading activity...</p>}><ActivityView revision={catalogRevision} /></Suspense></div>}
             {visited.has("settings") && (
-              <div hidden={activeView !== "settings"}><Suspense fallback={<p role="status" className="text-sm text-muted-foreground">Loading settings...</p>}><SettingsView settings={settings} onSave={persistSettings} folderError={wizard ? null : folderError} onDismissFolderError={() => { setFolderError(null); setError(null) }} saving={saving} loading={loading} onOpenWizard={() => setWizard(true)} gameLaunch={gameLaunch} onSaveGameLaunch={persistGameLaunch} onCatalogChange={() => void refreshCatalogUpdates()} onUpdateChecks={() => void refreshUpdateChecks()} revision={catalogRevision} appUpdate={appUpdate} /></Suspense></div>
+              <div hidden={activeView !== "settings"}><Suspense fallback={<p role="status" className="text-sm text-muted-foreground">Loading settings...</p>}><SettingsView settings={settings} onSave={persistSettings} folderError={wizard ? null : folderError} onDismissFolderError={() => { setFolderError(null); setError(null) }} saving={saving} loading={loading} onOpenWizard={() => setWizard(true)} gameLaunch={gameLaunch} onSaveGameLaunch={persistGameLaunch} onCatalogChange={() => void refreshCatalogUpdates()} onUpdateChecks={() => void refreshUpdateChecks()} revision={catalogRevision} appUpdate={appUpdate} profiles={profiles} onProfilesChange={() => void refreshProfiles()} onSwitchProfile={(id) => void changeProfile(id)} switching={switching} section={settingsSection} /></Suspense></div>
             )}
           </main>
         </div>

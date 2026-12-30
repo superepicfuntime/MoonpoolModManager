@@ -155,6 +155,8 @@ pub struct CatalogMod {
     pub added_at: String,
     #[serde(default)]
     pub loader: bool,
+    #[serde(default)]
+    pub settings_available: Option<bool>,
 }
 
 #[derive(Default)]
@@ -351,6 +353,15 @@ impl Catalog {
                 read_metadata(&payload, &files)?
             };
             let metadata_fields = metadata.fields();
+            let asi_mods = !loader
+                && metadata.package.is_none()
+                && files.iter().any(|file| {
+                    file.path.to_ascii_lowercase().ends_with(".asi")
+                        && paths::asi_mod_destination(&file.path).is_some()
+                })
+                && !files
+                    .iter()
+                    .any(|file| file.path.to_ascii_lowercase().ends_with(".dll"));
             let generic_folder =
                 source == SourceKind::Folder && generic_folder_name(&original_name);
             let inferred_id = if loader {
@@ -399,6 +410,13 @@ impl Catalog {
                                     let path = file.path.strip_prefix(prefix).unwrap_or(&file.path);
                                     if prefix.is_empty() || file.path.starts_with(prefix) {
                                         Some(format!("packages/{id}/{path}"))
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .or_else(|| {
+                                    if asi_mods {
+                                        paths::asi_mod_destination(&file.path)
                                     } else {
                                         None
                                     }
@@ -920,7 +938,7 @@ impl Catalog {
             [&request.id],
             |row| row.get::<_, String>(0),
         )?;
-        transaction.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES (1, ?1, 'mod_staged', ?2)", params![request.id, format!("Staged {} {}", request.name, request.version)])?;
+        transaction.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES ((SELECT id FROM active_profile), ?1, 'mod_staged', ?2)", params![request.id, format!("Staged {} {}", request.name, request.version)])?;
         let temporary_path = temporary.keep();
         if let Err(error) = fs::rename(&temporary_path, &version_path) {
             remove_managed(&temporary_path)
@@ -954,6 +972,12 @@ impl Catalog {
             source_url: saved_url,
             added_at,
             loader,
+            settings_available: Some(request.destinations.iter().any(|file| {
+                !file.exclude
+                    && file.destination.as_deref().is_some_and(|destination| {
+                        paths::config_for(destination, file.config_override)
+                    })
+            })),
         })
     }
 
@@ -965,7 +989,7 @@ impl Catalog {
     pub(super) fn list_mods_connection(
         connection: &rusqlite::Connection,
     ) -> Result<Vec<CatalogMod>, CoreError> {
-        let mut query = connection.prepare("WITH latest AS (SELECT id, mod_id, version, ROW_NUMBER() OVER (PARTITION BY mod_id ORDER BY imported_at DESC, id DESC) AS rank FROM mod_versions), active AS (SELECT v.mod_id, v.version FROM mod_versions v JOIN deployments d ON d.version_id=v.id WHERE d.profile_id=1 AND d.status='enabled') SELECT m.id, m.name, COALESCE(CASE WHEN EXISTS (SELECT 1 FROM deployments d WHERE d.version_id=l.id AND d.profile_id=1 AND d.status='disabled') THEN a.version END,l.version), m.source_type, CASE WHEN a.version IS NOT NULL AND (a.version=l.version OR EXISTS (SELECT 1 FROM deployments d WHERE d.version_id=l.id AND d.profile_id=1 AND d.status='disabled')) THEN 'enabled' WHEN EXISTS (SELECT 1 FROM deployments d WHERE d.version_id=l.id AND d.profile_id=1 AND d.status='disabled') THEN 'disabled' ELSE 'staged' END, m.repository, (SELECT MIN(imported_at) FROM mod_versions WHERE mod_id=m.id), m.source_url, m.loader FROM mods m JOIN latest l ON l.mod_id=m.id AND l.rank=1 LEFT JOIN active a ON a.mod_id=m.id ORDER BY m.name COLLATE NOCASE")?;
+        let mut query = connection.prepare("WITH latest AS (SELECT id, mod_id, version, ROW_NUMBER() OVER (PARTITION BY mod_id ORDER BY imported_at DESC, id DESC) AS rank FROM mod_versions), active AS (SELECT v.mod_id, v.version FROM mod_versions v JOIN deployments d ON d.version_id=v.id WHERE d.profile_id=(SELECT id FROM active_profile) AND d.status='enabled') SELECT m.id, m.name, COALESCE(CASE WHEN EXISTS (SELECT 1 FROM deployments d WHERE d.version_id=l.id AND d.profile_id=(SELECT id FROM active_profile) AND d.status='disabled') THEN a.version END,l.version), m.source_type, CASE WHEN a.version IS NOT NULL AND (a.version=l.version OR EXISTS (SELECT 1 FROM deployments d WHERE d.version_id=l.id AND d.profile_id=(SELECT id FROM active_profile) AND d.status='disabled')) THEN 'enabled' WHEN EXISTS (SELECT 1 FROM deployments d WHERE d.version_id=l.id AND d.profile_id=(SELECT id FROM active_profile) AND d.status='disabled') THEN 'disabled' ELSE 'staged' END, m.repository, (SELECT MIN(imported_at) FROM mod_versions WHERE mod_id=m.id), m.source_url, m.loader FROM mods m JOIN latest l ON l.mod_id=m.id AND l.rank=1 LEFT JOIN active a ON a.mod_id=m.id ORDER BY m.name COLLATE NOCASE")?;
         let rows = query.query_map([], |row| {
             Ok(CatalogMod {
                 id: row.get(0)?,
@@ -977,9 +1001,21 @@ impl Catalog {
                 added_at: row.get(6)?,
                 source_url: row.get(7)?,
                 loader: row.get(8)?,
+                settings_available: None,
             })
         })?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+        let mut mods = rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(CoreError::from)?;
+        for mod_item in &mut mods {
+            mod_item.settings_available = super::mod_settings::settings_available(
+                connection,
+                &mod_item.id,
+                &mod_item.version,
+                mod_item.status == "enabled",
+            )?;
+        }
+        Ok(mods)
     }
 
     pub fn import_decisions(
@@ -989,7 +1025,7 @@ impl Catalog {
     ) -> Result<HashMap<String, ImportDecision>, CoreError> {
         paths::id(&mod_id)?;
         let connection = self.connect()?;
-        let mut versions = connection.prepare("SELECT v.id FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='enabled' THEN 0 ELSE 1 END, v.imported_at DESC, v.id DESC")?;
+        let mut versions = connection.prepare("SELECT v.id FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='enabled' THEN 0 ELSE 1 END, v.imported_at DESC, v.id DESC")?;
         let version_ids = versions
             .query_map([&mod_id], |row| row.get::<_, i64>(0))?
             .collect::<Result<Vec<_>, _>>()?;
@@ -2231,6 +2267,112 @@ mod tests {
             catalog
                 .stage_import(request(&inspection, "sample", "Sample", "1.0.0"))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn asi_mods_move_with_assets_but_dll_packages_keep_their_layout() {
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("sounds.zip");
+        archive(
+            &source,
+            &[
+                ("mods/sounds.asi", b"asi"),
+                ("mods/audio/shot.wav", b"audio"),
+                ("mods/config.ini", b"config"),
+            ],
+        );
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Archive)
+            .unwrap();
+        assert_eq!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path.ends_with("sounds.asi"))
+                .unwrap()
+                .destination
+                .as_deref(),
+            Some("plugins/sounds.asi")
+        );
+        assert_eq!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path.ends_with("shot.wav"))
+                .unwrap()
+                .destination
+                .as_deref(),
+            Some("plugins/audio/shot.wav")
+        );
+        let mixed = root.path().join("mixed.zip");
+        archive(
+            &mixed,
+            &[
+                ("mods/sounds.asi", b"asi"),
+                ("mods/audio/shot.wav", b"audio"),
+                ("mods/helper.dll", b"dll"),
+            ],
+        );
+        let inspection = catalog
+            .inspect_import(mixed.to_str().unwrap().into(), SourceKind::Archive)
+            .unwrap();
+        assert_eq!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path.ends_with("sounds.asi"))
+                .unwrap()
+                .destination
+                .as_deref(),
+            Some("mods/sounds.asi")
+        );
+        assert_eq!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path.ends_with("shot.wav"))
+                .unwrap()
+                .destination
+                .as_deref(),
+            Some("mods/audio/shot.wav")
+        );
+        let wrapped = root.path().join("wrapped.zip");
+        archive(
+            &wrapped,
+            &[
+                (
+                    "GTA6-Ultimate-Realistic-Gun-Sounds-v1.0/mods/BGS - Better Gun Sounds.asi",
+                    b"asi",
+                ),
+                (
+                    "GTA6-Ultimate-Realistic-Gun-Sounds-v1.0/mods/BGS - Better Gun Sounds/sons/shot.wav",
+                    b"audio",
+                ),
+            ],
+        );
+        let inspection = catalog
+            .inspect_import(wrapped.to_str().unwrap().into(), SourceKind::Archive)
+            .unwrap();
+        assert_eq!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path.ends_with(".asi"))
+                .unwrap()
+                .destination
+                .as_deref(),
+            Some("plugins/BGS - Better Gun Sounds.asi")
+        );
+        assert_eq!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path.ends_with(".wav"))
+                .unwrap()
+                .destination
+                .as_deref(),
+            Some("plugins/BGS - Better Gun Sounds/sons/shot.wav")
         );
     }
 

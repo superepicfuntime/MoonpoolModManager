@@ -28,11 +28,12 @@ type EditModDialogProps = {
   onError: (error: string | null) => void
   onDismissNotice: () => void
   onCheckUpdate: (mod: CatalogMod) => void
+  onReviewUpdate?: (mod: CatalogMod) => void
   onSaved: (previousId: string, mod: CatalogMod) => void
   onClose: () => void
 }
 
-export function EditModDialog({ mod, mods, cache, busy, error, notice, onBusy, onError, onDismissNotice, onCheckUpdate, onSaved, onClose }: EditModDialogProps) {
+export function EditModDialog({ mod, mods, cache, busy, error, notice, onBusy, onError, onDismissNotice, onCheckUpdate, onReviewUpdate, onSaved, onClose }: EditModDialogProps) {
   const [id, setId] = useState(mod.id)
   const [name, setName] = useState(mod.name)
   const [repository, setRepository] = useState(mod.repository ?? "")
@@ -177,6 +178,7 @@ export function EditModDialog({ mod, mods, cache, busy, error, notice, onBusy, o
           <div className="flex gap-2">
             <Input aria-label="Git repository" value={repository} onChange={(event) => setRepository(event.target.value)} placeholder="owner/repo or https://gitlab.com/group/project" />
             <Button variant="outline" disabled={busy || !((mod.repository && repository.trim() === mod.repository) || (mod.sourceUrl && manualLink.trim() === mod.sourceUrl))} onClick={() => onCheckUpdate(mod)}>Check updates</Button>
+            {onReviewUpdate && <Button variant="outline" disabled={busy} onClick={() => onReviewUpdate(mod)}>Review releases</Button>}
           </div>
         </div>
         <p className="text-xs text-muted-foreground">Choose either a Git repository or a manual source URL. Clear one to use the other. Supported mod websites can also be checked for updates.</p>

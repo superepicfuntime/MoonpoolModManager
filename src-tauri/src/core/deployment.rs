@@ -154,7 +154,7 @@ struct Journal {
 impl Catalog {
     pub fn verify_deployments(&self) -> Result<HashMap<String, Vec<String>>, CoreError> {
         let connection = self.connect()?;
-        let mut query = connection.prepare("SELECT m.id,v.version FROM mods m JOIN mod_versions v ON v.mod_id=m.id JOIN deployments d ON d.version_id=v.id WHERE d.profile_id=1 AND d.status='enabled' ORDER BY m.id")?;
+        let mut query = connection.prepare("SELECT m.id,v.version FROM mods m JOIN mod_versions v ON v.mod_id=m.id JOIN deployments d ON d.version_id=v.id WHERE d.profile_id=(SELECT id FROM active_profile) AND d.status='enabled' ORDER BY m.id")?;
         let mods = query
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -203,6 +203,7 @@ impl Catalog {
         let (version_id, payload) = version_record(&connection, &mod_id, &version)?;
         let records = files(&connection, version_id)?;
         let exclusions = super::exclusions::matcher(&connection, &mod_id)?;
+        let prior_deployment: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=(SELECT id FROM active_profile) AND v.mod_id=?1 AND v.version<>?2 AND d.status='enabled')", params![mod_id, version], |row| row.get(0))?;
         let mut plan = Vec::new();
         let destinations = records
             .iter()
@@ -217,7 +218,7 @@ impl Catalog {
                     owner: None,
                     mode: Mode::Copy,
                     existing_hash: None,
-                    detail: "Existing configuration preserved; it will not be overwritten.".into(),
+                    detail: if prior_deployment { "Existing configuration preserved; open Mod settings to check for new defaults.".into() } else { "Existing configuration preserved; it will not be overwritten.".into() },
                     remove: false,
                     excluded: true,
                     changed: false,
@@ -393,7 +394,9 @@ impl Catalog {
         request: ApplyRequest,
         only: Option<&[String]>,
     ) -> Result<DeploymentResult, CoreError> {
+        let _mod_deployment = self.begin_mod_deployment(&request.mod_id)?;
         let _operation = self.begin_operation()?;
+        let _deployment = self.begin_deployment()?;
         release_configs(&self.connect()?)?;
         let plan = self.plan_deployment(request.mod_id.clone(), request.version.clone())?;
         if plan.files.is_empty() {
@@ -844,16 +847,16 @@ impl Catalog {
                         && current_owner.mod_id == request.mod_id
                         && current_owner.version != request.version
                     {
-                        transaction.execute("UPDATE file_ownership SET version_file_id=?1 WHERE profile_id=1 AND destination=?2 COLLATE NOCASE", params![record.id, record.destination])?;
+                        transaction.execute("UPDATE file_ownership SET version_file_id=?1 WHERE profile_id=(SELECT id FROM active_profile) AND destination=?2 COLLATE NOCASE", params![record.id, record.destination])?;
                     }
                     continue;
                 }
                 if matches!(item.status, PlanStatus::OtherMod | PlanStatus::Resolved) {
                     let prior = owner(&transaction, &record.destination)?;
                     if let Some(prior) = prior {
-                        let prior_file = transaction.query_row("SELECT f.id,o.backup_id FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id WHERE o.profile_id=1 AND o.destination=?1 COLLATE NOCASE", [&record.destination], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)))?;
-                        transaction.execute("DELETE FROM ownership_priority WHERE profile_id=1 AND destination=?1 COLLATE NOCASE AND mod_id=?2", params![record.destination, request.mod_id])?;
-                        transaction.execute("INSERT INTO ownership_priority (profile_id,destination,mod_id,overrider_mod_id,version_file_id,backup_id,restore) VALUES (1,?1,?2,?3,?4,?5,1) ON CONFLICT(profile_id,destination,mod_id) DO UPDATE SET overrider_mod_id=excluded.overrider_mod_id,version_file_id=excluded.version_file_id,backup_id=excluded.backup_id,restore=1", params![record.destination, prior.mod_id, request.mod_id, prior_file.0, prior_file.1])?;
+                        let prior_file = transaction.query_row("SELECT f.id,o.backup_id FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id WHERE o.profile_id=(SELECT id FROM active_profile) AND o.destination=?1 COLLATE NOCASE", [&record.destination], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)))?;
+                        transaction.execute("DELETE FROM ownership_priority WHERE profile_id=(SELECT id FROM active_profile) AND destination=?1 COLLATE NOCASE AND mod_id=?2", params![record.destination, request.mod_id])?;
+                        transaction.execute("INSERT INTO ownership_priority (profile_id,destination,mod_id,overrider_mod_id,version_file_id,backup_id,restore) VALUES ((SELECT id FROM active_profile),?1,?2,?3,?4,?5,1) ON CONFLICT(profile_id,destination,mod_id) DO UPDATE SET overrider_mod_id=excluded.overrider_mod_id,version_file_id=excluded.version_file_id,backup_id=excluded.backup_id,restore=1", params![record.destination, prior.mod_id, request.mod_id, prior_file.0, prior_file.1])?;
                     }
                 }
                 let backup_id = if let Some((path, sha256)) = &entry.backup {
@@ -867,7 +870,7 @@ impl Catalog {
                     if let Some(id) = existing {
                         Some(id)
                     } else {
-                        Some(transaction.query_row("INSERT INTO backups (profile_id, destination, backup_path, sha256) VALUES (1, ?1, ?2, ?3) RETURNING id", params![record.destination, path, sha256], |row| row.get::<_, i64>(0))?)
+                        Some(transaction.query_row("INSERT INTO backups (profile_id, destination, backup_path, sha256) VALUES ((SELECT id FROM active_profile), ?1, ?2, ?3) RETURNING id", params![record.destination, path, sha256], |row| row.get::<_, i64>(0))?)
                     }
                 } else {
                     None
@@ -877,7 +880,7 @@ impl Catalog {
                     Some(Mode::Symlink) => "symlink",
                     _ => "copy",
                 };
-                transaction.execute("INSERT INTO file_ownership (profile_id, version_file_id, destination, staged_sha256, deployment_mode, backup_id) VALUES (1, ?1, ?2, ?3, ?4, ?5) ON CONFLICT(profile_id, destination) DO UPDATE SET version_file_id=excluded.version_file_id, staged_sha256=excluded.staged_sha256, deployment_mode=excluded.deployment_mode, backup_id=excluded.backup_id", params![record.id, record.destination, record.sha256, mode, backup_id])?;
+                transaction.execute("INSERT INTO file_ownership (profile_id, version_file_id, destination, staged_sha256, deployment_mode, backup_id) VALUES ((SELECT id FROM active_profile), ?1, ?2, ?3, ?4, ?5) ON CONFLICT(profile_id, destination) DO UPDATE SET version_file_id=excluded.version_file_id, staged_sha256=excluded.staged_sha256, deployment_mode=excluded.deployment_mode, backup_id=excluded.backup_id", params![record.id, record.destination, record.sha256, mode, backup_id])?;
             }
             for entry in journal
                 .entries
@@ -892,17 +895,22 @@ impl Catalog {
                         .optional()?
                         .is_some();
                     if !exists {
-                        transaction.execute("INSERT INTO backups (profile_id, destination, backup_path, sha256) VALUES (1, ?1, ?2, ?3)", params![entry.destination, path, sha256])?;
+                        transaction.execute("INSERT INTO backups (profile_id, destination, backup_path, sha256) VALUES ((SELECT id FROM active_profile), ?1, ?2, ?3)", params![entry.destination, path, sha256])?;
                     }
                 }
-                transaction.execute("DELETE FROM file_ownership WHERE profile_id=1 AND destination=?1 COLLATE NOCASE", [&entry.destination])?;
+                transaction.execute("DELETE FROM file_ownership WHERE profile_id=(SELECT id FROM active_profile) AND destination=?1 COLLATE NOCASE", [&entry.destination])?;
             }
-            let prior = transaction.query_row("SELECT d.version_id FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=1 AND v.mod_id=?1 AND d.status='enabled' AND d.version_id<>?2 LIMIT 1", params![request.mod_id, version_id], |row| row.get::<_, i64>(0)).optional()?;
-            transaction.execute("UPDATE deployments SET status='disabled', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE profile_id=1 AND version_id IN (SELECT id FROM mod_versions WHERE mod_id=?1 AND id<>?2)", params![request.mod_id, version_id])?;
-            let owns_files: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id WHERE o.profile_id=1 AND v.mod_id=?1)", [&request.mod_id], |row| row.get(0))?;
+            let prior = transaction.query_row("SELECT d.version_id FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=(SELECT id FROM active_profile) AND v.mod_id=?1 AND d.status='enabled' AND d.version_id<>?2 LIMIT 1", params![request.mod_id, version_id], |row| row.get::<_, i64>(0)).optional()?;
+            transaction.execute("UPDATE deployments SET status='disabled', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE profile_id=(SELECT id FROM active_profile) AND version_id IN (SELECT id FROM mod_versions WHERE mod_id=?1 AND id<>?2)", params![request.mod_id, version_id])?;
+            let owns_files: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id WHERE o.profile_id=(SELECT id FROM active_profile) AND v.mod_id=?1)", [&request.mod_id], |row| row.get(0))?;
             let enabled = !selected.is_empty() || owns_files || preserved_only;
             let status = if enabled { "enabled" } else { "disabled" };
-            transaction.execute("INSERT INTO deployments (profile_id, version_id, status) VALUES (1, ?1, ?2) ON CONFLICT(profile_id, version_id) DO UPDATE SET status=excluded.status, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')", params![version_id, status])?;
+            transaction.execute("INSERT INTO deployments (profile_id, version_id, status) VALUES ((SELECT id FROM active_profile), ?1, ?2) ON CONFLICT(profile_id, version_id) DO UPDATE SET status=excluded.status, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')", params![version_id, status])?;
+            if enabled {
+                transaction.execute("INSERT INTO profile_selections (profile_id,mod_id,version) VALUES ((SELECT id FROM active_profile),?1,?2) ON CONFLICT(profile_id,mod_id) DO UPDATE SET version=excluded.version", params![request.mod_id, request.version])?;
+            } else {
+                transaction.execute("DELETE FROM profile_selections WHERE profile_id=(SELECT id FROM active_profile) AND mod_id=?1", [&request.mod_id])?;
+            }
             let action = if prior.is_some_and(|id| id > version_id) {
                 "mod_rolled_back"
             } else if enabled {
@@ -911,7 +919,7 @@ impl Catalog {
                 "mod_disabled"
             };
             transaction.execute(
-                "INSERT INTO history (profile_id, mod_id, action, detail) VALUES (1, ?1, ?2, ?3)",
+                "INSERT INTO history (profile_id, mod_id, action, detail) VALUES ((SELECT id FROM active_profile), ?1, ?2, ?3)",
                 params![
                     request.mod_id,
                     action,
@@ -967,31 +975,46 @@ impl Catalog {
     }
 
     pub fn disable_mod(&self, mod_id: String, keep_edits: bool) -> Result<(), CoreError> {
+        self.disable_mod_inner(mod_id.clone(), keep_edits, false)?;
+        self.connect()?.execute("DELETE FROM profile_selections WHERE profile_id=(SELECT id FROM active_profile) AND mod_id=?1", [&mod_id])?;
+        Ok(())
+    }
+
+    pub(super) fn disable_mod_inner(
+        &self,
+        mod_id: String,
+        keep_edits: bool,
+        switching: bool,
+    ) -> Result<(), CoreError> {
         paths::id(&mod_id)?;
         let operation = self.begin_operation()?;
         let connection = self.connect()?;
-        let latest: Option<(i64, bool)> = connection.query_row("SELECT v.id, EXISTS(SELECT 1 FROM deployments d WHERE d.profile_id=1 AND d.version_id=v.id AND d.status='disabled') FROM mod_versions v WHERE v.mod_id=?1 ORDER BY v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+        let latest: Option<(i64, bool)> = connection.query_row("SELECT v.id, EXISTS(SELECT 1 FROM deployments d WHERE d.profile_id=(SELECT id FROM active_profile) AND d.version_id=v.id AND d.status='disabled') FROM mod_versions v WHERE v.mod_id=?1 ORDER BY v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
         let (latest, already_disabled) =
             latest.ok_or_else(|| deployment("this mod has no staged versions"))?;
-        let deployed: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=1 AND d.status='enabled' AND v.mod_id=?1) OR EXISTS(SELECT 1 FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id WHERE o.profile_id=1 AND v.mod_id=?1)", [&mod_id], |row| row.get(0))?;
+        let deployed: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=(SELECT id FROM active_profile) AND d.status='enabled' AND v.mod_id=?1) OR EXISTS(SELECT 1 FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id WHERE o.profile_id=(SELECT id FROM active_profile) AND v.mod_id=?1)", [&mod_id], |row| row.get(0))?;
         if !deployed && !already_disabled {
             let transaction = connection.unchecked_transaction()?;
-            transaction.execute(
-                "DELETE FROM ownership_priority WHERE profile_id=1 AND mod_id=?1",
-                [&mod_id],
-            )?;
-            transaction.execute("INSERT INTO deployments (profile_id,version_id,status) VALUES (1,?1,'disabled') ON CONFLICT(profile_id,version_id) DO UPDATE SET status='disabled', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')", [latest])?;
-            transaction.execute("INSERT INTO history (profile_id,mod_id,action,detail) VALUES (1,?1,'mod_disabled','Disabled; staged versions were retained')", [&mod_id])?;
+            if !switching {
+                transaction.execute(
+                    "DELETE FROM ownership_priority WHERE profile_id=(SELECT id FROM active_profile) AND mod_id=?1",
+                    [&mod_id],
+                )?;
+            }
+            transaction.execute("INSERT INTO deployments (profile_id,version_id,status) VALUES ((SELECT id FROM active_profile),?1,'disabled') ON CONFLICT(profile_id,version_id) DO UPDATE SET status='disabled', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')", [latest])?;
+            transaction.execute("INSERT INTO history (profile_id,mod_id,action,detail) VALUES ((SELECT id FROM active_profile),?1,'mod_disabled','Disabled; staged versions were retained')", [&mod_id])?;
             transaction.commit()?;
             return Ok(());
         }
-        connection.execute(
-            "DELETE FROM ownership_priority WHERE profile_id=1 AND mod_id=?1",
-            [&mod_id],
-        )?;
+        if !switching {
+            connection.execute(
+                "DELETE FROM ownership_priority WHERE profile_id=(SELECT id FROM active_profile) AND mod_id=?1",
+                [&mod_id],
+            )?;
+        }
         release_configs(&connection)?;
         let (game, staging) = roots(&connection)?;
-        let mut query = connection.prepare("SELECT o.destination, o.staged_sha256, v.payload_path, f.relative_path, b.backup_path, b.sha256, f.config_override FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id JOIN mods m ON m.id=v.mod_id LEFT JOIN backups b ON b.id=o.backup_id WHERE o.profile_id=1 AND m.id=?1")?;
+        let mut query = connection.prepare("SELECT o.destination, o.staged_sha256, v.payload_path, f.relative_path, b.backup_path, b.sha256, f.config_override FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id JOIN mods m ON m.id=v.mod_id LEFT JOIN backups b ON b.id=o.backup_id WHERE o.profile_id=(SELECT id FROM active_profile) AND m.id=?1")?;
         let rows = query.query_map([&mod_id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -1033,7 +1056,7 @@ impl Catalog {
                 remove: false,
             });
         }
-        let enabled: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=1 AND d.status='enabled' AND v.mod_id=?1)", [&mod_id], |row| row.get(0))?;
+        let enabled: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=(SELECT id FROM active_profile) AND d.status='enabled' AND v.mod_id=?1)", [&mod_id], |row| row.get(0))?;
         if entries.is_empty() && !enabled {
             return Err(deployment("this mod has no deployed files"));
         }
@@ -1106,12 +1129,12 @@ impl Catalog {
                 if !entry.restore
                     && let Some((path, hash)) = &entry.backup
                 {
-                    transaction.execute("INSERT INTO backups (profile_id, destination, backup_path, sha256) VALUES (1, ?1, ?2, ?3)", params![entry.destination, path, hash])?;
+                    transaction.execute("INSERT INTO backups (profile_id, destination, backup_path, sha256) VALUES ((SELECT id FROM active_profile), ?1, ?2, ?3)", params![entry.destination, path, hash])?;
                 }
-                transaction.execute("DELETE FROM file_ownership WHERE profile_id=1 AND destination=?1 COLLATE NOCASE", [&entry.destination])?;
+                transaction.execute("DELETE FROM file_ownership WHERE profile_id=(SELECT id FROM active_profile) AND destination=?1 COLLATE NOCASE", [&entry.destination])?;
             }
-            transaction.execute("UPDATE deployments SET status='disabled', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE profile_id=1 AND version_id IN (SELECT id FROM mod_versions WHERE mod_id=?1)", [&mod_id])?;
-            transaction.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES (1, ?1, 'mod_disabled', ?2)", params![mod_id, if keep_edits { "Disabled; edited files were retained" } else { "Disabled; original files restored where available" }])?;
+            transaction.execute("UPDATE deployments SET status='disabled', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE profile_id=(SELECT id FROM active_profile) AND version_id IN (SELECT id FROM mod_versions WHERE mod_id=?1)", [&mod_id])?;
+            transaction.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES ((SELECT id FROM active_profile), ?1, 'mod_disabled', ?2)", params![mod_id, if keep_edits { "Disabled; edited files were retained" } else { "Disabled; original files restored where available" }])?;
             finish_journal(&transaction, journal_id, "completed")?;
             transaction.commit()?;
             Ok(())
@@ -1126,7 +1149,11 @@ impl Catalog {
             return Err(error);
         }
         drop(operation);
-        let restored = self.restore_priorities(&mod_id, &journal.entries)?;
+        let restored = if switching {
+            Vec::new()
+        } else {
+            self.restore_priorities(&mod_id, &journal.entries)?
+        };
         if !restored.is_empty() {
             log::info!("restored previous ownership for {}", restored.join(", "));
         }
@@ -1141,7 +1168,7 @@ impl Catalog {
         let connection = self.connect()?;
         let mods = Self::list_mods_connection(&connection)?;
         let conflicts = super::ownership::conflicts(&connection, &mods)?;
-        let mut query = connection.prepare("SELECT p.destination,p.mod_id,p.version_file_id FROM ownership_priority p WHERE p.profile_id=1 AND p.overrider_mod_id=?1 AND p.restore=1")?;
+        let mut query = connection.prepare("SELECT p.destination,p.mod_id,p.version_file_id FROM ownership_priority p WHERE p.profile_id=(SELECT id FROM active_profile) AND p.overrider_mod_id=?1 AND p.restore=1")?;
         let candidates = query
             .query_map([mod_id], |row| {
                 Ok((
@@ -1223,7 +1250,7 @@ impl Catalog {
             )?;
         }
         connection.execute(
-            "DELETE FROM ownership_priority WHERE profile_id=1 AND overrider_mod_id=?1",
+            "DELETE FROM ownership_priority WHERE profile_id=(SELECT id FROM active_profile) AND overrider_mod_id=?1",
             [mod_id],
         )?;
         Ok(targets.into_keys().collect())
@@ -1240,15 +1267,15 @@ fn remember_skips(
     skipped: &[(String, i64, String)],
 ) -> Result<(), CoreError> {
     for (destination, file, owner) in skipped {
-        connection.execute("DELETE FROM ownership_priority WHERE profile_id=1 AND destination=?1 COLLATE NOCASE AND mod_id=?2 AND overrider_mod_id=?3", params![destination, owner, mod_id])?;
-        connection.execute("INSERT INTO ownership_priority (profile_id,destination,mod_id,overrider_mod_id,version_file_id,restore) VALUES (1,?1,?2,?3,?4,0) ON CONFLICT(profile_id,destination,mod_id) DO UPDATE SET overrider_mod_id=excluded.overrider_mod_id,version_file_id=excluded.version_file_id,restore=0", params![destination, mod_id, owner, file])?;
+        connection.execute("DELETE FROM ownership_priority WHERE profile_id=(SELECT id FROM active_profile) AND destination=?1 COLLATE NOCASE AND mod_id=?2 AND overrider_mod_id=?3", params![destination, owner, mod_id])?;
+        connection.execute("INSERT INTO ownership_priority (profile_id,destination,mod_id,overrider_mod_id,version_file_id,restore) VALUES ((SELECT id FROM active_profile),?1,?2,?3,?4,0) ON CONFLICT(profile_id,destination,mod_id) DO UPDATE SET overrider_mod_id=excluded.overrider_mod_id,version_file_id=excluded.version_file_id,restore=0", params![destination, mod_id, owner, file])?;
     }
     Ok(())
 }
 
 fn roots(connection: &Connection) -> Result<(PathBuf, PathBuf), CoreError> {
     let (game, staging): (Option<String>, Option<String>) = connection.query_row(
-        "SELECT game_path, staging_path FROM profile_paths WHERE profile_id=1",
+        "SELECT game_path, staging_path FROM profile_paths WHERE profile_id=(SELECT id FROM active_profile)",
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
@@ -1472,7 +1499,7 @@ fn config_exists(game: &Path, destination: &str) -> Result<bool, CoreError> {
 /// saving settings or changed the staged copy.
 fn release_configs(connection: &Connection) -> Result<(), CoreError> {
     let (game, staging) = roots(connection)?;
-    let mut query = connection.prepare("SELECT o.id, o.destination, o.deployment_mode, v.payload_path || '/' || f.relative_path, f.config_override FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id WHERE o.profile_id=1")?;
+    let mut query = connection.prepare("SELECT o.id, o.destination, o.deployment_mode, v.payload_path || '/' || f.relative_path, f.config_override FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id WHERE o.profile_id=(SELECT id FROM active_profile)")?;
     let owned = query
         .query_map([], |row| {
             Ok((
@@ -1529,14 +1556,14 @@ fn detach_config(target: &Path, staged: &Path) -> std::io::Result<()> {
 }
 
 fn owner(connection: &Connection, destination: &str) -> Result<Option<Owner>, CoreError> {
-    connection.query_row("SELECT m.id, v.version, o.staged_sha256, b.backup_path, b.sha256, o.deployment_mode, v.payload_path || '/' || f.relative_path FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id JOIN mods m ON m.id=v.mod_id LEFT JOIN backups b ON b.id=o.backup_id WHERE o.profile_id=1 AND o.destination=?1 COLLATE NOCASE", [destination], |row| {
+    connection.query_row("SELECT m.id, v.version, o.staged_sha256, b.backup_path, b.sha256, o.deployment_mode, v.payload_path || '/' || f.relative_path FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id JOIN mods m ON m.id=v.mod_id LEFT JOIN backups b ON b.id=o.backup_id WHERE o.profile_id=(SELECT id FROM active_profile) AND o.destination=?1 COLLATE NOCASE", [destination], |row| {
         let backup = match (row.get::<_, Option<String>>(3)?, row.get::<_, Option<String>>(4)?) { (Some(path), Some(hash)) => Some((path, hash)), _ => None };
         Ok(Owner { mod_id: row.get(0)?, version: row.get(1)?, hash: row.get(2)?, backup, mode: row.get(5)?, staged: row.get(6)? })
     }).optional().map_err(CoreError::from)
 }
 
 fn stale_owned(connection: &Connection, mod_id: &str) -> Result<Vec<StaleFile>, CoreError> {
-    let mut query = connection.prepare("SELECT o.destination, v.payload_path, f.relative_path, o.staged_sha256, b.backup_path, b.sha256, f.config_override FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id LEFT JOIN backups b ON b.id=o.backup_id WHERE o.profile_id=1 AND v.mod_id=?1")?;
+    let mut query = connection.prepare("SELECT o.destination, v.payload_path, f.relative_path, o.staged_sha256, b.backup_path, b.sha256, f.config_override FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id LEFT JOIN backups b ON b.id=o.backup_id WHERE o.profile_id=(SELECT id FROM active_profile) AND v.mod_id=?1")?;
     let rows = query.query_map([mod_id], |row| {
         let backup = match (
             row.get::<_, Option<String>>(4)?,
@@ -1846,7 +1873,7 @@ fn remove_target(path: &Path, staged: Option<&Path>) -> Result<(), CoreError> {
 }
 
 fn insert_journal(connection: &Connection, journal: &Journal) -> Result<i64, CoreError> {
-    connection.query_row("INSERT INTO operation_journal (profile_id, action, state, plan) VALUES (1, ?1, 'pending', ?2) RETURNING id", params![journal.action, serde_json::to_string(journal).map_err(|error| deployment(error.to_string()))?], |row| row.get(0)).map_err(CoreError::from)
+    connection.query_row("INSERT INTO operation_journal (profile_id, action, state, plan) VALUES ((SELECT id FROM active_profile), ?1, 'pending', ?2) RETURNING id", params![journal.action, serde_json::to_string(journal).map_err(|error| deployment(error.to_string()))?], |row| row.get(0)).map_err(CoreError::from)
 }
 
 fn update_journal(
@@ -1869,7 +1896,7 @@ fn finish_journal(connection: &Connection, id: i64, state: &str) -> Result<(), C
 pub(super) fn has_pending(connection: &Connection) -> Result<bool, CoreError> {
     connection
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM operation_journal WHERE profile_id=1 AND state='pending')",
+            "SELECT EXISTS(SELECT 1 FROM operation_journal WHERE profile_id=(SELECT id FROM active_profile) AND state='pending')",
             [],
             |row| row.get(0),
         )
@@ -1878,7 +1905,7 @@ pub(super) fn has_pending(connection: &Connection) -> Result<bool, CoreError> {
 
 pub(super) fn recover(connection: &Connection) -> Result<(), CoreError> {
     let mut query = connection
-        .prepare("SELECT id, plan FROM operation_journal WHERE profile_id=1 AND state='pending'")?;
+        .prepare("SELECT id, plan FROM operation_journal WHERE profile_id=(SELECT id FROM active_profile) AND state='pending'")?;
     let rows = query
         .query_map([], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))

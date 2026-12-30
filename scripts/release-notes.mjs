@@ -14,7 +14,12 @@ for (const [file, found] of Object.entries(versions)) {
   if (found !== version) throw new Error(`${file} has version ${found}, but the tag is ${tag}`)
 }
 
-const notes = read("CHANGELOG.md").split(/^## /m).find((section) => section.startsWith(`${version}\n`))?.slice(version.length).trim()
+const notes = read("CHANGELOG.md")
+  .split(/^## /m)
+  .find((section) => section.startsWith(`${version}\n`))
+  ?.slice(version.length)
+  .replace(/^<!-- Release status:.* -->\n?/gm, "")
+  .trim()
 if (!notes) throw new Error(`CHANGELOG.md has no notes for ${version}`)
 
 const text = `${notes}

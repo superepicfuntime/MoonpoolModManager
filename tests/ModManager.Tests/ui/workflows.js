@@ -19,6 +19,64 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal(await page.getByRole("alert").count(), 0, "alerts")
       check(await button("Launch Game").isEnabled(), "launch should be available")
     },
+    async "navigation back and forward preserve view history and shortcuts"() {
+      check(await button("Go back").isDisabled(), "initial dashboard has no history")
+      await button("Library").click()
+      await button("Settings").click()
+      await button("Go back").click()
+      await seen("Mod Library")
+      await button("Go forward").click()
+      await seen("Folders")
+      await page.evaluate(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "BrowserBack" })))
+      await seen("Mod Library")
+      await button("Activity").click()
+      check(await button("Go forward").isDisabled(), "new navigation clears forward history")
+    },
+    async "experimental discovery searches sources and sends a result to Add Mod"() {
+      equal(await calls("discover_mods"), [], "startup does not request discovery")
+      await button("Discovery").click()
+      await seen("Experimental. Results are not vetted or endorsed; verify mods before installing.")
+      equal(await calls("discover_mods"), [], "opening discovery does not request sources")
+      await page.getByRole("textbox", { name: "Search mod websites" }).fill("casino")
+      await button("Search").click()
+      await seen("Diamond Casino")
+      await button("Next page").click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "discover_mods" && call.args.page === 2))
+      await button("Previous page").click()
+      await seen("Diamond Casino")
+      await page.getByLabel("Filter by source").selectOption("Git repositories")
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "discover_mods" && call.args.source === "Git repositories" && call.args.page === 1))
+      await seen("No mods found.")
+      check(await button("Next page").count() === 0 || await button("Next page").isDisabled(), "empty source pages cannot advance")
+      await page.getByLabel("Filter by source").selectOption("")
+      await seen("Diamond Casino")
+      await page.getByRole("main").getByRole("button", { name: "Add Mod", exact: true }).last().click()
+      equal(await page.getByRole("textbox", { name: "Git repository or mod page URL" }).inputValue(), "https://vise.website/mod/diamond-casino", "discovered URL prefilled")
+    },
+    async "discovery can explicitly browse without a search"() {
+      await button("Discovery").click()
+      await button("Browse mods").click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "discover_mods" && call.args.query === ""))
+    },
+    async "discovery search can be cleared and resets to default results"() {
+      await button("Discovery").click()
+      await page.getByRole("textbox", { name: "Search mod websites" }).fill("casino")
+      await button("Search").click()
+      await seen("Diamond Casino")
+      await button("Clear search").click()
+      equal(await page.getByRole("textbox", { name: "Search mod websites" }).inputValue(), "", "search field cleared")
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "discover_mods" && call.args.query === ""))
+      await seen("No mods found.")
+    },
+    async "discovery filters can be cleared individually"() {
+      await button("Discovery").click()
+      await page.getByLabel("Filter by source").selectOption("VISE")
+      await button("Clear source filter").click()
+      equal(await page.getByLabel("Filter by source").inputValue(), "", "source reset")
+      await page.getByLabel("Filter by category").selectOption("Scripts")
+      await button("Clear category filter").click()
+      equal(await page.getByLabel("Filter by category").inputValue(), "", "category reset")
+    },
     async "launch warns about staged mods and respects cancellation"() {
       await mock({ confirm: false })
       await button("Launch Game").click()
@@ -30,6 +88,24 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Launch Game").click()
       await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "launch_game"))
     },
+    async "launch warns about deployed dependency issues"() {
+      await mock({ confirm: true })
+      await page.evaluate(() => { window.__MOCK__.mods = window.__MOCK__.mods.filter((mod) => mod.status !== "staged") })
+      await button("Launch Game").click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "plugin:dialog|message" && call.args.message.toLowerCase().includes("deployed mods have issues")))
+      check((await calls("plugin:dialog|message"))[0].message.includes("Folder Mod"), "deployed dependency warning names the mod")
+    },
+    async "launch is blocked while deployments are active and restored afterward"() {
+      await library()
+      await mock({ delays: { apply_deployment: 900 } })
+      await button("Deploy", row("Base Mod")).click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "apply_deployment"))
+      await seen("Deploying mods...")
+      check(await button("Launch Game").isDisabled(), "game launch is disabled while applying files")
+      equal(await calls("launch_game"), [], "deployment does not launch the game")
+      await seen("Applied Base Mod 1.0.0.")
+      check(await button("Launch Game").isEnabled(), "game launch is restored after deployment")
+    },
     async "top-bar search focuses, filters and clears"() {
       await button("Search library").click()
       const search = page.getByRole("textbox", { name: "Search mods" })
@@ -38,6 +114,88 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await page.keyboard.type("nothing-here")
       await button("Clear Search").click()
       await row("Base Mod").waitFor()
+    },
+    async "library search and filters have clear controls"() {
+      await library()
+      await page.getByRole("textbox", { name: "Search mods" }).fill("Base")
+      await button("Clear library search").click()
+      equal(await page.getByRole("textbox", { name: "Search mods" }).inputValue(), "", "library search reset")
+      await page.getByLabel("Filter mods").selectOption("staged")
+      await button("Clear mod filter").click()
+      equal(await page.getByLabel("Filter mods").inputValue(), "all", "library filter reset")
+    },
+    async "mod settings edit and restore a detected file with confirmation"() {
+      await library()
+      await mock({ modSettings: { active: [{ path: "plugins/active.ini", destination: "plugins/active.ini", exists: true, editable: true, defaultAvailable: true, content: "enabled=true", defaultContent: "enabled=true", hash: "original", issue: null }] } })
+      await button("Mod settings", row("Active Mod")).click()
+      const editor = dialog().getByRole("textbox", { name: "Configuration text" })
+      await editor.waitFor()
+      equal(await editor.inputValue(), "enabled=true", "loads existing config")
+      equal(await dialog().locator("pre").getByText("enabled", { exact: true }).getAttribute("class"), "text-sky-300", "native editor has a syntax-highlighted key")
+      await editor.fill("enabled=false")
+      await button("Save configuration", dialog()).click()
+      await seen("Configuration saved.", dialog())
+      equal((await calls("save_mod_setting"))[0].save.content, "enabled=false", "sends edited text")
+      await button("Restore defaults", dialog()).click()
+      check((await calls("reset_mod_setting")).length === 0, "reset requires confirmation")
+      await button("Confirm restore", dialog()).click()
+      await seen("Default configuration restored.", dialog())
+      equal(await editor.inputValue(), "enabled=true", "restores verified default")
+    },
+    async "mod settings are text only and preserve comments and formatting"() {
+      await library()
+      await mock({ modSettings: { active: [{ path: "plugins/active.ini", destination: "plugins/active.ini", exists: true, editable: true, defaultAvailable: true, content: "[General]\n; Feature switch\nEnabled=true\nCount=2", defaultContent: "[General]\n; Feature switch\nEnabled=true\nCount=2", hash: "original", issue: null }] } })
+      await button("Mod settings", row("Active Mod")).click()
+      const editor = dialog().getByRole("textbox", { name: "Configuration text" })
+      equal(await editor.inputValue(), "[General]\n; Feature switch\nEnabled=true\nCount=2", "comments and text are retained")
+      equal(await button("Options", dialog()).count(), 0, "structured controls are not shown")
+      await editor.fill("[General]\n; Feature switch\nEnabled=false\nCount=3")
+      await button("Save configuration", dialog()).click()
+      await seen("Configuration saved.", dialog())
+      equal((await calls("save_mod_setting"))[0].save.content, "[General]\n; Feature switch\nEnabled=false\nCount=3", "manual edits preserve original formatting")
+    },
+    async "mod settings merge missing defaults only after confirmation"() {
+      await library()
+      await mock({ modSettings: { active: [{ path: "plugins/active.ini", destination: "plugins/active.ini", exists: true, editable: true, defaultAvailable: true, mergeSupported: true, mergeAvailable: true, content: "enabled=false", defaultContent: "enabled=true\n; new option\ncount=2", hash: "original", issue: null }] } })
+      await button("Mod settings", row("Active Mod")).click()
+      await button("Merge new defaults", dialog()).click()
+      await seen("count=2", dialog())
+      equal(await calls("merge_mod_setting"), [], "merge requires confirmation")
+      await button("Confirm merge", dialog()).click()
+      await seen("New settings and comments were added; your existing values were kept.", dialog())
+      equal(await dialog().getByRole("textbox", { name: "Configuration text" }).inputValue(), "enabled=false\n; new option\ncount=2", "user value is preserved")
+    },
+    async "mod settings preview and restore earlier backups"() {
+      await library()
+      await mock({ modSettings: { active: [{ path: "plugins/active.ini", destination: "plugins/active.ini", exists: true, editable: true, defaultAvailable: true, content: "enabled=false", defaultContent: "enabled=true", hash: "original", issue: null }] }, configBackups: { active: [{ id: "1/plugins/active.ini/backup", version: "1.0.0", createdAt: 1700000000, size: 12, hash: "backup" }] } })
+      await button("Mod settings", row("Active Mod")).click()
+      await button("Previous backups", dialog()).click()
+      await dialog().getByRole("button", { name: /1\.0\.0/ }).click()
+      await seen("enabled=true", dialog())
+      equal(await calls("restore_mod_setting_backup"), [], "preview does not restore")
+      await button("Restore this backup", dialog()).click()
+      await button("Confirm restore", dialog()).click()
+      await seen("Configuration backup restored.", dialog())
+      equal(await dialog().getByRole("textbox", { name: "Configuration text" }).inputValue(), "enabled=true", "backup restored")
+    },
+    async "mod versions offer rollback to the previous successful version"() {
+      await library()
+      await mock({ rollbackCandidates: [{ modId: "active", name: "Active Mod", current: "1.0.0", previous: "0.9.0" }] })
+      await button("Versions", row("Active Mod")).click()
+      await button("Roll back to previous", dialog()).click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "rollback_mods"))
+      equal((await calls("rollback_mods"))[0], { modId: "active", confirm: true }, "mod rollback confirmed")
+    },
+    async "mod settings keep disabled controls visible when there is no configuration"() {
+      await library()
+      check(await button("Mod settings", row("Base Mod")).isVisible(), "unavailable mod settings remain visible")
+      check(await button("Mod settings", row("Base Mod")).isDisabled(), "unavailable mod settings are disabled in Library")
+      await mock({ modSettings: { active: [] } })
+      await button("Mod settings", row("Active Mod")).click()
+      await seen(/No configuration files were detected/)
+      check(await dialog().getByRole("textbox", { name: "Configuration text" }).isDisabled(), "empty editor remains visible and disabled")
+      check(await button("Save configuration", dialog()).isDisabled(), "save remains visible and disabled")
+      check(await button("Restore defaults", dialog()).isDisabled(), "restore remains visible and disabled")
     },
     async "library selection supports filtered select all and scoped bulk actions"() {
       await library()
@@ -64,7 +222,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
     async "library action buttons fit one row at the minimum window width"() {
       await page.setViewportSize({ width: 1040, height: 800 })
       await library()
-      equal(await button("Update All (1)").innerText(), "Update All (1)", "global update label")
+      equal(await button("Update All (2)").innerText(), "Update All (2)", "global update label includes folder changes")
       equal(await button("Deploy All").innerText(), "Deploy All", "global deploy label")
       equal(await button("Disable All").innerText(), "Disable All", "global disable label")
       await page.getByRole("checkbox", { name: "Select all visible mods" }).check()
@@ -309,14 +467,14 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await library()
       await button("Review deployed changes", row("Folder Mod")).waitFor()
       const actions = (name) => row(name).getByRole("button").evaluateAll((items) => items.map((item) => item.getAttribute("aria-label")))
-      equal(await actions("Active Mod"), ["Update to v1.1.0", "Edit", "Versions", "Open staged folder", "Disable", "Remove"], "deployed mod")
-      equal(await actions("Base Mod"), ["Deploy", "Edit", "Versions", "Open staged folder", "Disable", "Remove"], "staged mod")
-      equal(await actions("Off Mod"), ["Edit", "Versions", "Open staged folder", "Enable", "Remove"], "disabled mod")
+      equal(await actions("Active Mod"), ["Update to v1.1.0", "Edit", "Mod settings", "Versions", "Open staged folder", "Disable", "Remove"], "deployed mod")
+      equal(await actions("Base Mod"), ["Deploy", "Edit", "Mod settings", "Versions", "Open staged folder", "Disable", "Remove"], "staged mod")
+      equal(await actions("Off Mod"), ["Edit", "Mod settings", "Versions", "Open staged folder", "Enable", "Remove"], "disabled mod")
       await button("Edit", row("Folder Mod")).hover()
       const tooltip = page.locator("[data-radix-popper-content-wrapper] > div")
       await tooltip.waitFor()
       equal(await tooltip.evaluate((element) => getComputedStyle(element).backgroundColor), "rgb(32, 41, 54)", "tooltip uses the dark theme")
-      equal(await actions("Folder Mod"), ["Open source folder", "Review source changes", "Review deployed changes", "Edit", "Versions", "Open staged folder", "Disable", "Remove"], "folder mod")
+      equal(await actions("Folder Mod"), ["Open source folder", "Review source changes", "Review deployed changes", "Edit", "Mod settings", "Versions", "Open staged folder", "Disable", "Remove"], "folder mod")
     },
     async "status badges use compact indicators without wrapping"() {
       await library()
@@ -415,13 +573,15 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
         for (const id of ["base", "conflict"]) state.mods.find((mod) => mod.id === id).repository = `owner/${id}`
         state.updates.conflict = { ...state.updates.active, repository: "owner/conflict" }
         state.failures = { stage_import: { base: "that version is already staged" } }
+        state.editDestinations = { active: { "1.0.0": [{ path: "plugins/new.asi", destination: "plugins/new.asi" }] }, base: { "1.0.0": [{ path: "plugins/new.asi", destination: "plugins/new.asi" }] }, conflict: { "1.0.0": [{ path: "plugins/new.asi", destination: "plugins/new.asi" }] } }
       })
       await button("Disable", row("Folder Mod")).click()
       await button("Update All (3)").click()
       await button("Update 3 Mod(s)", dialog()).click()
       await seen("that version is already staged", dialog())
       equal((await calls("stage_import")).map((call) => call.request.id), ["active", "base", "conflict"], "attempted updates")
-      equal(await dialog().getByText("Staged 1.1.0").count(), 2, "staged updates")
+      equal(await dialog().getByText("Staged 1.1.0").count(), 1, "staged updates")
+      equal(await dialog().getByText("Deployed 1.1.0").count(), 1, "deployed updates")
       await button("Review", dialog()).click()
       await dialog().getByRole("heading", { name: "Update: Base Mod" }).waitFor()
     },
@@ -531,15 +691,62 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Remove", row("Off Mod")).click()
       await row("Off Mod").waitFor({ state: "detached" })
     },
-    async "an update downloads, is reviewed and stages under the same mod"() {
+    async "an update downloads, stages, and deploys an already deployed mod"() {
       await library()
+      await mock({ editDestinations: { active: { "1.0.0": [{ path: "plugins/new.asi", destination: "plugins/new.asi" }] } } })
       await button("Update to v1.1.0", row("Active Mod")).click()
-      await dialog().getByRole("button", { name: /Download/ }).click()
-      await seen("Review active-1.1.0.zip")
-      equal(await dialog().count(), 0, "open dialogs over the import review")
-      equal(await page.getByLabel("Mod ID", { exact: true }).inputValue(), "active", "mod ID")
-      await button("Stage mod").click()
-      await seen(/Staged Active Mod 1\.1\.0/)
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "stage_import" || call.name === "apply_deployment"))
+      if (await page.getByRole("heading", { name: "Review active-1.1.0.zip" }).count()) { await button("Stage mod").click(); await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "apply_deployment")) }
+      equal((await calls("stage_import"))[0].request.id, "active", "mod ID")
+      equal((await calls("apply_deployment"))[0].request, { modId: "active", version: "1.1.0", resolutions: [] }, "deployed update")
+    },
+    async "updates leave conflicts staged for explicit review"() {
+      await library()
+      await mock({ editDestinations: { active: { "1.0.0": [{ path: "plugins/new.asi", destination: "plugins/new.asi" }] } } })
+      await mock({ plans: { active: { files: [{ destination: "plugins/active.asi", status: "unowned", owner: null, mode: "copy", existingHash: null, detail: "Unowned file", remove: false, excluded: false }], warnings: [] } } })
+      await button("Update to v1.1.0", row("Active Mod")).click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "stage_import"))
+      if (await page.getByRole("heading", { name: "Review active-1.1.0.zip" }).count()) await button("Stage mod").click()
+      equal(await calls("apply_deployment"), [], "conflicts not automatically overwritten")
+    },
+    async "explicit update assets are remembered and future releases skip redundant review"() {
+      const release = (version, offset) => ({ tag: `v${version}`, name: version, url: `https://github.com/owner/active/releases/v${version}`, prerelease: false, assets: [{ id: offset, name: `mod-v${version}-windows.zip`, url: `https://github.com/owner/active/windows.zip`, size: 10, supported: true, reason: null }, { id: offset + 1, name: `mod-v${version}-linux.zip`, url: `https://github.com/owner/active/linux.zip`, size: 10, supported: true, reason: null }] })
+      await mock({ editDestinations: { active: { "1.0.0": [{ path: "plugins/new.asi", destination: "plugins/new.asi" }] } } })
+      await page.evaluate((release) => { window.__MOCK__.updates.active = { repository: "owner/active", release, comparison: "newer" } }, release("1.1.0", 10))
+      await library()
+      await button("Check All Updates").click()
+      await button("Update to v1.1.0", row("Active Mod")).click()
+      await dialog().getByRole("button", { name: /windows\.zip/ }).click()
+      await button("Download & Review", dialog()).click()
+      await seen("Updated and deployed Active Mod 1.1.0.")
+      equal((await calls("download_git"))[0].assetId, 10, "explicit first asset")
+      await page.evaluate((release) => { window.__MOCK__.updates.active = { repository: "owner/active", release, comparison: "newer" } }, release("1.2.0", 20))
+      await button("Check All Updates").click()
+      await button("Update to v1.2.0", row("Active Mod")).click()
+      await seen("Updated and deployed Active Mod 1.2.0.")
+      equal((await calls("download_git"))[1].assetId, 20, "remembered platform asset selected in next version")
+      equal(await dialog().count(), 0, "single remembered asset skips release review")
+    },
+    async "edit offers release review even when a single asset would update directly"() {
+      await library()
+      await button("Edit", row("Active Mod")).click()
+      await button("Review releases", dialog()).click()
+      await dialog().getByRole("heading", { name: "Update: Active Mod" }).waitFor()
+      check(await button("Download & Review", dialog()).isVisible(), "release and asset selection remain accessible")
+    },
+    async "a second deployment for the same mod is blocked while automatic deployment is active"() {
+      await library()
+      await mock({ delays: { apply_deployment: 900 } })
+      const outcome = await page.evaluate(async () => {
+        const { applyDeployment } = await import("/src/lib/deployment.ts")
+        const first = applyDeployment({ modId: "base", version: "1.0.0", resolutions: [] })
+        let duplicate = ""
+        try { await applyDeployment({ modId: "BASE", version: "1.0.0", resolutions: [] }) } catch (error) { duplicate = error.message }
+        await first
+        return duplicate
+      })
+      check(outcome.includes("already being deployed"), "same mod cannot deploy twice")
+      equal((await calls("apply_deployment")).length, 1, "only the first command reached the backend")
     },
     async "manual mod checks also check Moonpool updates"() {
       await seen("2 enabled")
@@ -576,12 +783,34 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await seen(message)
     },
     async "folder review increments a duplicate parsed version"() {
-      await mock({ inspectionVersion: "1.0.0", versionLists: { folder: [{ version: "1.0.0", status: "enabled", importedAt: "2026-01-01" }, { version: "1.0.1", status: "staged", importedAt: "2026-01-02" }] } })
+      await mock({ inspectionVersion: "1.0.0", versionLists: { folder: [{ version: "1.0.0", status: "enabled", importedAt: "2026-01-01" }, { version: "1.0.0-1", status: "staged", importedAt: "2026-01-02" }] } })
       await library()
       await button("Review source changes", row("Folder Mod")).click()
       await seen("Review folder")
-      equal(await page.getByRole("textbox", { name: "Version", exact: true }).inputValue(), "1.0.2", "duplicate parsed version and existing patch are skipped")
+      equal(await page.getByRole("textbox", { name: "Version", exact: true }).inputValue(), "1.0.0-2", "duplicate parsed version and existing iterator are skipped")
       equal(await page.getByText(/A mod with this ID already exists/).count(), 0, "existing folder update does not warn about its own ID")
+    },
+    async "safe folder changes stage and deploy without manual review"() {
+      await mock({ delays: { apply_deployment: 900 }, inspectionFiles: [{ path: "folder.asi", destination: "plugins/folder.asi", suggestedDestination: null, size: 10, sha256: "a", metadata: false, optional: false, autoExcluded: false, exclusionReason: null }] })
+      await library()
+      await button("Review source changes", row("Folder Mod")).click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "apply_deployment"))
+      equal(await button("Review source changes", row("Folder Mod")).count(), 0, "stale folder badge is hidden while deployment is still running")
+      await seen("Updated and deployed Folder Mod 2.0.0.")
+      equal(await dialog().count(), 0, "known folder changes do not open manual review")
+      equal((await calls("stage_import"))[0].request.id, "folder", "folder staged directly")
+      equal((await calls("apply_deployment"))[0].request.modId, "folder", "folder deployed automatically")
+      equal(await button("Review source changes", row("Folder Mod")).count(), 0, "stale folder badge is hidden for the new version")
+    },
+    async "native Git assets use standalone inspection"() {
+      const release = { tag: "v2.0.0", name: "Native update", url: "https://github.com/owner/native/releases/v2.0.0", prerelease: false, assets: [{ id: 12, name: "native.asi", url: "https://github.com/owner/native/native.asi", size: 10, supported: true, reason: null }] }
+      await mock({ repositoryRelease: release })
+      await button("Add Mod", page.getByRole("navigation")).click()
+      await page.getByRole("textbox", { name: "Git repository or mod page URL" }).fill("owner/native")
+      await button("Check stable release").click()
+      await button("Download & Review").click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "inspect_import" && call.args.source === "standalone"))
+      equal((await calls("inspect_import"))[0].source, "standalone", "native asset is not treated as an archive")
     },
     async "explicit VISE updates stage the Windows asset without review"() {
       const release = { tag: "v2.0.0", name: "VISE 2", url: "https://github.com/letilav0/VISE/releases/v2.0.0", prerelease: false, assets: [{ id: 10, name: "VISE v2.0.0 for Windows.zip", url: "https://github.com/letilav0/VISE/windows.zip", size: 10, supported: true, reason: null }, { id: 11, name: "VISE v2.0.0 for Linux.zip", url: "https://github.com/letilav0/VISE/linux.zip", size: 10, supported: true, reason: null }] }
@@ -603,7 +832,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await library()
       equal(await calls("stage_import"), [], "checking does not stage automatically")
       await button("Update to v2.0.0", row("VISE")).click()
-      await seen("Staged VISE 2.0.0. Deploy it from Library when ready.")
+      await seen(/Updated and deployed VISE/)
       equal((await calls("stage_import"))[0].request.id, "vise", "explicit update stages directly")
     },
     async "VISE remembers an explicitly selected asset for future updates"() {
@@ -619,16 +848,22 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal((await calls("download_git"))[0].assetId, 11, "explicit asset used")
     },
     async "update review rereads metadata and shows changed dependencies and exclusions"() {
-      await mock({ inspectionMetadata: { dependencies: [{ id: "new-base", range: ">=2.0.0" }], exclusions: ["docs/**"] }, editDependencies: { active: { "1.0.0": [{ id: "old-base", range: null }] } }, editExclusions: { active: ["old/**"] } })
+      await mock({ delays: { plan_deployment: 1200 }, inspectionMetadata: { dependencies: [{ id: "new-base", range: ">=2.0.0" }], exclusions: ["docs/**"] }, editDependencies: { active: { "1.0.0": [{ id: "old-base", range: null }] } }, editExclusions: { active: ["old/**"] } })
       await library()
       await button("Update to v1.1.0", row("Active Mod")).click()
-      await dialog().getByRole("button", { name: /Download/ }).click()
       await seen("Metadata changed: dependencies, exclusions. Review before staging.")
       equal(await page.getByLabel("Dependency 1 mod ID").inputValue(), "new-base", "new dependency from metadata")
       equal(await page.getByLabel("Dependency 1 minimum version").inputValue(), "2.0.0", "new minimum")
       equal(await page.getByLabel("Mod metadata exclusions").inputValue(), "docs/**", "new exclusions")
       await button("Stage mod").click()
       equal((await calls("stage_import"))[0].request.exclusions, ["docs/**"], "metadata exclusions staged")
+      await seen("Deploying Active Mod 1.1.0 automatically…")
+      equal(await page.getByRole("status").getByRole("button", { name: "Deploy", exact: true }).count(), 0, "automatic deployment does not offer another Deploy during planning")
+      const duplicate = await page.evaluate(async () => { const { applyDeployment } = await import("/src/lib/deployment.ts"); try { await applyDeployment({ modId: "active", version: "1.1.0", resolutions: [] }); return "" } catch (error) { return error.message } })
+      check(duplicate.includes("already being deployed"), "manual deployment is also blocked during automatic planning")
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "apply_deployment"))
+      await seen("Deployed Active Mod 1.1.0.")
+      equal(await page.getByRole("status").getByRole("button", { name: "Deploy", exact: true }).count(), 0, "automatically deployed notification does not offer Deploy again")
     },
     async "folder import excludes documentation and discards cleanly"() {
       await button("Add Mod", page.getByRole("navigation")).click()
@@ -719,6 +954,53 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await manual.uncheck()
       await button("Save changes", dialog()).click()
       equal((await calls("save_mod_edit"))[0].edit.destinations["1.0.0"].map((item) => [item.path, item.configOverride]), [["rv_config.txt", false], ["data.bin", null]], "explicit opt-out and reset to automatic")
+    },
+    async "configuration import reports missing files and manual deployment without deploying"() {
+      await button("Settings").click()
+      await mock({ picked: "D:\\backup.json", configurationResult: { applied: 1, missing: ["sample 1: missing.asi (staged file not found; re-import the version)"], deploymentPending: ["sample: deploy 1 manually"] } })
+      await button("Import Configuration").click()
+      await seen("Applied configuration to 1 mod(s).")
+      await seen("sample 1: missing.asi (staged file not found; re-import the version)")
+      await seen("Manual deployment actions")
+      await seen("sample: deploy 1 manually")
+      equal((await calls("import_configuration")).at(-1), { path: "D:\\backup.json", confirm: true }, "confirmed import")
+      equal(await calls("apply_deployment"), [], "configuration import never deploys")
+    },
+    async "deployment profiles can be created and switched with confirmation"() {
+      await button("Settings").click()
+      await page.getByRole("textbox", { name: "Profile name" }).fill("Alternate")
+      await page.getByRole("textbox", { name: "Profile runner" }).fill("D:\\game\\larp-launcher.exe")
+      await button("Create profile").click()
+      await page.getByLabel("Deployment profile", { exact: true }).locator("option").filter({ hasText: "Alternate" }).waitFor({ state: "attached" })
+      await page.getByLabel("Deployment profile", { exact: true }).selectOption({ label: "Alternate" })
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "switch_profile"))
+      equal((await calls("switch_profile")).at(-1), { id: 2, confirm: true }, "profile switch is confirmed")
+      equal((await calls("save_profile")).at(-1).input.runner, "D:\\game\\larp-launcher.exe", "same runner is explicitly saved")
+      await seen("Alternate · Active")
+    },
+    async "shareable mod lists compare entries without deploying"() {
+      await mock({ picked: "D:\\mods.json", modList: [{ id: "sample", name: "Sample", version: "1.0.0", source: "owner/sample", status: "missing" }] })
+      await button("Settings").click()
+      await button("Import mod list").click()
+      await seen("Sample · 1.0.0 · Not installed")
+      equal(await calls("apply_deployment"), [], "importing a list does not deploy")
+      check(await button("Open source").isVisible(), "public source remains accessible")
+    },
+    async "Settings cleans old versions and Dashboard warns when usage is significant"() {
+      await button("Settings").click()
+      await mock({ cleanupUsage: { totalBytes: 1073741824, currentBytes: 0, oldBytes: 1073741824, versions: [{ modId: "active", name: "Active Mod", version: "0.9.0", sizeBytes: 1073741824 }] } })
+      await button("Dashboard").click()
+      await button("Settings").click()
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      await seen("1 GB in 1 removable old version(s); 1 GB staged in total.")
+      await button("Dashboard").click()
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      await seen("Old staged versions use 1 GB")
+      await button("Settings").click()
+      await button("Clean up old versions").click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "cleanup_old_versions"))
+      equal((await calls("cleanup_old_versions")).at(-1), { confirm: true }, "cleanup confirmed")
+      await seen("0 B in 0 removable old version(s); 0 B staged in total.")
     },
     async "settings show save failures and successes"() {
       await button("Settings").click()
@@ -977,6 +1259,21 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await page.getByRole("textbox", { name: "Manual source URL" }).waitFor()
       equal(await page.getByRole("textbox", { name: "Manual source URL" }).inputValue(), source, "website remains available as a manual source")
     },
+    async "VISE linked Git releases are downloaded and saved as repositories"() {
+      await button("Add Mod", page.getByRole("navigation")).click()
+      await button(/Git repository or mod page/).click()
+      const source = "https://vise.website/mod/ultimate-realistic-gun-sounds"
+      const repository = "https://github.com/kisskk7645-cmyk/GTA6-Ultimate-Realistic-Gun-Sounds"
+      await mock({ repositoryRelease: { tag: "v1.0", name: "Gun Sounds", url: repository, repository, prerelease: false, assets: [{ id: 12, name: "mod.zip", url: repository, size: 10, supported: true, reason: null }] } })
+      await page.getByRole("textbox", { name: "Git repository or mod page URL" }).fill(source)
+      await button("Check stable release").click()
+      await seen(`Git repository: ${repository}`)
+      await button("Download & Review").click()
+      equal((await calls("download_git")).at(-1).repository, repository, "download uses discovered Git repository")
+      await button("Stage mod").click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "set_repository"))
+      equal((await calls("set_repository")).at(-1).repository, repository, "discovered Git repository is linked")
+    },
     async "LibertyCity imports allow a manual version when the page omits it"() {
       await button("Add Mod", page.getByRole("navigation")).click()
       await button(/Git repository or mod page/).click()
@@ -995,11 +1292,12 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
     async "old versions are removed together and the selected and enabled versions are kept"() {
       await library()
       await mock({ versionLists: { active: [
-        { version: "1.0.0", status: "enabled", importedAt: "2026-01-01" },
-        { version: "0.9.0", status: "disabled", importedAt: "2025-12-01" },
-        { version: "0.8.0", status: "staged", importedAt: "2025-11-01" },
+        { version: "1.0.0", status: "enabled", importedAt: "2026-01-01", sizeBytes: 1024 },
+        { version: "0.9.0", status: "disabled", importedAt: "2025-12-01", sizeBytes: 2048 },
+        { version: "0.8.0", status: "staged", importedAt: "2025-11-01", sizeBytes: 4096 },
       ] } })
       await button("Versions", row("Active Mod")).click()
+      await seen("Old versions available to remove: 6 KB in staged payloads.", dialog())
       await page.getByLabel("Staged version").selectOption("0.9.0")
       await button("Remove old versions (1)", dialog()).click()
       equal((await calls("plugin:dialog|message")).length, 1, "one bulk confirmation")

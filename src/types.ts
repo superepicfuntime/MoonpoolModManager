@@ -1,6 +1,7 @@
 export type ViewId =
   | "dashboard"
   | "library"
+  | "discover"
   | "add-mod"
   | "activity"
   | "settings"

@@ -25,19 +25,19 @@ export function UpdateAllDialog({ targets, selected, progress, running, error, s
   const selectedCount = remaining.filter(({ mod }) => selected[mod.id]).length
   const allSelected = remaining.length > 0 && selectedCount === remaining.length
 
-  return <Modal open title={selectedOnly ? "Update Selected Mods" : "Update All Mods"} description="Downloads and stages the selected updates with each mod's earlier destinations and exclusions. Game files do not change until you deploy." onClose={() => { if (!running) onClose() }}>
+  return <Modal open title={selectedOnly ? "Update Selected Mods" : "Update All Mods"} description="Downloads and stages updates using earlier choices. Previously deployed mods are applied when safe; conflicts still require review." onClose={() => { if (!running) onClose() }}>
     {error && <ErrorNotice source="Library bulk updates" message={error} className="mb-3" />}
     {remaining.length > 0 && <label className="mb-3 flex items-center gap-2 text-sm">
       <Checkbox checked={allSelected} indeterminate={selectedCount > 0 && !allSelected} disabled={running} onChange={(event) => onSelect(Object.fromEntries(remaining.map(({ mod }) => [mod.id, event.target.checked])))} />
       Select all updates
     </label>}
     <div className="space-y-2">
-      {targets.map(({ mod, update }) => {
+      {targets.map(({ mod, update, folder }) => {
         const state = progress[mod.id]
         return <div key={mod.id} className="flex items-center justify-between gap-3 rounded-lg border border-white/8 p-2">
           <label className="flex items-center gap-2 text-sm">
             <Checkbox checked={Boolean(selected[mod.id])} disabled={running || state?.status === "staged"} onChange={(event) => onSelect({ [mod.id]: event.target.checked })} />
-            {mod.name} · {mod.version} → {update.release?.tag}
+            {mod.name} · {mod.version} → {folder ? folder.suggestedVersion ?? "source changes" : update.release?.tag}
           </label>
           {state?.status === "running" && <span role="status" className="flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle className="size-4 animate-spin text-theme-accent" />{state.detail}</span>}
           {state?.status === "staged" && <span className="text-xs text-theme-accent-soft">{state.detail}</span>}

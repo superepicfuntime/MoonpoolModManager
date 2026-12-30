@@ -138,7 +138,7 @@ impl Catalog {
             fs::remove_dir_all(&archive_dir)?;
         }
         let game: Option<String> = connection.query_row(
-            "SELECT game_path FROM profile_paths WHERE profile_id=1",
+            "SELECT game_path FROM profile_paths WHERE profile_id=(SELECT id FROM active_profile)",
             [],
             |row| row.get(0),
         )?;
@@ -167,12 +167,12 @@ impl Catalog {
             if let Some(game) = game.as_deref()
                 && let Some(destination) = file.destination.as_deref()
             {
-                let owned = connection.query_row("SELECT 1 FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id WHERE o.profile_id=1 AND o.destination=?1 COLLATE NOCASE AND v.mod_id=?2 AND v.version=?3 AND f.relative_path=?4", params![destination, mod_id, version, file.relative], |_| Ok(())).optional()?.is_some();
+                let owned = connection.query_row("SELECT 1 FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id WHERE o.profile_id=(SELECT id FROM active_profile) AND o.destination=?1 COLLATE NOCASE AND v.mod_id=?2 AND v.version=?3 AND f.relative_path=?4", params![destination, mod_id, version, file.relative], |_| Ok(())).optional()?.is_some();
                 if owned {
                     candidates.push(Path::new(game).join(paths::relative(destination)?));
                 }
                 if let Some(destination) = file.destination.as_deref() {
-                    let mut backups = connection.prepare("SELECT backup_path FROM backups WHERE profile_id=1 AND destination=?1 COLLATE NOCASE AND sha256=?2")?;
+                    let mut backups = connection.prepare("SELECT backup_path FROM backups WHERE profile_id=(SELECT id FROM active_profile) AND destination=?1 COLLATE NOCASE AND sha256=?2")?;
                     let backup_paths = backups
                         .query_map(params![destination, file.hash], |row| {
                             row.get::<_, String>(0)
@@ -283,7 +283,7 @@ impl Catalog {
             }
             changed.push((target, original));
         }
-        if let Err(operation) = connection.execute("INSERT INTO history (profile_id,mod_id,action,detail) VALUES (1,?1,'staging_reset',?2)", params![mod_id, format!("Reset {} staged file(s) for {version} to recorded hashes", changed.len())]) {
+        if let Err(operation) = connection.execute("INSERT INTO history (profile_id,mod_id,action,detail) VALUES ((SELECT id FROM active_profile),?1,'staging_reset',?2)", params![mod_id, format!("Reset {} staged file(s) for {version} to recorded hashes", changed.len())]) {
             rollback(&changed)?;
             return Err(operation.into());
         }
@@ -305,7 +305,7 @@ struct Context {
 
 fn context(connection: &Connection, mod_id: &str, version: &str) -> Result<Context, CoreError> {
     let staging: Option<String> = connection.query_row(
-        "SELECT staging_path FROM profile_paths WHERE profile_id=1",
+        "SELECT staging_path FROM profile_paths WHERE profile_id=(SELECT id FROM active_profile)",
         [],
         |row| row.get(0),
     )?;
