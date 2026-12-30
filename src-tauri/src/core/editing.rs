@@ -399,12 +399,18 @@ impl Catalog {
                     [&id],
                     |row| row.get::<_, Option<String>>(0),
                 )?;
+                let previous_source = transaction.query_row(
+                    "SELECT source_url FROM mods WHERE id=?1",
+                    [&id],
+                    |row| row.get::<_, Option<String>>(0),
+                )?;
                 transaction.execute(
                     "UPDATE mods SET repository=?1,source_url=?2 WHERE id=?3",
                     params![repository, source_url, id],
                 )?;
-                if &previous_repository != repository {
+                if &previous_repository != repository || &previous_source != source_url {
                     transaction.execute("DELETE FROM update_cache WHERE mod_id=?1", [&id])?;
+                    transaction.execute("DELETE FROM update_checks WHERE mod_id=?1", [&id])?;
                 }
                 if let Some(folder_path) = folder_path {
                     transaction.execute(

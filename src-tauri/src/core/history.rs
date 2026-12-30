@@ -40,6 +40,7 @@ pub struct ErrorHistoryItem {
     pub created_at: String,
     pub last_seen_at: String,
     pub occurrences: i64,
+    pub minor: bool,
 }
 
 impl Catalog {
@@ -69,6 +70,7 @@ impl Catalog {
         source: String,
         message: String,
         mod_id: Option<String>,
+        minor: bool,
     ) -> Result<(), CoreError> {
         if source.trim().is_empty() || message.trim().is_empty() {
             return Err(CoreError::Catalog(
@@ -80,11 +82,11 @@ impl Catalog {
         }
         let mut connection = self.connect()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let updated = transaction.execute("UPDATE error_history SET last_seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), occurrences=occurrences+1 WHERE id=(SELECT id FROM error_history WHERE profile_id=1 AND source=?1 AND message=?2 AND mod_id IS ?3 AND julianday('now')-julianday(last_seen_at)<1.0/1440 ORDER BY last_seen_at DESC LIMIT 1)", params![source, message, mod_id])?;
+        let updated = transaction.execute("UPDATE error_history SET last_seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), occurrences=occurrences+1, minor=?4 WHERE id=(SELECT id FROM error_history WHERE profile_id=1 AND source=?1 AND message=?2 AND mod_id IS ?3 AND julianday('now')-julianday(last_seen_at)<1.0/1440 ORDER BY last_seen_at DESC LIMIT 1)", params![source, message, mod_id, minor])?;
         if updated == 0 {
             transaction.execute(
-                "INSERT INTO error_history (profile_id,source,message,mod_id) VALUES (1,?1,?2,?3)",
-                params![source, message, mod_id],
+                "INSERT INTO error_history (profile_id,source,message,mod_id,minor) VALUES (1,?1,?2,?3,?4)",
+                params![source, message, mod_id, minor],
             )?;
         }
         transaction.commit()?;
@@ -93,7 +95,7 @@ impl Catalog {
 
     pub fn errors(&self) -> Result<Vec<ErrorHistoryItem>, CoreError> {
         let connection = self.connect()?;
-        let mut query = connection.prepare("SELECT id,mod_id,source,message,created_at,last_seen_at,occurrences FROM error_history WHERE profile_id=1 ORDER BY last_seen_at DESC,id DESC LIMIT 100")?;
+        let mut query = connection.prepare("SELECT id,mod_id,source,message,created_at,last_seen_at,occurrences,minor FROM error_history WHERE profile_id=1 ORDER BY last_seen_at DESC,id DESC LIMIT 100")?;
         let rows = query.query_map([], |row| {
             Ok(ErrorHistoryItem {
                 id: row.get(0)?,
@@ -103,6 +105,7 @@ impl Catalog {
                 created_at: row.get(4)?,
                 last_seen_at: row.get(5)?,
                 occurrences: row.get(6)?,
+                minor: row.get(7)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
@@ -184,6 +187,7 @@ mod tests {
                 "Library".into(),
                 "could not deploy".into(),
                 Some("sample".into()),
+                false,
             )
             .unwrap();
         catalog
@@ -191,10 +195,11 @@ mod tests {
                 "Library".into(),
                 "could not deploy".into(),
                 Some("sample".into()),
+                false,
             )
             .unwrap();
         catalog
-            .record_error("Settings".into(), "could not deploy".into(), None)
+            .record_error("Settings".into(), "could not deploy".into(), None, false)
             .unwrap();
         let reopened = Catalog::new(catalog_path(root.path()));
         let errors = reopened.errors().unwrap();
@@ -203,6 +208,7 @@ mod tests {
         let repeated = errors.iter().find(|item| item.source == "Library").unwrap();
         assert_eq!(repeated.mod_id.as_deref(), Some("sample"));
         assert_eq!(repeated.occurrences, 2);
+        assert!(!repeated.minor);
         assert!(reopened.history(None).unwrap().is_empty());
         let connection = reopened.connect().unwrap();
         connection.execute("UPDATE error_history SET last_seen_at='2000-01-01T00:00:00.000Z' WHERE source='Library'", []).unwrap();
@@ -212,10 +218,39 @@ mod tests {
                 "Library".into(),
                 "could not deploy".into(),
                 Some("sample".into()),
+                false,
             )
             .unwrap();
         assert_eq!(reopened.errors().unwrap().len(), 3);
         reopened.clear_errors().unwrap();
         assert!(reopened.errors().unwrap().is_empty());
+    }
+
+    #[test]
+    fn persists_minor_errors_without_hiding_them_from_history() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(root.path()));
+        catalog
+            .record_error("Settings".into(), "invalid path".into(), None, true)
+            .unwrap();
+        catalog
+            .record_error("Library".into(), "failed to deploy".into(), None, false)
+            .unwrap();
+        let reopened = Catalog::new(catalog_path(root.path()));
+        let errors = reopened.errors().unwrap();
+        assert!(
+            errors
+                .iter()
+                .find(|item| item.message == "invalid path")
+                .unwrap()
+                .minor
+        );
+        assert!(
+            !errors
+                .iter()
+                .find(|item| item.message == "failed to deploy")
+                .unwrap()
+                .minor
+        );
     }
 }

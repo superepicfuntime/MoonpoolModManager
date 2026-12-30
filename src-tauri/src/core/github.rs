@@ -390,6 +390,16 @@ impl Catalog {
         repository: String,
         client: &impl GitProvider,
     ) -> Result<Option<Release>, CoreError> {
+        if super::web_sources::website(&repository) {
+            let web = super::web_sources::WebSources::new()?;
+            if let Some(git) = web.git_repository(&repository)? {
+                let release = self.check_repository(git, client)?;
+                if release.is_some() {
+                    return Ok(release);
+                }
+            }
+            return web.page(&repository).map(Some);
+        }
         let normalized = super::git_sources::normalize_repository(&repository)?;
         let connection = self.connect()?;
         let loader = if normalized.eq_ignore_ascii_case("letilav0/vise")
@@ -430,13 +440,42 @@ impl Catalog {
             )
             .optional()?
             .flatten();
-        let repository =
-            repository.ok_or_else(|| CoreError::Github("link a Git repository first".into()))?;
+        let repository = match repository {
+            Some(repository) => repository,
+            None => {
+                let source = connection
+                    .query_row(
+                        "SELECT source_url FROM mods WHERE id=?1",
+                        [&mod_id],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .flatten()
+                    .ok_or_else(|| {
+                        CoreError::Github(
+                            "link a Git repository or enter a mod source URL first".into(),
+                        )
+                    })?;
+                if !super::web_sources::website(&source) {
+                    return Err(CoreError::Github("automatic update checking is not supported for this source; open the mod page to check manually".into()));
+                }
+                source
+            }
+        };
         if mod_disabled(&connection, &mod_id)? {
             return Ok(Vec::new());
         }
         let version: String = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| row.get(0))?;
-        let releases = client.releases(&repository, include_prereleases)?;
+        let releases = if super::web_sources::website(&repository) {
+            let web = super::web_sources::WebSources::new()?;
+            if let Some(git) = web.git_repository(&repository)? {
+                client.releases(&git, include_prereleases)?
+            } else {
+                web.page(&repository).into_iter().collect()
+            }
+        } else {
+            client.releases(&repository, include_prereleases)?
+        };
         Ok(releases
             .into_iter()
             .filter(|release| matches!(compare(&version, &release.tag), "newer" | "manual"))
@@ -502,15 +541,39 @@ impl Catalog {
         client: &impl GitProvider,
     ) -> Result<UpdateResult, CoreError> {
         let connection = self.connect()?;
-        let repository = connection
+        let (repository, source) = connection
             .query_row(
-                "SELECT repository FROM mods WHERE id=?1",
+                "SELECT repository,source_url FROM mods WHERE id=?1",
                 [&mod_id],
-                |row| row.get::<_, Option<String>>(0),
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                },
             )
             .optional()?
-            .flatten()
-            .ok_or_else(|| CoreError::Github("link a Git repository first".into()))?;
+            .unwrap_or_default();
+        let manual_source = repository.is_none() && source.is_some();
+        let repository = repository
+            .or_else(|| {
+                if mod_id == "vise" {
+                    Some("letilav0/VISE".into())
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                super::import::loader_id(&connection)
+                    .ok()
+                    .flatten()
+                    .filter(|id| id == &mod_id)
+                    .map(|_| "letilav0/VISE".into())
+            })
+            .or(source)
+            .ok_or_else(|| {
+                CoreError::Github("link a Git repository or enter a mod source URL first".into())
+            })?;
         if mod_disabled(&connection, &mod_id)? {
             connection.execute("DELETE FROM update_cache WHERE mod_id=?1", [&mod_id])?;
             return Ok(UpdateResult {
@@ -520,10 +583,27 @@ impl Catalog {
             });
         }
         let version = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| row.get::<_, String>(0))?;
-        let release = match client.latest(&repository) {
-            Ok(release) => {
+        let (repository, release) = match if super::web_sources::website(&repository) {
+            let web = super::web_sources::WebSources::new();
+            web.and_then(|web| {
+                if let Some(git) = web.git_repository(&repository)?
+                    && let Some(release) = client.latest(&git)?
+                {
+                    return Ok((git, Some(release)));
+                }
+                web.page(&repository)
+                    .map(|release| (repository.clone(), Some(release)))
+            })
+        } else if manual_source {
+            Err(CoreError::Github("automatic update checking is not supported for this source; open the mod page to check manually".into()))
+        } else {
+            client
+                .latest(&repository)
+                .map(|release| (repository.clone(), release))
+        } {
+            Ok(result) => {
                 Self::record_check(&connection, &mod_id, None)?;
-                release
+                result
             }
             Err(error) => {
                 Self::record_check(&connection, &mod_id, Some(&error.to_string()))?;
@@ -559,7 +639,7 @@ impl Catalog {
 
     pub fn cached_updates(&self) -> Result<HashMap<String, UpdateResult>, CoreError> {
         let connection = self.connect()?;
-        let mut query = connection.prepare("SELECT c.mod_id, c.repository, c.release_json, c.comparison FROM update_cache c LEFT JOIN mods m ON m.id=c.mod_id WHERE (c.mod_id='vise' AND (m.id IS NULL OR m.repository IS NULL OR m.repository=c.repository)) OR m.repository=c.repository")?;
+        let mut query = connection.prepare("SELECT c.mod_id, c.repository, c.release_json, c.comparison FROM update_cache c LEFT JOIN mods m ON m.id=c.mod_id WHERE (c.mod_id='vise' AND (m.id IS NULL OR m.repository IS NULL OR m.repository=c.repository)) OR m.repository=c.repository OR m.source_url=c.repository OR (m.source_url IS NOT NULL AND c.repository IS NOT NULL)")?;
         let rows = query.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -629,6 +709,52 @@ impl Catalog {
         filename: String,
         client: &impl GitProvider,
     ) -> Result<String, CoreError> {
+        if super::web_sources::website(&repository) {
+            let web = super::web_sources::WebSources::new()?;
+            if asset_id != 0 {
+                let git = web
+                    .git_repository(&repository)?
+                    .ok_or_else(|| github("this website did not list a Git repository"))?;
+                return self.download_github(git, asset_id, filename, client);
+            }
+            let release = web.page(&repository)?;
+            let asset = release.assets.iter().find(|asset| asset.name == filename).ok_or_else(|| github("this release has no public download; download it in your browser and import the archive"))?;
+            let (url, hash) = super::web_sources::download_target(&asset.url)
+                .ok_or_else(|| github("invalid mod download URL"))?;
+            let staging = self
+                .settings()?
+                .staging_path
+                .ok_or_else(|| github("choose a staging folder in Settings first"))?;
+            let directory = PathBuf::from(staging).join(".modmanager").join("downloads");
+            super::import::managed_dir(&directory, &[])?;
+            let path = web.download(&url, &filename, &directory)?;
+            if let Some(hash) = hash {
+                use sha2::{Digest, Sha256};
+                let mut file = File::open(&path)?;
+                let mut hasher = Sha256::new();
+                let mut buffer = [0u8; 65536];
+                loop {
+                    let count = file.read(&mut buffer)?;
+                    if count == 0 {
+                        break;
+                    }
+                    hasher.update(&buffer[..count]);
+                }
+                let actual = hasher
+                    .finalize()
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>();
+                if actual != hash.to_ascii_lowercase() {
+                    std::fs::remove_file(&path)?;
+                    return Err(github("download checksum did not match"));
+                }
+            }
+            return path
+                .to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| github("download path cannot be represented"));
+        }
         let staging = self
             .settings()?
             .staging_path

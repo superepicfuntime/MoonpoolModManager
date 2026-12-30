@@ -405,9 +405,10 @@ pub fn record_error(
     source: String,
     message: String,
     mod_id: Option<String>,
+    minor: bool,
 ) -> Result<(), CommandError> {
     with_catalog(&state, |catalog| {
-        catalog.record_error(source, message, mod_id)
+        catalog.record_error(source, message, mod_id, minor)
     })
 }
 

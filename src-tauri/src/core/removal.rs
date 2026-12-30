@@ -259,6 +259,7 @@ mod tests {
                 version: "1".into(),
                 dependencies: vec![],
                 exclusions: None,
+                source_url: None,
                 destinations: inspection
                     .files
                     .iter()

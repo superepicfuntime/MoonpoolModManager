@@ -61,6 +61,7 @@ export type StageRequest = {
   destinations: Array<{ path: string; destination: string | null; exclude: boolean; configOverride?: boolean | null }>
   dependencies: Dependency[]
   exclusions?: string[]
+  sourceUrl?: string | null
 }
 
 export type ImportDecision = { destination: string | null; exclude: boolean; configOverride?: boolean | null }

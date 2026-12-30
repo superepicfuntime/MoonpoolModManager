@@ -173,10 +173,10 @@ export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError
           <p className="text-xs text-muted-foreground">Git repository (enables automatic update checks)</p>
           <div className="flex gap-2">
             <Input aria-label="Git repository" value={repository} onChange={(event) => setRepository(event.target.value)} placeholder="owner/repo or https://gitlab.com/group/project" />
-            <Button variant="outline" disabled={busy || !mod.repository || repository.trim() !== mod.repository} onClick={() => onCheckUpdate(mod)}>Check updates</Button>
+            <Button variant="outline" disabled={busy || !((mod.repository && repository.trim() === mod.repository) || (mod.sourceUrl && manualLink.trim() === mod.sourceUrl))} onClick={() => onCheckUpdate(mod)}>Check updates</Button>
           </div>
         </div>
-        <p className="text-xs text-muted-foreground">Choose either a Git repository or a manual source URL. Clear one to use the other. Manual links do not enable automatic update checks.</p>
+        <p className="text-xs text-muted-foreground">Choose either a Git repository or a manual source URL. Clear one to use the other. Supported mod websites can also be checked for updates.</p>
       </section>
       <section id="edit-dependencies" tabIndex={-1} aria-labelledby="edit-dependencies-title" className="scroll-mt-12 space-y-2 border-t border-white/8 pt-4 outline-none focus-visible:ring-1 focus-visible:ring-theme-accent/50">
         <h3 id="edit-dependencies-title" className="text-sm font-semibold">Dependencies</h3>

@@ -65,7 +65,7 @@ function LibraryRow({ mod, busy, updates, updateChecks, folderChanges, verificat
   const update = disabled ? undefined : updates[mod.id]
   const updateAvailable = update?.comparison === "newer" || update?.comparison === "manual"
   const hasUpdate = updateAvailable || folderChanged
-  const check = mod.repository ? updateChecks[mod.id] : undefined
+  const check = mod.repository || mod.sourceUrl || mod.loader || mod.id === "vise" ? updateChecks[mod.id] : undefined
 
   function selectRow(event: MouseEvent<HTMLTableRowElement>) {
     if (busy || event.defaultPrevented || (event.target instanceof Element && event.target.closest("button, a, input, label, select, textarea, [role='button'], [role='link'], [contenteditable]"))) return
@@ -139,7 +139,7 @@ function folderSummary(update: FolderUpdate): string {
 
 function SourceLink({ mod, detail, onOpen }: { mod: CatalogMod; detail?: string; onOpen: (url: string) => void }) {
   const url = sourceUrl(mod.repository) ?? manualSourceUrl(mod.sourceUrl)
-  const label = sourceLabel(mod.repository, mod.source)
+  const label = sourceLabel(mod.repository, mod.sourceUrl ?? mod.source)
   if (!url) return <>{label}</>
   return <a href={url} onClick={(event) => { event.preventDefault(); onOpen(url) }} className="text-theme-accent-soft underline-offset-4 hover:underline" title={detail ? `${url}\n${detail}` : url}>{label}</a>
 }
