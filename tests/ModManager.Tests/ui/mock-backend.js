@@ -82,10 +82,10 @@
     get_dashboard: () => ({ mods: state.mods.length, enabled: state.mods.filter((item) => item.status === "enabled").length, recent: state.history }),
     get_history: ({ modId }) => state.history.filter((item) => !modId || item.modId === modId),
     get_errors: () => state.errors,
-    record_error: ({ source, message, modId }) => {
+    record_error: ({ source, message, modId, minor }) => {
       const existing = state.errors.find((item) => item.source === source && item.message === message && item.modId === modId)
-      if (existing) { existing.occurrences++; existing.lastSeenAt = new Date().toISOString() }
-      else state.errors.unshift({ id: state.errors.length + 1, source, message, modId, createdAt: new Date().toISOString(), lastSeenAt: new Date().toISOString(), occurrences: 1 })
+      if (existing) { existing.occurrences++; existing.lastSeenAt = new Date().toISOString(); existing.minor = minor }
+      else state.errors.unshift({ id: state.errors.length + 1, source, message, modId, minor, createdAt: new Date().toISOString(), lastSeenAt: new Date().toISOString(), occurrences: 1 })
     },
     clear_errors: () => { state.errors = [] },
     list_mods: () => state.mods,
@@ -121,7 +121,7 @@
     discard_import: () => null,
     set_repository: ({ repository }) => repository,
     save_game_launch: ({ settings }) => settings,
-    stage_import: ({ request }) => { const existing = find(request.id); const next = mod(request.id, request.name, "staged", { version: request.version, loader: request.id === "vise" || Boolean(existing?.loader) }); if (existing) Object.assign(existing, next); else state.mods.push(next); delete state.updates[request.id]; return next },
+    stage_import: ({ request }) => { const existing = find(request.id); const next = mod(request.id, request.name, "staged", { version: request.version, loader: request.id === "vise" || Boolean(existing?.loader), sourceUrl: request.sourceUrl ?? existing?.sourceUrl ?? null }); if (existing) Object.assign(existing, next); else state.mods.push(next); delete state.updates[request.id]; return next },
     "plugin:dialog|message": ({ buttons }) => (state.confirm ? buttons?.OkCancelCustom?.[0] ?? "Yes" : "Cancel"),
     "plugin:dialog|open": () => state.picked,
     "plugin:opener|open_url": () => null,

@@ -2,7 +2,18 @@
 
 ## Active milestones/issues
 
-No active milestones.
+- [x] Add optional manual mod source url data to add mod screen for non-automatic sources
+  - The same option available in the edit mod screen for non-automatic sources
+- [x] Remove badge from activity button for minor errors (e.g., invalid form entries)
+  - Keep the notification, but we don't need to direct the user's attention to the activity button for minor errors.
+- [x] Make the "Check" button in the library trigger update checks for all mods from all sources
+  - Rename the button to something more descriptive, like "Check All Updates"
+- [x] Add support for downloading and updating mods from other sources
+  - [x] https://vise.website
+  - [x] https://gta6modding.net (just update checking for now, since most downloads require an account)
+  - [x] https://gta6-mods.fr
+  - [x] https://libertycity.net
+  - Try to match a git repository instead, if available. (there may be a link to the repository in the mod page)
 
 ## Later milestones
 

@@ -16,5 +16,6 @@ export type PendingImport = {
   version: string
   currentVersion?: string
   loader?: boolean
+  sourceUrl?: string
 }
 

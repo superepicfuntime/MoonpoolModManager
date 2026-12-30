@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button"
 import { useState } from "react"
 import { preferredReleaseAsset } from "@/lib/release-selection"
 import type { Release, ReleaseAsset } from "@/lib/github"
+import { isWebSource } from "@/lib/github"
 
 type GithubReleaseProps = {
   release: Release
@@ -16,7 +17,7 @@ export function GithubRelease({ release, busy, preferred, onDownload }: GithubRe
   const selected = preferredReleaseAsset(supported, selectedId) ?? preferred
   return <div className="space-y-3">
     <div><p className="text-sm font-medium">{release.name || release.tag}</p><p className="text-xs text-muted-foreground">Tag: {release.tag}. Nothing is staged until you review it.</p></div>
-    {supported.length === 0 && <p className="text-sm text-muted-foreground">This release has no supported .zip, .vmod, .7z, or .rar assets.</p>}
+    {supported.length === 0 && <p className="text-sm text-muted-foreground">{isWebSource(release.url) ? "This site does not offer a public download here. Open the mod page to download it, then import the archive yourself." : "This release has no supported .zip, .vmod, .7z, or .rar assets."}</p>}
     {supported.map((asset) => <button key={asset.id} type="button" aria-pressed={selected?.id === asset.id} disabled={busy} onClick={() => setSelectedId(asset.id)} className={`flex w-full items-center justify-between gap-3 rounded-lg border p-2 text-left transition-colors ${selected?.id === asset.id ? "border-theme-accent/35 bg-theme-accent/8" : "border-white/8 bg-white/[0.02] hover:border-white/20"}`}>
       <div className="min-w-0"><p className="truncate text-sm font-medium">{asset.name}</p><p className="text-xs text-muted-foreground">{asset.size > 0 ? `${asset.size.toLocaleString()} bytes · ` : ""}{asset.supported ? "Supported archive" : asset.reason ?? "Unsupported format; .zip, .vmod, .7z and .rar are supported"}</p></div>
       <span className="shrink-0 text-xs text-theme-accent-soft">{selected?.id === asset.id ? "Selected" : "Select"}</span>

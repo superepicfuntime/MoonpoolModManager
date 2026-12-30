@@ -25,7 +25,8 @@ const JOURNAL_PROGRESS: &str = include_str!("migrations/015_journal_progress.sql
 const UPDATE_CHECKS: &str = include_str!("migrations/016_update_checks.sql");
 const CONFIG_OVERRIDES: &str = include_str!("migrations/017_config_overrides.sql");
 const ERROR_HISTORY: &str = include_str!("migrations/018_error_history.sql");
-const SCHEMA_VERSION: i64 = 18;
+const ERROR_SEVERITY: &str = include_str!("migrations/019_error_severity.sql");
+const SCHEMA_VERSION: i64 = 19;
 static MAINTENANCE: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
@@ -176,6 +177,10 @@ impl Catalog {
         if version < 18 {
             transaction.execute_batch(ERROR_HISTORY)?;
             transaction.pragma_update(None, "user_version", 18)?;
+        }
+        if version < 19 {
+            transaction.execute_batch(ERROR_SEVERITY)?;
+            transaction.pragma_update(None, "user_version", 19)?;
         }
         transaction.commit()?;
         Ok(())

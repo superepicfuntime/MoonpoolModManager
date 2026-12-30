@@ -24,7 +24,7 @@ import { Input } from "@/components/ui/input"
 import { GithubRelease } from "@/components/github-release"
 import { folderVersion, importVersion } from "@/lib/versions"
 import { getVersions } from "@/lib/history"
-import { checkRepository, cleanRepositoryInput, downloadGithub, setRepository, type Release, type ReleaseAsset } from "@/lib/github"
+import { checkRepository, cleanRepositoryInput, downloadGithub, isWebSource, setRepository, type Release, type ReleaseAsset } from "@/lib/github"
 import type { PendingImport } from "@/types"
 import { formatDependencies, parseDependencies } from "@/lib/dependencies"
 import { DependencyEditor } from "@/components/lazy-dependency-editor"
@@ -44,8 +44,8 @@ const sources = [
   {
     id: "github",
     icon: GitBranch,
-    title: "Git repository",
-    detail: "GitHub, GitLab, Gitea, Forgejo, or Codeberg.",
+    title: "Git repository or mod page",
+    detail: "GitHub, GitLab, Gitea, Forgejo, Codeberg, or a supported mod website.",
   },
   {
     id: "archive",
@@ -99,6 +99,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
   const [release, setRelease] = useState<Release | null>(null)
   const [linkedRepository, setLinkedRepository] = useState<string | null>(null)
   const [linkedVersion, setLinkedVersion] = useState<string | null>(null)
+  const [manualLink, setManualLink] = useState("")
   const [dependencyText, setDependencyText] = useState("")
   const [excludedFiles, setExcludedFiles] = useState<Record<string, boolean>>({})
   const [excludedDirs, setExcludedDirs] = useState<Record<string, boolean>>({})
@@ -183,6 +184,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       setExcludedDirs({})
       setLinkedRepository(pendingImport.repository || null)
       setLinkedVersion(pendingImport.source === "folder" ? null : pendingImport.version)
+      setManualLink(pendingImport.sourceUrl ?? "")
       // Consuming the import deactivates this effect, so the finally below would skip this.
       setBusy(false)
       setError(null)
@@ -243,7 +245,9 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
         setVersion(importVersion(result.version, release?.tag))
         await applyDecisions(result, result.id)
         setError(null)
-        setLinkedRepository(cleanRepositoryInput(repository))
+        const input = cleanRepositoryInput(repository)
+        setLinkedRepository(isWebSource(input) ? null : input)
+        if (isWebSource(input)) setManualLink(input)
         setLinkedVersion(release?.tag ?? null)
       } catch (error) {
         setError(errorMessage(error))
@@ -262,6 +266,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       setRelease(null)
       setLinkedRepository(null)
       setLinkedVersion(null)
+      setManualLink("")
       setDependencyText("")
       setModExclusions(null)
       setMetadataChangesList([])
@@ -287,6 +292,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
         destinations: inspection.files.map((file) => ({ path: file.path, destination: isExcluded(file.path) ? null : destinations[file.path]?.trim() || null, exclude: file.path in excludedFiles ? excludedFiles[file.path] : directoryOverride(file.path, excludedDirs) === true, configOverride: configOverrides[file.path] ?? null })),
         dependencies: parseDependencies(dependencyText),
         ...(modExclusions !== null ? { exclusions: parseExclusions(modExclusions) } : {}),
+        ...(inspection.source !== "folder" && !linkedRepository ? { sourceUrl: manualLink.trim() || null } : {}),
       })
       inspectionToken.current = null
       setSuccess(result)
@@ -300,6 +306,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       setRelease(null)
       setLinkedRepository(null)
       setLinkedVersion(null)
+      setManualLink("")
       setDependencyText("")
       setModExclusions(null)
       setMetadataChangesList([])
@@ -386,7 +393,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
             })}
           </div>
 
-          {source === "github" && <div className="mt-5 space-y-4"><label className="block space-y-1 text-xs"><span>Git repository</span><Input value={repository} onChange={(event) => { repositoryRequest.current++; setRepositoryValue(event.target.value); setRelease(null) }} placeholder="owner/repo or https://gitlab.com/group/project" /></label>{release && <GithubRelease key={release.url} release={release} busy={busy} onDownload={(asset) => void download(asset)} />}</div>}
+          {source === "github" && <div className="mt-5 space-y-4"><label className="block space-y-1 text-xs"><span>Git repository or mod page URL</span><Input value={repository} onChange={(event) => { repositoryRequest.current++; setRepositoryValue(event.target.value); setRelease(null) }} placeholder="owner/repo or https://vise.website/mod/example" /></label>{release && <GithubRelease key={release.url} release={release} busy={busy} onDownload={(asset) => void download(asset)} />}</div>}
 
           {(source !== "github" || !release) && <div className="mt-6 flex items-start gap-3 rounded-xl border border-sky-300/10 bg-sky-300/[0.035] p-4">
             <Info className="mt-0.5 size-4 shrink-0 text-sky-200" />
@@ -422,6 +429,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
             <label className="space-y-1 text-xs"><span>Display name</span><Input value={name} onChange={(event) => setName(event.target.value)} placeholder="Example Mod" /></label>
             <label className="space-y-1 text-xs"><span>Version</span><Input value={version} onChange={(event) => setVersion(event.target.value)} placeholder="1.0.0" /></label>
           </div>
+          {inspection.source !== "folder" && !linkedRepository && <label className="block space-y-1 text-xs"><span>Manual source URL (optional)</span><Input aria-label="Manual source URL" value={manualLink} onChange={(event) => setManualLink(event.target.value)} placeholder="https://example.com/mod-page" /><span className="text-muted-foreground">A link to the mod page. Supported mod websites can also be checked for updates.</span></label>}
           {inspection.source === "folder" && inspection.id === null && inspection.name === null && <p className="text-xs text-theme-accent-soft">This folder has no reliable mod identity. Enter a mod ID and display name before staging.</p>}
           {metadataChangesList.length > 0 && <p role="status" className="text-xs text-theme-accent-soft">Metadata changed: {metadataChangesList.join(", ")}. Review before staging.</p>}
           {inspection.metadata?.destinations && <p className="text-xs text-muted-foreground">Manifest destinations: {Object.entries(inspection.metadata.destinations).map(([path, destination]) => `${path} → ${destination}`).join("; ")}</p>}

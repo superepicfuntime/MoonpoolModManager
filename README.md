@@ -63,6 +63,7 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for tests and architecture.
 | Source | Details |
 | --- | --- |
 | Git release | GitHub, GitLab, Gitea, Forgejo, and Codeberg, including self-hosted servers |
+| Mod website | VISE, GTA6Modding (update checks only), GTA6 Mods FR, and LibertyCity |
 | Archive | `.zip`, `.vmod`, `.7z`, and `.rar` |
 | Local folder | Watched for changes after import |
 | Standalone file | `.asi` or `.dll` |
@@ -83,6 +84,13 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for tests and architecture.
 - Git repository links can include a releases page or tracking query; Moonpool
   cleans them to the repository. A linked semantic release tag takes precedence
   over packaging suffixes such as `-VISE`; prereleases such as `-rc2` are kept.
+- Archive and standalone imports can save an optional manual source URL for
+  later reference. For supported mod websites, Moonpool checks the latest version
+  and prefers a linked Git repository when available. Public downloads are
+  supported; if a site requires a browser challenge or sign-in, download there
+  and import the archive yourself. GTA6Modding is update-check only.
+- **Check All** in Library checks all eligible mod sources and folders, plus
+  Moonpool updates. When mods are selected, it checks the selection.
 - Repository downloads are deleted once staged, because the version keeps its
   own copy of the archive. Abandoned downloads and import reviews are removed at
   startup after seven days.

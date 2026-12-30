@@ -22,3 +22,4 @@ pub mod removal;
 pub mod settings;
 mod staging_layout;
 pub mod staging_repair;
+pub mod web_sources;

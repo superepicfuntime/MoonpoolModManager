@@ -313,7 +313,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       const badge = row("Folder Mod").getByRole("img", { name: "Update Available" })
       equal(await badge.count(), 1, "a folder and repository update show one badge")
       await page.evaluate(() => { window.__MOCK__.folders.folder = { ...window.__MOCK__.folders.folder, error: "source path is unavailable" } })
-      await button("Check Updates").click()
+      await button("Check All Updates").click()
       await row("Folder Mod").getByRole("img", { name: "Source folder unavailable" }).waitFor()
       equal(await row("Folder Mod").getByRole("img", { name: "Update Available" }).count(), 1, "repository update is still visible")
     },
@@ -487,7 +487,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await page.waitForFunction((count) => window.__MOCK__.calls.filter((call) => call.name === "check_app_update").length > count, before)
       await library()
       const libraryBefore = (await calls("check_app_update")).length
-      await button("Check Updates").click()
+      await button("Check All Updates").click()
       await page.waitForFunction((count) => window.__MOCK__.calls.filter((call) => call.name === "check_app_update").length > count, libraryBefore)
     },
     async "dashboard shows a short last check inside the Updates card"() {
@@ -567,6 +567,17 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal(await dialog().count(), 0, "safe deployment from the staged message does not open a review")
       equal((await calls("discard_import")).length, 1, "discarded reviews")
       equal((await calls("stage_import"))[0].request.destinations.map((item) => item.destination), ["plugins/new.asi", null], "destinations")
+    },
+    async "manual source URLs can be saved at import for archive and standalone mods"() {
+      await button("Add Mod", page.getByRole("navigation")).click()
+      await mock({ picked: "D:\\mods\\new.zip" })
+      await page.getByRole("button", { name: /Archive Import/ }).click()
+      await button("Choose archive").click()
+      await page.getByRole("textbox", { name: "Manual source URL" }).fill("https://example.com/mod")
+      await button("Stage mod").click()
+      equal((await calls("stage_import"))[0].request.sourceUrl, "https://example.com/mod", "manual URL saved atomically")
+      await button("View Library").click()
+      await row("New Mod").getByRole("link").waitFor()
     },
     async "automatic exclusions stay hidden unless revealed and explicit overrides remain visible"() {
       await button("Add Mod", page.getByRole("navigation")).click()
@@ -730,14 +741,24 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await seen("No errors recorded.")
       check(await page.getByRole("main").getByText("Errors", { exact: true }).isVisible(), "empty error history remains visible")
       await button("Settings").click()
-      await mock({ failures: { save_settings: "Invalid game folder" } })
+      await mock({ failures: { save_settings: "Game folder could not be opened" } })
       await button("Save Folders").click()
-      await page.getByRole("alert").getByText("Invalid game folder").waitFor()
+      await page.getByRole("alert").getByText("Game folder could not be opened").waitFor()
       await page.waitForFunction(() => document.querySelector("#activity-errors-description")?.textContent.includes("1 new error"))
       await button("Activity").click()
       await seen("Details & possible fixes")
       await seen("Check the folder paths in Settings and make sure they exist and are accessible.")
       equal(await page.locator("#activity-errors-description").count(), 0, "opening Activity marks errors read")
+    },
+    async "minor errors notify and remain in Activity without flagging the sidebar"() {
+      await button("Settings").click()
+      await mock({ failures: { save_settings: "Invalid game folder" } })
+      await button("Save Folders").click()
+      await seen("Invalid game folder")
+      await page.waitForFunction(() => window.__MOCK__.errors.some((item) => item.message === "Invalid game folder" && item.minor))
+      equal(await page.locator("#activity-errors-description").count(), 0, "minor input errors do not flag Activity")
+      await button("Activity").click()
+      await seen("Invalid game folder")
     },
     async "Activity can expand and collapse all saved error details"() {
       await mock({ errors: [
@@ -843,7 +864,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Add Mod", page.getByRole("navigation")).click()
       await seen("Review Mod Identity")
       await mock({ repositoryRelease: { tag: "v1.0.0", name: "Release", url: "https://github.com/owner/repo/releases/v1.0.0", prerelease: false, assets: [{ id: 1, name: "mod.zip", url: "https://github.com/owner/repo/mod.zip", size: 10, supported: true, reason: null }] } })
-      const repository = page.getByRole("textbox", { name: "Git repository" })
+      const repository = page.getByRole("textbox", { name: "Git repository or mod page URL" })
       await repository.fill("owner/repo")
       await button("Check stable release").click()
       await seen("mod.zip")
@@ -854,6 +875,19 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await seen("mod.zip")
       await button("Archive Import a .zip, .vmod, .7z, or .rar archive.").click()
       await seen("Review Mod Identity")
+    },
+    async "supported mod websites check releases and retain their source"() {
+      await button("Add Mod", page.getByRole("navigation")).click()
+      await button(/Git repository or mod page/).click()
+      const source = "https://gta6-mods.fr/example/"
+      await mock({ repositoryRelease: { tag: "v1.0.0", name: "Release", url: source, prerelease: false, assets: [{ id: 0, name: "mod.zip", url: source, size: 10, supported: true, reason: null }] } })
+      await page.getByRole("textbox", { name: "Git repository or mod page URL" }).fill(source)
+      await button("Check stable release").click()
+      equal((await calls("check_repository")).at(-1), { repository: source }, "website URL is checked")
+      await seen("mod.zip")
+      await button("Download & Review").click()
+      await page.getByRole("textbox", { name: "Manual source URL" }).waitFor()
+      equal(await page.getByRole("textbox", { name: "Manual source URL" }).inputValue(), source, "website remains available as a manual source")
     },
     async "old versions are removed together and the selected and enabled versions are kept"() {
       await library()
@@ -902,7 +936,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await indicator.focus()
       await seen("GitHub unavailable", page.locator("[data-radix-popper-content-wrapper]"))
       await mock({ failures: {} })
-      await button("Check Updates").click()
+      await button("Check All Updates").click()
       await indicator.waitFor({ state: "detached" })
     },
     async "native and browser drops open imports without bypassing review"() {

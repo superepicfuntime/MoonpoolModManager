@@ -32,6 +32,13 @@ the current modal when applicable; global feedback is anchored above Launch Game
 in the sidebar. Failed Settings and Edit Mod saves can revert to their last
 saved drafts without issuing another backend mutation. The sidebar tracks unread errors using a
 local cursor; opening Activity marks the latest recorded occurrence as read.
+Minor validation errors retain their notification and history entry but are not
+included in the sidebar unread count.
+
+Mod website parsing lives in `core/web_sources.rs` independently of Tauri.
+Git links found on supported pages take precedence; GTA6Modding is update-only.
+Direct public downloads are validated by host and optional SHA-256; websites
+that require sign-in or browser challenges surface a manual import fallback.
 
 ## Commands
 

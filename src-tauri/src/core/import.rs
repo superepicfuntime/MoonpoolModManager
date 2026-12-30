@@ -138,6 +138,8 @@ pub struct StageRequest {
     pub dependencies: Vec<Dependency>,
     #[serde(default)]
     pub exclusions: Option<Vec<String>>,
+    #[serde(default)]
+    pub source_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -213,6 +215,15 @@ impl Catalog {
                     "remove the Git repository before setting a manual source URL",
                 ));
             }
+        }
+        let previous = connection.query_row(
+            "SELECT source_url FROM mods WHERE id=?1",
+            [&mod_id],
+            |row| row.get::<_, Option<String>>(0),
+        )?;
+        if previous != url {
+            connection.execute("DELETE FROM update_cache WHERE mod_id=?1", [&mod_id])?;
+            connection.execute("DELETE FROM update_checks WHERE mod_id=?1", [&mod_id])?;
         }
         connection.execute(
             "UPDATE mods SET source_url=?1 WHERE id=?2",
@@ -661,6 +672,39 @@ impl Catalog {
         }
         let mut connection = self.connect()?;
         let loader_id = loader_id(&connection)?;
+        let source_url = manual_source_url(request.source_url.clone())?;
+        let previous_url = connection
+            .query_row(
+                "SELECT source_url FROM mods WHERE id=?1",
+                [&request.id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        let saved_url = source_url.clone().or(previous_url);
+        if source_url.is_some() {
+            if inspection.source == SourceKind::Folder {
+                return Err(invalid(
+                    "manual source URLs are only available for archive and standalone mods",
+                ));
+            }
+            let repository = connection
+                .query_row(
+                    "SELECT repository FROM mods WHERE id=?1",
+                    [&request.id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten();
+            if repository
+                .as_ref()
+                .is_some_and(|value| !value.trim().is_empty())
+            {
+                return Err(invalid(
+                    "remove the Git repository before setting a manual source URL",
+                ));
+            }
+        }
         if inspection.loader && request.id != loader_id.as_deref().unwrap_or("vise") {
             return Err(invalid("use the existing VISE loader mod ID"));
         }
@@ -826,6 +870,12 @@ impl Catalog {
             None
         };
         transaction.execute("INSERT INTO mods (id, name, source_type, source_reference, loader) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET name = excluded.name, loader = MAX(mods.loader, excluded.loader), source_reference = CASE WHEN mods.source_type='folder' AND excluded.source_type='folder' THEN excluded.source_reference ELSE mods.source_reference END", params![request.id, request.name, source_name(inspection.source), inspection.source_path, inspection.loader || request.id == "vise"])?;
+        if let Some(url) = &source_url {
+            transaction.execute(
+                "UPDATE mods SET source_url=?1 WHERE id=?2",
+                params![url, request.id],
+            )?;
+        }
         if let Some(exclusions) = exclusions {
             transaction.execute("DELETE FROM mod_exclusions WHERE mod_id=?1", [&request.id])?;
             for pattern in exclusions {
@@ -891,7 +941,7 @@ impl Catalog {
             source: source_name(inspection.source).into(),
             status: "staged".into(),
             repository: None,
-            source_url: None,
+            source_url: saved_url,
             added_at,
             loader,
         })
@@ -2092,6 +2142,7 @@ mod tests {
             version: version.into(),
             dependencies: inspection.dependencies.clone(),
             exclusions: None,
+            source_url: None,
             destinations: inspection
                 .files
                 .iter()
@@ -2361,6 +2412,27 @@ mod tests {
             catalog
                 .set_mod_source_url("sample".into(), Some("https://example.com/mod".into()))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn manual_source_url_can_be_saved_with_a_new_archive_import() {
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("sample.zip");
+        archive(&source, &[("plugins/sample.asi", b"binary")]);
+        let inspection = catalog
+            .inspect_import(source.to_string_lossy().into(), SourceKind::Archive)
+            .unwrap();
+        let mut request = request(&inspection, "sample", "Sample", "1");
+        request.source_url = Some("https://example.com/mod".into());
+        let staged = catalog.stage_import(request).unwrap();
+        assert_eq!(
+            staged.source_url.as_deref(),
+            Some("https://example.com/mod")
+        );
+        assert_eq!(
+            catalog.list_mods().unwrap()[0].source_url.as_deref(),
+            Some("https://example.com/mod")
         );
     }
 
@@ -2850,6 +2922,7 @@ mod tests {
                 version: "1.0.0".into(),
                 dependencies: vec![],
                 exclusions: None,
+                source_url: None,
                 destinations: inspection
                     .files
                     .iter()

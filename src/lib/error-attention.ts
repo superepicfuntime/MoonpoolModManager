@@ -1,12 +1,12 @@
 export type ErrorCursor = { lastSeenAt: string; id: number }
-type ErrorEntry = ErrorCursor
+type ErrorEntry = ErrorCursor & { minor?: boolean }
 
 export function latestError(errors: ErrorEntry[]): ErrorCursor | null {
   return errors.reduce<ErrorCursor | null>((latest, error) => !latest || error.lastSeenAt > latest.lastSeenAt || (error.lastSeenAt === latest.lastSeenAt && error.id > latest.id) ? { lastSeenAt: error.lastSeenAt, id: error.id } : latest, null)
 }
 
 export function unreadErrors(errors: ErrorEntry[], cursor: ErrorCursor | null): number {
-  return errors.filter((error) => !cursor || error.lastSeenAt > cursor.lastSeenAt || (error.lastSeenAt === cursor.lastSeenAt && error.id > cursor.id)).length
+  return errors.filter((error) => !error.minor && (!cursor || error.lastSeenAt > cursor.lastSeenAt || (error.lastSeenAt === cursor.lastSeenAt && error.id > cursor.id))).length
 }
 
 export function readErrorCursor(value: string | null): ErrorCursor | null {

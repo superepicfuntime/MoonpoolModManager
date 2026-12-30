@@ -4,6 +4,8 @@
 
 - Automatically exclude installation scripts and common documentation files; hide built-in exclusions by default while keeping explicit overrides visible.
 - Preserve image, model, sound, and other asset files, including those inside documentation or example folders.
+- Save optional manual source URLs during archive and standalone imports; check VISE, GTA6Modding, GTA6 Mods FR, and LibertyCity, preferring linked Git repositories when available.
+- Check all eligible mod sources and folders from Library; minor validation errors still notify and remain in Activity without flagging its sidebar badge.
 
 ## 1.3.0
 

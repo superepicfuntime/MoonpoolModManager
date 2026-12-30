@@ -284,6 +284,7 @@ mod tests {
                 version: "1.0.0".into(),
                 dependencies: Vec::new(),
                 exclusions: None,
+                source_url: None,
                 destinations: inspection
                     .files
                     .iter()
