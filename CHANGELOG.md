@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1
+
+- Identify profiles by their runner executable as well as their game folder; profiles for the same runner switch safely even when their folders differ.
+- Show and configure each profile's runner in Settings, and preserve runner arguments when creating another profile for the same runner.
+
 ## 1.5.0
 
 - Add deployment profiles for separate game folders or multiple mod selections for the same runner; switching confirms before disabling old mods and deploying saved selections.

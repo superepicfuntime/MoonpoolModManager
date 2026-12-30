@@ -201,7 +201,7 @@ function App() {
     const profile = profiles.find((item) => item.id === id)
     if (!profile || profile.active || switching || deploying) return
     try {
-      if (!await ask(`Switch to ${profile.name}? Profiles sharing the same game folder will disable the current profile's mods before deploying this profile's saved selections.`, { title: "Switch deployment profile?", kind: "warning", okLabel: "Switch profile", cancelLabel: "Cancel" })) return
+      if (!await ask(`Switch to ${profile.name}? Profiles sharing the same runner or game folder will disable the current profile's mods before deploying this profile's saved selections.`, { title: "Switch deployment profile?", kind: "warning", okLabel: "Switch profile", cancelLabel: "Cancel" })) return
       setSwitching(true)
       const missing = await switchProfile(id, true)
       setSettings(await getSettings())

@@ -13,6 +13,8 @@ pub struct DeploymentProfile {
     pub id: i64,
     pub name: String,
     pub game_path: Option<String>,
+    pub runner: Option<String>,
+    pub configured_runner: Option<String>,
     pub active: bool,
     pub mod_count: i64,
 }
@@ -22,6 +24,15 @@ pub struct DeploymentProfile {
 pub struct ProfileInput {
     pub name: String,
     pub game_path: Option<String>,
+    #[serde(default, deserialize_with = "runner_value")]
+    pub runner: Option<Option<String>>,
+}
+
+fn runner_value<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 impl Catalog {
@@ -29,15 +40,33 @@ impl Catalog {
         let connection = self.connect()?;
         let mut query = connection.prepare("SELECT p.id,p.name,pp.game_path,p.id=(SELECT id FROM active_profile),(SELECT COUNT(*) FROM profile_selections s WHERE s.profile_id=p.id) FROM profiles p LEFT JOIN profile_paths pp ON pp.profile_id=p.id ORDER BY p.id")?;
         let rows = query.query_map([], |row| {
-            Ok(DeploymentProfile {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                game_path: row.get(2)?,
-                active: row.get(3)?,
-                mod_count: row.get(4)?,
-            })
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, bool>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
         })?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+        let rows = rows.collect::<Result<Vec<_>, _>>()?;
+        drop(query);
+        rows.into_iter()
+            .map(|(id, name, game_path, active, mod_count)| {
+                let launch = super::launch::launch_settings(&connection, id)?;
+                Ok(DeploymentProfile {
+                    id,
+                    name,
+                    runner: launch
+                        .target
+                        .clone()
+                        .or_else(|| super::launch::detected_launcher(game_path.as_deref())),
+                    configured_runner: launch.target,
+                    game_path,
+                    active,
+                    mod_count,
+                })
+            })
+            .collect()
     }
 
     pub fn save_profile(
@@ -125,7 +154,23 @@ impl Catalog {
             )?;
             id
         };
-        if previous.is_none() && same_path(current_game.as_deref(), game.as_deref()) {
+        let current_runner = runner(&transaction, active, current_game.as_deref())?;
+        let requested_runner = input
+            .runner
+            .as_ref()
+            .and_then(|value| value.as_deref())
+            .map(|value| {
+                super::launch::validate_launch_settings(super::launch::GameLaunchSettings {
+                    target: Some(value.into()),
+                    arguments: String::new(),
+                })
+            })
+            .transpose()?
+            .and_then(|settings| settings.target);
+        if previous.is_none()
+            && (same_path(current_game.as_deref(), game.as_deref())
+                || same_runner(current_runner.as_deref(), requested_runner.as_deref()))
+        {
             let key = launch_key(active);
             let new_key = launch_key(id);
             if key != new_key {
@@ -141,8 +186,20 @@ impl Catalog {
         } else if previous
             .as_ref()
             .is_some_and(|previous| !same_path(previous.as_deref(), game.as_deref()))
+            && !same_runner(current_runner.as_deref(), requested_runner.as_deref())
         {
             transaction.execute("DELETE FROM settings WHERE key=?1", [launch_key(id)])?;
+        }
+        if let Some(runner) = input.runner {
+            let existing = super::launch::launch_settings(&transaction, id)?;
+            let settings =
+                super::launch::validate_launch_settings(super::launch::GameLaunchSettings {
+                    target: runner,
+                    arguments: existing.arguments,
+                })?;
+            let value = serde_json::to_string(&settings)
+                .map_err(|error| CoreError::Catalog(error.to_string()))?;
+            transaction.execute("INSERT INTO settings (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![launch_key(id), value])?;
         }
         transaction.commit()?;
         self.profiles()?
@@ -235,7 +292,10 @@ impl Catalog {
         }
         let target_mods = order_selections(&connection, target_mods)?;
         let target_enabled = enabled_mods(&connection, target)?;
-        let shared = same_path(current_game.as_deref(), target_game.as_deref());
+        let current_runner = runner(&connection, current, current_game.as_deref())?;
+        let target_runner = runner(&connection, target, target_game.as_deref())?;
+        let shared = same_path(current_game.as_deref(), target_game.as_deref())
+            || same_runner(current_runner.as_deref(), target_runner.as_deref());
         drop(connection);
         if shared && self.game_launch()?.running {
             return Err(profile_error(
@@ -421,9 +481,41 @@ fn same_path(left: Option<&str>, right: Option<&str>) -> bool {
                         .to_string_lossy()
                         .eq_ignore_ascii_case(&right.to_string_lossy());
             }
+
             left.eq_ignore_ascii_case(right)
         }
         (None, None) => true,
+        _ => false,
+    }
+}
+
+fn runner(
+    connection: &Connection,
+    id: i64,
+    game: Option<&str>,
+) -> Result<Option<String>, CoreError> {
+    let settings = super::launch::launch_settings(connection, id)?;
+    Ok(settings
+        .target
+        .or_else(|| super::launch::detected_launcher(game)))
+}
+
+fn same_runner(left: Option<&str>, right: Option<&str>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right))
+            if left.starts_with("steam://") || right.starts_with("steam://") =>
+        {
+            left == right
+        }
+        (Some(left), Some(right)) => {
+            let normalize = |value: &str| {
+                let path = Path::new(value);
+                super::launch::runner_for_launcher(path)
+                    .map(|runner| path.with_file_name(runner).to_string_lossy().into_owned())
+                    .unwrap_or_else(|| value.to_owned())
+            };
+            same_path(Some(&normalize(left)), Some(&normalize(right)))
+        }
         _ => false,
     }
 }
@@ -510,6 +602,7 @@ mod tests {
                 ProfileInput {
                     name: "Alternate".into(),
                     game_path: None,
+                    runner: None,
                 },
             )
             .unwrap();
@@ -550,6 +643,7 @@ mod tests {
                 ProfileInput {
                     name: "Second runner".into(),
                     game_path: Some(second_game.to_string_lossy().into()),
+                    runner: None,
                 },
             )
             .unwrap();
@@ -575,6 +669,7 @@ mod tests {
                 ProfileInput {
                     name: "Alternate".into(),
                     game_path: None,
+                    runner: None,
                 },
             )
             .unwrap();
@@ -593,5 +688,57 @@ mod tests {
         );
         assert!(game.join("plugins/first.asi").is_file());
         assert!(catalog.profiles().unwrap()[0].active);
+    }
+
+    #[test]
+    fn same_runner_with_different_folders_suspends_old_mods_and_keeps_the_runner() {
+        let (root, catalog, _staging, first_game) = setup();
+        let second_game = root.path().join("second-game");
+        std::fs::create_dir(&second_game).unwrap();
+        let runner = first_game.join("tequila-launcher.exe");
+        std::fs::write(&runner, []).unwrap();
+        catalog
+            .save_game_launch(super::super::launch::GameLaunchSettings {
+                target: Some(runner.to_string_lossy().into()),
+                arguments: "--first".into(),
+            })
+            .unwrap();
+        apply(&catalog, "first");
+        let profile = catalog
+            .save_profile(
+                None,
+                ProfileInput {
+                    name: "Same runner".into(),
+                    game_path: Some(second_game.to_string_lossy().into()),
+                    runner: Some(Some(runner.to_string_lossy().into())),
+                },
+            )
+            .unwrap();
+        assert_eq!(profile.runner, Some(runner.to_string_lossy().into()));
+        assert_eq!(profile.configured_runner, profile.runner);
+        catalog.switch_profile(profile.id, true).unwrap();
+        assert!(!first_game.join("plugins/first.asi").exists());
+        assert_eq!(
+            catalog.game_launch().unwrap().configured_target,
+            Some(runner.to_string_lossy().into())
+        );
+        assert_eq!(catalog.game_launch().unwrap().arguments, "--first");
+        apply(&catalog, "second");
+        assert!(second_game.join("plugins/second.asi").is_file());
+        catalog.switch_profile(1, true).unwrap();
+        assert!(first_game.join("plugins/first.asi").is_file());
+        assert!(!second_game.join("plugins/second.asi").exists());
+    }
+
+    #[test]
+    fn launcher_and_runner_names_identify_the_same_installation() {
+        assert!(same_runner(
+            Some("D:\\game\\tequila-launcher.exe"),
+            Some("D:\\game\\tequila.exe")
+        ));
+        assert!(!same_runner(
+            Some("D:\\first\\tequila-launcher.exe"),
+            Some("D:\\second\\tequila.exe")
+        ));
     }
 }

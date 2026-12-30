@@ -243,7 +243,10 @@ minimum and maximum dependencies for `vise`.
   the old profile's mods when the game folder is shared, and deploys the new
   profile's saved selections. Deploying or enabling a mod saves it to the current
   profile; disabling it removes it from that selection. Staged versions are
-  shared across profiles.
+  shared across profiles. Profiles can also use the same runner executable with
+  different game folders; switching still disables the old profile's mods before
+  deploying the new selection. Set a runner explicitly in each profile, or leave
+  it blank to inherit the current runner or auto-detect it from the folder.
 - **VISE**, the native mod loader, can be installed and updated from the
   Dashboard or Settings. Explicit update requests stage the Windows asset
   without a review when it is known; an ambiguous asset still requires a

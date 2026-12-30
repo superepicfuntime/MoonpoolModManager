@@ -10,6 +10,10 @@ No current later milestones.
 
 ## Completed
 
+### 1.5.1
+
+- [x] Grouped profiles by runner executable as well as game folder, allowing multiple profiles for the same runner with safe switching and preserved launch arguments.
+
 ### 1.5.0
 
 - [x] Added deployment profiles for separate game folders and multiple selections for the same runner, with confirmed switching and shared staged versions.

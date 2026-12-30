@@ -39,8 +39,8 @@ export function setStrategy(strategy: DeploymentStrategy): Promise<DeploymentStr
 
 export type GameLaunchSettings = { target: string | null; arguments: string }
 export type GameLaunch = GameLaunchSettings & { configuredTarget: string | null; detected: boolean; available: boolean; running: boolean; deploying: boolean; error: string | null }
-export type DeploymentProfile = { id: number; name: string; gamePath: string | null; active: boolean; modCount: number }
-export type ProfileInput = { name: string; gamePath: string | null }
+export type DeploymentProfile = { id: number; name: string; gamePath: string | null; runner: string | null; configuredRunner: string | null; active: boolean; modCount: number }
+export type ProfileInput = { name: string; gamePath: string | null; runner?: string | null }
 export function getProfiles(): Promise<DeploymentProfile[]> { return command<DeploymentProfile[]>("get_profiles") }
 export function saveProfile(id: number | null, input: ProfileInput): Promise<DeploymentProfile> { return command<DeploymentProfile>("save_profile", { id, input }) }
 export function removeProfile(id: number): Promise<void> { return command<void>("remove_profile", { id }) }

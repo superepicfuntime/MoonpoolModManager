@@ -77,6 +77,7 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
   const [profileId, setProfileId] = useState<number | null>(null)
   const [profileName, setProfileName] = useState("")
   const [profileGame, setProfileGame] = useState("")
+  const [profileRunner, setProfileRunner] = useState("")
   const [profileBusy, setProfileBusy] = useState(false)
 
   function clearPickerError() { setPickerError(null); setRevertKind(null) }
@@ -241,16 +242,16 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
   }
 
   function editProfile(profile: DeploymentProfile) {
-    setProfileId(profile.id); setProfileName(profile.name); setProfileGame(profile.gamePath ?? "")
+    setProfileId(profile.id); setProfileName(profile.name); setProfileGame(profile.gamePath ?? ""); setProfileRunner(profile.configuredRunner ?? "")
   }
 
   async function persistProfile() {
     setProfileBusy(true)
     try {
-      await saveProfile(profileId, { name: profileName, gamePath: profileGame.trim() || null })
+      await saveProfile(profileId, { name: profileName, gamePath: profileGame.trim() || null, runner: profileRunner.trim() || (profileId ? null : undefined) })
       onProfilesChange()
       onCatalogChange()
-      setProfileId(null); setProfileName(""); setProfileGame("")
+      setProfileId(null); setProfileName(""); setProfileGame(""); setProfileRunner("")
     } catch (error) { setPickerError(errorMessage(error)) }
     finally { setProfileBusy(false) }
   }
@@ -259,7 +260,7 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
     try {
       if (!await ask(`Remove the ${profile.name} profile? Its saved mod selection is removed; staged files are kept. Deployed mods must be disabled first.`, { title: "Remove deployment profile?", kind: "warning", okLabel: "Remove profile", cancelLabel: "Cancel" })) return
       await removeProfile(profile.id)
-      if (profileId === profile.id) { setProfileId(null); setProfileName(""); setProfileGame("") }
+      if (profileId === profile.id) { setProfileId(null); setProfileName(""); setProfileGame(""); setProfileRunner("") }
       onProfilesChange()
     } catch (error) { setPickerError(errorMessage(error)) }
   }
@@ -318,11 +319,11 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
       </section>
       <div className="flex items-center justify-end gap-3">{saved && <Notice compact message="Folders saved." />}<Button variant="outline" title="Review your folder setup." onClick={onOpenWizard}>Run Setup Wizard</Button><Button className="bg-theme-accent text-theme-accent-foreground hover:bg-theme-accent-hover" disabled={loading || saving} onClick={() => void save()}>{saving ? "Saving..." : "Save Folders"}</Button></div>
       </SettingsSection>
-      <SettingsSection id="settings-profiles" title="Profiles" description="Keep separate mod selections for different runners or for the same game folder. Switching profiles asks before disabling or deploying mods.">
-      <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>Profiles</CardTitle><CardDescription>Staged versions are shared. A new profile with no game folder uses the current profile's folder and launcher settings.</CardDescription></CardHeader><CardContent className="space-y-3">
-        <div className="space-y-2">{profiles.map((profile) => <div key={profile.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/8 p-2"><div><p className="text-sm font-medium">{profile.name}{profile.active ? " · Active" : ""}</p><p className="text-xs text-muted-foreground">{profile.gamePath ?? "No game folder"} · {profile.modCount} selected mod{profile.modCount === 1 ? "" : "s"}</p></div><div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => editProfile(profile)}>Edit</Button><Button size="sm" variant="outline" disabled={profile.active || switching} onClick={() => onSwitchProfile(profile.id)}>Switch</Button><Button size="sm" variant="outline" disabled={profile.id === 1 || profile.active} onClick={() => void deleteProfile(profile)}>Remove</Button></div></div>)}</div>
-        <div className="grid gap-2 sm:grid-cols-2"><label className="space-y-1 text-xs"><span>Profile name</span><Input aria-label="Profile name" value={profileName} onChange={(event) => setProfileName(event.target.value)} /></label><label className="space-y-1 text-xs"><span>Game folder (optional)</span><Input aria-label="Profile folder" value={profileGame} onChange={(event) => setProfileGame(event.target.value)} placeholder="Use the current game folder for new profiles" /></label></div>
-        <div className="flex gap-2"><Button variant="outline" disabled={profileBusy || !profileName.trim()} onClick={() => void persistProfile()}>{profileBusy ? "Saving..." : profileId ? "Save profile" : "Create profile"}</Button>{profileId && <Button variant="outline" onClick={() => { setProfileId(null); setProfileName(""); setProfileGame("") }}>New profile</Button>}</div>
+      <SettingsSection id="settings-profiles" title="Profiles" description="Keep separate mod selections for different runners or for the same runner. Switching profiles asks before disabling or deploying mods.">
+      <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>Profiles</CardTitle><CardDescription>Staged versions are shared. New profiles inherit the current folder and runner unless you choose another. Profiles with the same runner switch safely even when their game folders differ.</CardDescription></CardHeader><CardContent className="space-y-3">
+        <div className="space-y-2">{profiles.map((profile) => <div key={profile.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/8 p-2"><div><p className="text-sm font-medium">{profile.name}{profile.active ? " · Active" : ""}</p><p className="text-xs text-muted-foreground">{profile.gamePath ?? "No game folder"} · {profile.modCount} selected mod{profile.modCount === 1 ? "" : "s"}</p><p className="text-xs text-muted-foreground">Runner: {profile.runner ?? "Auto-detect from game folder"}</p></div><div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => editProfile(profile)}>Edit</Button><Button size="sm" variant="outline" disabled={profile.active || switching} onClick={() => onSwitchProfile(profile.id)}>Switch</Button><Button size="sm" variant="outline" disabled={profile.id === 1 || profile.active} onClick={() => void deleteProfile(profile)}>Remove</Button></div></div>)}</div>
+        <div className="grid gap-2 sm:grid-cols-2"><label className="space-y-1 text-xs"><span>Profile name</span><Input aria-label="Profile name" value={profileName} onChange={(event) => setProfileName(event.target.value)} /></label><label className="space-y-1 text-xs"><span>Game folder (optional)</span><Input aria-label="Profile folder" value={profileGame} onChange={(event) => setProfileGame(event.target.value)} placeholder="Use the current game folder for new profiles" /></label><label className="space-y-1 text-xs sm:col-span-2"><span>Runner executable or Steam URL (optional)</span><Input aria-label="Profile runner" value={profileRunner} onChange={(event) => setProfileRunner(event.target.value)} placeholder="Use the current runner or auto-detect from the folder" /></label></div>
+        <div className="flex gap-2"><Button variant="outline" disabled={profileBusy || !profileName.trim()} onClick={() => void persistProfile()}>{profileBusy ? "Saving..." : profileId ? "Save profile" : "Create profile"}</Button>{profileId && <Button variant="outline" onClick={() => { setProfileId(null); setProfileName(""); setProfileGame(""); setProfileRunner("") }}>New profile</Button>}</div>
       </CardContent></Card>
       </SettingsSection>
       <SettingsSection id="settings-launch" title="Launch" description="Configure how Moonpool starts the game.">

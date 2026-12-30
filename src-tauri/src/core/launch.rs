@@ -46,17 +46,8 @@ const GAMES: [&str; 6] = [
 impl Catalog {
     pub fn game_launch(&self) -> Result<GameLaunch, CoreError> {
         let connection = self.connect()?;
-        let key = super::profiles::launch_key(super::profiles::active_id(&connection)?);
-        let saved: Option<String> = connection
-            .query_row("SELECT value FROM settings WHERE key=?1", [&key], |row| {
-                row.get(0)
-            })
-            .optional()?;
-        let saved = saved
-            .map(|value| serde_json::from_str::<GameLaunchSettings>(&value))
-            .transpose()
-            .map_err(|error| CoreError::Catalog(error.to_string()))?
-            .unwrap_or_default();
+        let id = super::profiles::active_id(&connection)?;
+        let saved = launch_settings(&connection, id)?;
         let game = connection.query_row(
             "SELECT game_path FROM profile_paths WHERE profile_id=(SELECT id FROM active_profile)",
             [],
@@ -85,25 +76,7 @@ impl Catalog {
     }
 
     pub fn save_game_launch(&self, settings: GameLaunchSettings) -> Result<GameLaunch, CoreError> {
-        let (target, extra) = settings
-            .target
-            .as_deref()
-            .map(split_target)
-            .unwrap_or_default();
-        let settings = GameLaunchSettings {
-            target,
-            arguments: format!("{extra} {}", settings.arguments).trim().to_owned(),
-        };
-        parse_arguments(&settings.arguments)?;
-        if let Some(target) = &settings.target {
-            validate_target(target)?;
-        }
-        if settings.target.as_deref().is_some_and(is_steam) && !settings.arguments.is_empty() {
-            return Err(CoreError::InvalidPath {
-                field: "game arguments",
-                message: "Steam launch URLs do not take separate arguments".into(),
-            });
-        }
+        let settings = validate_launch_settings(settings)?;
         let value = serde_json::to_string(&settings)
             .map_err(|error| CoreError::Catalog(error.to_string()))?;
         let connection = self.connect()?;
@@ -181,6 +154,53 @@ impl Catalog {
     }
 }
 
+pub(super) fn launch_settings(
+    connection: &rusqlite::Connection,
+    id: i64,
+) -> Result<GameLaunchSettings, CoreError> {
+    let key = super::profiles::launch_key(id);
+    let saved: Option<String> = connection
+        .query_row("SELECT value FROM settings WHERE key=?1", [&key], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    saved
+        .map(|value| serde_json::from_str::<GameLaunchSettings>(&value))
+        .transpose()
+        .map_err(|error| CoreError::Catalog(error.to_string()))
+        .map(Option::unwrap_or_default)
+}
+
+pub(super) fn validate_launch_settings(
+    settings: GameLaunchSettings,
+) -> Result<GameLaunchSettings, CoreError> {
+    let (target, extra) = settings
+        .target
+        .as_deref()
+        .map(split_target)
+        .unwrap_or_default();
+    let settings = GameLaunchSettings {
+        target,
+        arguments: format!("{extra} {}", settings.arguments).trim().to_owned(),
+    };
+    parse_arguments(&settings.arguments)?;
+    if let Some(target) = &settings.target {
+        validate_target(target)?;
+    }
+    if settings.target.as_deref().is_some_and(is_steam) && !settings.arguments.is_empty() {
+        return Err(CoreError::InvalidPath {
+            field: "game arguments",
+            message: "Steam launch URLs do not take separate arguments".into(),
+        });
+    }
+    Ok(settings)
+}
+
+pub(super) fn detected_launcher(game: Option<&str>) -> Option<String> {
+    game.and_then(detect_launcher)
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
 fn is_steam(target: &str) -> bool {
     target.starts_with("steam://")
 }
@@ -199,7 +219,7 @@ fn game_running(target: &str) -> bool {
         .any(|process| running_process_matches(configured, process.name().to_str(), process.exe()))
 }
 
-fn runner_for_launcher(path: &Path) -> Option<&'static str> {
+pub(super) fn runner_for_launcher(path: &Path) -> Option<&'static str> {
     let name = path.file_name()?.to_str()?;
     if name.eq_ignore_ascii_case("larp-launcher.exe") {
         Some("larp.exe")

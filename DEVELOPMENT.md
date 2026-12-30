@@ -123,7 +123,10 @@ beside the catalog; `backups/` in the staging folder contains game originals.
 Deployment profiles use the `active_profile` SQLite view for profile-scoped
 queries. Staged mods remain global; `profile_selections` stores each profile's
 desired mod versions, and switching suspends the old selection only when game
-folders are shared. Profile switching rolls back completed actions on failure.
+folders or normalized runner executables are shared. Runner overrides are stored
+per profile alongside launch arguments; auto-detected launchers are resolved
+from each profile's folder. Profile switching rolls back completed actions on
+failure.
 
 Portable configuration schema 2 includes mod sources and status, per-version
 file decisions, and ownership rules. It accepts schema 1 without clearing fields
