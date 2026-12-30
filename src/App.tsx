@@ -28,6 +28,7 @@ const SettingsView = lazy(() => import("@/views/settings-view").then((module) =>
 function App() {
   const appUpdate = useAppUpdate()
   const [activeView, setActiveView] = useState<ViewId>("dashboard")
+  const [navigationHistory, setNavigationHistory] = useState<{ back: ViewId[]; forward: ViewId[] }>({ back: [], forward: [] })
   const [visited, setVisited] = useState<Set<ViewId>>(() => new Set(["dashboard"]))
   const [catalogRevision, setCatalogRevision] = useState(0)
   const [libraryRevision, setLibraryRevision] = useState(0)
@@ -68,10 +69,46 @@ function App() {
   const navigate = useCallback((view: ViewId) => {
     activeViewRef.current = view
     if (view !== activeView) window.dispatchEvent(new Event("moonpool:navigate"))
+    if (view !== activeView) setNavigationHistory((history) => ({ back: [...history.back, activeView], forward: [] }))
     if (view === "activity") markErrorsSeen(errors.current)
     setActiveView(view)
     setVisited((current) => current.has(view) ? current : new Set([...current, view]))
   }, [activeView, markErrorsSeen])
+
+  const goBack = useCallback(() => {
+    if (!navigationHistory.back.length) return
+    const previous = navigationHistory.back[navigationHistory.back.length - 1]
+    setNavigationHistory({ back: navigationHistory.back.slice(0, -1), forward: [activeView, ...navigationHistory.forward] })
+    activeViewRef.current = previous
+    window.dispatchEvent(new Event("moonpool:navigate"))
+    if (previous === "activity") markErrorsSeen(errors.current)
+    setActiveView(previous)
+  }, [activeView, navigationHistory, markErrorsSeen])
+
+  const goForward = useCallback(() => {
+    if (!navigationHistory.forward.length) return
+    const next = navigationHistory.forward[0]
+    setNavigationHistory({ back: [...navigationHistory.back, activeView], forward: navigationHistory.forward.slice(1) })
+    activeViewRef.current = next
+    window.dispatchEvent(new Event("moonpool:navigate"))
+    if (next === "activity") markErrorsSeen(errors.current)
+    setActiveView(next)
+  }, [activeView, navigationHistory, markErrorsSeen])
+
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || (event.target instanceof HTMLElement && (event.target.isContentEditable || ["INPUT","TEXTAREA","SELECT"].includes(event.target.tagName)))) return
+      if (event.key === "BrowserBack") { event.preventDefault(); goBack() }
+      if (event.key === "BrowserForward") { event.preventDefault(); goForward() }
+    }
+    const mouse = (event: MouseEvent) => {
+      if (event.button === 3) { event.preventDefault(); goBack() }
+      if (event.button === 4) { event.preventDefault(); goForward() }
+    }
+    window.addEventListener("keydown", shortcut)
+    window.addEventListener("auxclick", mouse)
+    return () => { window.removeEventListener("keydown", shortcut); window.removeEventListener("auxclick", mouse) }
+  }, [goBack, goForward])
 
   useEffect(() => {
     let active = true
@@ -238,7 +275,7 @@ function App() {
       <div className="grid min-h-screen grid-cols-[248px_minmax(0,1fr)]">
         <AppSidebar activeView={activeView} onNavigate={navigate} settings={settings} updateCount={Object.values(updates).filter((update) => update.comparison === "newer" || update.comparison === "manual").length + folderUpdateCount} checkingUpdates={checkingUpdates} pendingDeployments={pendingDeployments} newErrors={newErrors} gameAvailable={Boolean(gameLaunch?.available)} gameRunning={Boolean(gameLaunch?.running)} launching={launching} onLaunch={() => void startGame()} />
         <div className="min-w-0 bg-[radial-gradient(circle_at_top_right,color-mix(in_oklch,var(--theme-accent)_4%,transparent),transparent_28rem)]">
-          <AppTopbar activeView={activeView} onNavigate={navigate} onSearch={() => { navigate("library"); setLibrarySearchRequest((current) => current + 1) }} />
+          <AppTopbar activeView={activeView} onNavigate={navigate} canGoBack={navigationHistory.back.length > 0} canGoForward={navigationHistory.forward.length > 0} onBack={goBack} onForward={goForward} onSearch={() => { navigate("library"); setLibrarySearchRequest((current) => current + 1) }} />
           <main className="mx-auto max-w-[1500px] px-8 pb-10 pt-7">
             {activeView !== "settings" && <div className="mb-6 empty:hidden"><AppUpdateCard state={appUpdate} /></div>}
             {error && !wizard && !(activeView === "settings" && folderError) && (

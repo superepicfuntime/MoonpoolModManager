@@ -28,6 +28,7 @@ pub struct VersionInfo {
     pub version: String,
     pub status: String,
     pub imported_at: String,
+    pub size_bytes: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -128,12 +129,13 @@ pub(super) fn versions(
     if exists.is_none() {
         return Err(CoreError::InvalidImport("mod not found".into()));
     }
-    let mut query = connection.prepare("SELECT v.version, COALESCE(d.status, 'staged'), v.imported_at FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY v.imported_at DESC, v.id DESC")?;
+    let mut query = connection.prepare("SELECT v.version, COALESCE(d.status, 'staged'), v.imported_at, COALESCE((SELECT SUM(size_bytes) FROM version_files WHERE version_id=v.id),0) FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 ORDER BY v.imported_at DESC, v.id DESC")?;
     let rows = query.query_map([mod_id], |row| {
         Ok(VersionInfo {
             version: row.get(0)?,
             status: row.get(1)?,
             imported_at: row.get(2)?,
+            size_bytes: row.get(3)?,
         })
     })?;
     rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
@@ -176,6 +178,32 @@ mod tests {
             .unwrap();
         drop(connection);
         assert_eq!(catalog.history(None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn versions_report_staged_payload_size() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(root.path()));
+        let connection = catalog.connect().unwrap();
+        connection.execute_batch("INSERT INTO mods (id,name,source_type) VALUES ('sample','Sample','folder'); INSERT INTO mod_versions (id,mod_id,version,payload_path) VALUES (1,'sample','1','one'),(2,'sample','2','two'); INSERT INTO version_files (version_id,relative_path,sha256,size_bytes) VALUES (1,'a','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',100),(1,'b','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',200);").unwrap();
+        drop(connection);
+        let versions = catalog.versions("sample".into()).unwrap();
+        assert_eq!(
+            versions
+                .iter()
+                .find(|version| version.version == "1")
+                .unwrap()
+                .size_bytes,
+            300
+        );
+        assert_eq!(
+            versions
+                .iter()
+                .find(|version| version.version == "2")
+                .unwrap()
+                .size_bytes,
+            0
+        );
     }
 
     #[test]

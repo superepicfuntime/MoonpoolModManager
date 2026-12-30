@@ -9,7 +9,16 @@ export type HistoryItem = {
 }
 
 export type DashboardSummary = { mods: number; enabled: number; recent: HistoryItem[] }
-export type VersionInfo = { version: string; status: string; importedAt: string }
+export type VersionInfo = { version: string; status: string; importedAt: string; sizeBytes?: number }
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  const units = ["KB", "MB", "GB", "TB"]
+  let value = bytes / 1024
+  let index = 0
+  while (value >= 1024 && index < units.length - 1) { value /= 1024; index++ }
+  return `${value.toLocaleString(undefined, { maximumFractionDigits: 1 })} ${units[index]}`
+}
 export type ErrorHistoryItem = { id: number; modId: string | null; source: string; message: string; createdAt: string; lastSeenAt: string; occurrences: number; minor?: boolean }
 
 export function getHistory(modId: string | null = null): Promise<HistoryItem[]> {

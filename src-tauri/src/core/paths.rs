@@ -135,6 +135,7 @@ pub fn known_destination(path: &str) -> Option<String> {
     {
         return Some(parts[index..].join("/"));
     }
+
     let relative = if parts.len() > 1
         && ["bin", "game", "content", "root"]
             .iter()
@@ -161,6 +162,17 @@ pub fn known_destination(path: &str) -> Option<String> {
         }
     }
     None
+}
+
+pub fn asi_mod_destination(path: &str) -> Option<String> {
+    let parts = path.split('/').collect::<Vec<_>>();
+    let index = parts
+        .iter()
+        .position(|part| part.eq_ignore_ascii_case("mods"))?;
+    if index + 1 >= parts.len() {
+        return None;
+    }
+    Some(format!("plugins/{}", parts[index + 1..].join("/")))
 }
 
 pub fn is_metadata(path: &str) -> bool {

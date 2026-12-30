@@ -156,6 +156,7 @@ impl GitClient {
             assets,
             prerelease: release.prerelease.unwrap_or(false)
                 || release.upcoming_release.unwrap_or(false),
+            repository: None,
         })
     }
 

@@ -51,6 +51,10 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for tests and architecture.
 
 ## Getting started
 
+Use **Go back** and **Go forward** in the top bar to move through recently
+visited views. Mouse back/forward buttons and browser back/forward shortcuts
+also work. Navigating to a new view clears forward history.
+
 1. Choose a **staging folder** (mod versions and backups) and a **game folder**
    in the setup wizard. Neither may contain the other.
 2. Use **Add Mod** to import a mod, then review its ID, name, version, and
@@ -69,7 +73,7 @@ Supporting a website or checking a release does not mean Moonpool has vetted it.
 | Source | Details |
 | --- | --- |
 | Git release | GitHub, GitLab, Gitea, Forgejo, and Codeberg, including self-hosted servers |
-| Mod website | VISE, GTA6Modding (update checks only), GTA6 Mods FR, and LibertyCity |
+| Mod website | VISE, GTA6Modding (update checks only), GTA6 Mods FR, LibertyCity, and GTA6Mods.site |
 | Archive | `.zip`, `.vmod`, `.7z`, and `.rar` |
 | Local folder | Watched for changes after import |
 | Standalone file | `.asi` or `.dll` |
@@ -77,6 +81,8 @@ Supporting a website or checking a release does not mean Moonpool has vetted it.
 - Imports are limited to 2 GB uncompressed and 10,000 entries. Links, path
   traversal, encrypted archives, and multipart RAR files are rejected.
 - Known folders such as `plugins/` and `scripts/` are mapped automatically.
+  ASI plugins packaged under `mods/` and their accompanying assets default to
+  `plugins/` instead; packages that also contain DLLs keep their original layout.
   Documentation and other non-runtime files are excluded unless you choose a
   destination for them. Installation scripts (`.cmd`, `.bat`, `.ps1`, and
   recognized setup scripts) and documentation such as README, LICENSE,
@@ -102,6 +108,11 @@ Supporting a website or checking a release does not mean Moonpool has vetted it.
   Moonpool infers a version from the filename when possible, otherwise you can
   enter it in import review. Unsupported version checks remain marked in the
   Library without generating repeated errors. GTA6Modding is update-check only.
+  VISE mod descriptions are also searched for a public source repository when
+  no source URL is provided. If that Git repository has no usable releases,
+  Moonpool falls back to the website.
+  Redirects between supported websites are followed when checking sources and
+  looking for a public Git repository.
   LibertyCity filenames are checked for version information when no version is
   published on the page.
 - **Check All** in Library checks all eligible mod sources and folders, plus
@@ -170,7 +181,8 @@ VISE dependency is present.
 - **Remove old versions** removes all staged versions except the one selected
   in the Versions dialog and any enabled version. It asks once for the whole
   cleanup and reports any versions it could not remove. A mod always keeps at
-  least one version.
+  least one version. The Versions dialog shows each staged payload's size and
+  the total size of versions available for removal.
 - Click a mod row or its checkbox to select it, then deploy, enable, disable,
   update, or remove only those mods. Shift-click a row or checkbox to select
   the range from your last selection in the current sort order. The header

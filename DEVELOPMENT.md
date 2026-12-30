@@ -270,6 +270,30 @@ license, third-party notices, and SHA-256 checksum. `bundle.active` is off, so
 no installer is built. `scripts/check-portable.ps1` confirms that the app needs
 no extra runtime and writes only to AppData.
 
+### Windows application signing investigation
+
+Moonpool currently publishes an unsigned portable EXE and a GitHub build
+attestation. The attestation is provenance, not an Authenticode signature; it
+does not prevent SmartScreen warnings. Since Moonpool is public open source and
+distributed as a standalone EXE, the recommended next step is to apply to
+[SignPath Foundation](https://signpath.org/apply), which offers free signing for
+qualifying projects. Its [GitHub integration](https://docs.signpath.io/trusted-build-systems/github)
+uses a workflow artifact and an approved signing policy.
+
+[Microsoft's signing guidance](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options)
+also lists Azure Artifact Signing (formerly Trusted Signing) as a paid option
+for non-Store distribution; individual eligibility is currently limited to the
+USA and Canada. Traditional OV certificates are another option. EV certificates
+no longer bypass SmartScreen. [SmartScreen reputation](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)
+may still show warnings for new signed binaries; use a consistent publisher
+identity across releases. The Microsoft Store avoids those warnings for MSIX
+packages, but this project intentionally ships a portable EXE, not an installer.
+
+Implementation remains separate from this investigation: apply/confirm
+eligibility, configure a signing policy and GitHub secret, sign the built EXE
+before computing the final checksum and attestation, then verify the signature
+and timestamp. Do not commit certificates or private keys.
+
 ## Branding
 
 `public/moonpool.svg` is the source for all icons. After changing it, regenerate

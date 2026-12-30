@@ -81,6 +81,8 @@ pub struct Release {
     pub assets: Vec<ReleaseAsset>,
     #[serde(default)]
     pub prerelease: bool,
+    #[serde(default)]
+    pub repository: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -223,6 +225,7 @@ impl GithubClient {
             url: release.html_url,
             assets,
             prerelease: release.prerelease,
+            repository: None,
         })
     }
 
@@ -393,9 +396,15 @@ impl Catalog {
         if super::web_sources::website(&repository) {
             let web = super::web_sources::WebSources::new()?;
             if let Some(git) = web.git_repository(&repository)? {
-                let release = self.check_repository(git, client)?;
-                if release.is_some() {
-                    return Ok(release);
+                match self.check_repository(git.clone(), client) {
+                    Ok(Some(mut release)) => {
+                        release.repository = Some(git);
+                        return Ok(Some(release));
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        log::warn!("could not check linked Git release; trying website: {error}")
+                    }
                 }
             }
             return web.page(&repository).map(Some);
@@ -469,7 +478,20 @@ impl Catalog {
         let releases = if super::web_sources::website(&repository) {
             let web = super::web_sources::WebSources::new()?;
             if let Some(git) = web.git_repository(&repository)? {
-                client.releases(&git, include_prereleases)?
+                match client.releases(&git, include_prereleases) {
+                    Ok(releases) if !releases.is_empty() => releases
+                        .into_iter()
+                        .map(|mut release| {
+                            release.repository = Some(git.clone());
+                            release
+                        })
+                        .collect(),
+                    Ok(_) => web.page(&repository).into_iter().collect(),
+                    Err(error) => {
+                        log::warn!("could not list linked Git releases; trying website: {error}");
+                        web.page(&repository).into_iter().collect()
+                    }
+                }
             } else {
                 web.page(&repository).into_iter().collect()
             }
@@ -589,10 +611,17 @@ impl Catalog {
         let (repository, release) = match if super::web_sources::website(&repository) {
             let web = super::web_sources::WebSources::new();
             web.and_then(|web| {
-                if let Some(git) = web.git_repository(&repository)?
-                    && let Some(release) = client.latest(&git)?
-                {
-                    return Ok((git, Some(release)));
+                if let Some(git) = web.git_repository(&repository)? {
+                    match client.latest(&git) {
+                        Ok(Some(mut release)) => {
+                            release.repository = Some(git.clone());
+                            return Ok((git, Some(release)));
+                        }
+                        Ok(None) => {}
+                        Err(error) => log::warn!(
+                            "could not check linked Git release; trying website: {error}"
+                        ),
+                    }
                 }
                 web.page(&repository)
                     .map(|release| (repository.clone(), Some(release)))
@@ -733,6 +762,19 @@ impl Catalog {
     ) -> Result<String, CoreError> {
         if super::web_sources::website(&repository) {
             let web = super::web_sources::WebSources::new()?;
+            if repository.contains("gta6mods.site") && asset_id == 0 {
+                let staging = self
+                    .settings()?
+                    .staging_path
+                    .ok_or_else(|| github("choose a staging folder in Settings first"))?;
+                let directory = PathBuf::from(staging).join(".modmanager").join("downloads");
+                super::import::managed_dir(&directory, &[])?;
+                let path = web.gta6mods_download(&repository, &directory)?;
+                return path
+                    .to_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| github("download path cannot be represented"));
+            }
             if asset_id != 0 {
                 let git = web
                     .git_repository(&repository)?
@@ -882,7 +924,7 @@ fn mod_disabled(connection: &Connection, mod_id: &str) -> Result<bool, CoreError
     connection.query_row("SELECT EXISTS(SELECT 1 FROM mod_versions v JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 AND d.status='disabled' AND v.id=(SELECT id FROM mod_versions WHERE mod_id=?1 ORDER BY imported_at DESC,id DESC LIMIT 1)) AND NOT EXISTS(SELECT 1 FROM mod_versions v JOIN deployments d ON d.version_id=v.id AND d.profile_id=1 WHERE v.mod_id=?1 AND d.status='enabled')", [mod_id], |row| row.get(0)).map_err(CoreError::from)
 }
 
-fn supported(name: &str) -> bool {
+pub(super) fn supported(name: &str) -> bool {
     matches!(
         Path::new(name)
             .extension()
@@ -1194,6 +1236,7 @@ mod tests {
             url: "https://github.com/letilav0/VISE".into(),
             assets: vec![],
             prerelease: false,
+            repository: None,
         };
         connection.execute("INSERT INTO update_cache (mod_id,repository,release_json,comparison) VALUES ('sample','letilav0/VISE',?1,'newer')", [serde_json::to_string(&release).unwrap()]).unwrap();
         drop(connection);

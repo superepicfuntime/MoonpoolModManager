@@ -351,6 +351,15 @@ impl Catalog {
                 read_metadata(&payload, &files)?
             };
             let metadata_fields = metadata.fields();
+            let asi_mods = !loader
+                && metadata.package.is_none()
+                && files.iter().any(|file| {
+                    file.path.to_ascii_lowercase().ends_with(".asi")
+                        && paths::asi_mod_destination(&file.path).is_some()
+                })
+                && !files
+                    .iter()
+                    .any(|file| file.path.to_ascii_lowercase().ends_with(".dll"));
             let generic_folder =
                 source == SourceKind::Folder && generic_folder_name(&original_name);
             let inferred_id = if loader {
@@ -399,6 +408,13 @@ impl Catalog {
                                     let path = file.path.strip_prefix(prefix).unwrap_or(&file.path);
                                     if prefix.is_empty() || file.path.starts_with(prefix) {
                                         Some(format!("packages/{id}/{path}"))
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .or_else(|| {
+                                    if asi_mods {
+                                        paths::asi_mod_destination(&file.path)
                                     } else {
                                         None
                                     }
@@ -2231,6 +2247,112 @@ mod tests {
             catalog
                 .stage_import(request(&inspection, "sample", "Sample", "1.0.0"))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn asi_mods_move_with_assets_but_dll_packages_keep_their_layout() {
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("sounds.zip");
+        archive(
+            &source,
+            &[
+                ("mods/sounds.asi", b"asi"),
+                ("mods/audio/shot.wav", b"audio"),
+                ("mods/config.ini", b"config"),
+            ],
+        );
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Archive)
+            .unwrap();
+        assert_eq!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path.ends_with("sounds.asi"))
+                .unwrap()
+                .destination
+                .as_deref(),
+            Some("plugins/sounds.asi")
+        );
+        assert_eq!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path.ends_with("shot.wav"))
+                .unwrap()
+                .destination
+                .as_deref(),
+            Some("plugins/audio/shot.wav")
+        );
+        let mixed = root.path().join("mixed.zip");
+        archive(
+            &mixed,
+            &[
+                ("mods/sounds.asi", b"asi"),
+                ("mods/audio/shot.wav", b"audio"),
+                ("mods/helper.dll", b"dll"),
+            ],
+        );
+        let inspection = catalog
+            .inspect_import(mixed.to_str().unwrap().into(), SourceKind::Archive)
+            .unwrap();
+        assert_eq!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path.ends_with("sounds.asi"))
+                .unwrap()
+                .destination
+                .as_deref(),
+            Some("mods/sounds.asi")
+        );
+        assert_eq!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path.ends_with("shot.wav"))
+                .unwrap()
+                .destination
+                .as_deref(),
+            Some("mods/audio/shot.wav")
+        );
+        let wrapped = root.path().join("wrapped.zip");
+        archive(
+            &wrapped,
+            &[
+                (
+                    "GTA6-Ultimate-Realistic-Gun-Sounds-v1.0/mods/BGS - Better Gun Sounds.asi",
+                    b"asi",
+                ),
+                (
+                    "GTA6-Ultimate-Realistic-Gun-Sounds-v1.0/mods/BGS - Better Gun Sounds/sons/shot.wav",
+                    b"audio",
+                ),
+            ],
+        );
+        let inspection = catalog
+            .inspect_import(wrapped.to_str().unwrap().into(), SourceKind::Archive)
+            .unwrap();
+        assert_eq!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path.ends_with(".asi"))
+                .unwrap()
+                .destination
+                .as_deref(),
+            Some("plugins/BGS - Better Gun Sounds.asi")
+        );
+        assert_eq!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path.ends_with(".wav"))
+                .unwrap()
+                .destination
+                .as_deref(),
+            Some("plugins/BGS - Better Gun Sounds/sons/shot.wav")
         );
     }
 

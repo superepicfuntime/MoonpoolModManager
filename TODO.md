@@ -1,14 +1,7 @@
 # Roadmap
 
-## Active milestones/issues
-
-No active milestones.
-
 ## Later milestones
 
-- [ ] Investigate application signing to avoid Windows security warnings.
-- [ ] Show disk usage for each staged mod version and total usage for old versions.
-  - Individual removal and bulk cleanup are already available in **Library → Versions**.
 - [ ] Implement deployment-profile design: allow multiple game instances and profiles for the same instance.
 - [ ] Finish implementing mod configuration backup and restoration.
   - Exporting Mod Configurations and Database Catalogs should include:
@@ -21,7 +14,15 @@ No active milestones.
 
 ## Completed
 
-### 1.4.1 (unreleased)
+### 1.4.2
+
+- [x] Preferred linked Git repositories on VISE and other supported mod sites, including redirects; used Git releases for initial imports and updates when available and kept website fallback.
+- [x] Added GTA6Mods.site as a mod source, including public downloads.
+- [x] Added Back and Forward navigation and browser shortcuts.
+- [x] Mapped ASI plugins and their assets under `mods/` to `plugins/`, preserving original layouts when a package also contains DLLs.
+- [x] Showed payload size for each staged version and total removable old-version usage.
+
+### 1.4.1
 
 - [x] Warned before launching with undeployed mods.
 - [x] Kept LibertyCity update checks active, inferred filename versions, and allowed manual versions when absent.

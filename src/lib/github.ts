@@ -1,7 +1,7 @@
 import { command } from "./settings.ts"
 
 export type ReleaseAsset = { id: number; name: string; url: string; size: number; supported: boolean; reason: string | null }
-export type Release = { tag: string; name: string; url: string; assets: ReleaseAsset[]; prerelease?: boolean }
+export type Release = { tag: string; name: string; url: string; assets: ReleaseAsset[]; prerelease?: boolean; repository?: string | null }
 export type UpdateResult = { repository: string; release: Release | null; comparison: string }
 export type UpdateCheck = { checkedAt: string; error: string | null }
 export type GithubAuthStatus = { available: boolean; authenticated: boolean; login: string | null; source: string | null }
@@ -68,7 +68,7 @@ export function sourceLabel(repository: string | null, fallback?: string): strin
   if (!repository) {
     if (fallback && isWebSource(fallback)) {
       const host = new URL(fallback).hostname.replace(/^www\./, "")
-      return host === "vise.website" ? "VISE" : host === "gta6modding.net" ? "GTA6Modding" : host === "gta6-mods.fr" ? "GTA6 Mods FR" : "LibertyCity"
+      return host === "vise.website" ? "VISE" : host === "gta6modding.net" ? "GTA6Modding" : host === "gta6-mods.fr" ? "GTA6 Mods FR" : host === "gta6mods.site" ? "GTA6Mods" : "LibertyCity"
     }
     return fallback === "archive" ? "Archive" : fallback === "folder" ? "Folder" : fallback === "standalone" ? "Standalone" : "Local"
   }
@@ -102,5 +102,5 @@ export function manualSourceUrl(value: string | null): string | null {
 }
 
 export function isWebSource(value: string): boolean {
-  try { return ["vise.website", "www.vise.website", "gta6modding.net", "www.gta6modding.net", "gta6-mods.fr", "www.gta6-mods.fr", "libertycity.net", "www.libertycity.net"].includes(new URL(value).hostname) } catch { return false }
+  try { return ["vise.website", "www.vise.website", "gta6modding.net", "www.gta6modding.net", "gta6-mods.fr", "www.gta6-mods.fr", "libertycity.net", "www.libertycity.net", "gta6mods.site", "www.gta6mods.site"].includes(new URL(value).hostname) } catch { return false }
 }

@@ -1,4 +1,4 @@
-import { Plus, Search } from "lucide-react"
+import { ArrowLeft, ArrowRight, Plus, Search } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import type { ViewId } from "@/types"
@@ -30,12 +30,20 @@ type AppTopbarProps = {
   activeView: ViewId
   onNavigate: (view: ViewId) => void
   onSearch: () => void
+  canGoBack: boolean
+  canGoForward: boolean
+  onBack: () => void
+  onForward: () => void
 }
 
 export function AppTopbar({
   activeView,
   onNavigate,
   onSearch,
+  canGoBack,
+  canGoForward,
+  onBack,
+  onForward,
 }: AppTopbarProps) {
   const current = viewTitles[activeView]
 
@@ -46,6 +54,8 @@ export function AppTopbar({
         <p className="text-xs text-muted-foreground">{current.subtitle}</p>
       </div>
       <div className="flex items-center gap-2">
+        <Button variant="ghost" size="icon-lg" aria-label="Go back" title="Go back" disabled={!canGoBack} onClick={onBack}><ArrowLeft /></Button>
+        <Button variant="ghost" size="icon-lg" aria-label="Go forward" title="Go forward" disabled={!canGoForward} onClick={onForward}><ArrowRight /></Button>
         <Button
           variant="outline"
           size="icon-lg"

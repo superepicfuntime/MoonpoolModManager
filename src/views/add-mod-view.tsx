@@ -248,7 +248,8 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
   async function download(asset: ReleaseAsset) {
       setBusy(true)
       try {
-        const path = await downloadGithub(cleanRepositoryInput(repository), asset.id, asset.name)
+        const input = cleanRepositoryInput(repository)
+        const path = await downloadGithub(release?.repository ?? input, asset.id, asset.name)
         const result = await inspectImport(path, "archive")
         inspectionToken.current = result.token
         setInspection(result)
@@ -258,9 +259,8 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
         setVersion(importVersion(result.version, release?.tag))
         await applyDecisions(result, result.id)
         setError(null)
-        const input = cleanRepositoryInput(repository)
-        setLinkedRepository(isWebSource(input) ? null : input)
-        if (isWebSource(input)) setManualLink(input)
+        setLinkedRepository(release?.repository ?? (isWebSource(input) ? null : input))
+        if (isWebSource(input) && !release?.repository) setManualLink(input)
         setLinkedVersion(release?.tag ?? null)
       } catch (error) {
         setError(errorMessage(error))

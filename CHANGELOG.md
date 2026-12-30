@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.2
+
+- Prefer public Git repositories linked by VISE mod pages or descriptions, falling back to website releases when Git has no usable releases.
+- Add GTA6Mods.site as a mod source, including public downloads and linked Git repositories; follow redirects between supported websites when looking for a public Git repository.
+- Use linked Git releases for initial imports and updates, and save the discovered Git repository as the mod's source when it is available.
+- Add Back and Forward navigation for visited views, including mouse-button shortcuts.
+- Map ASI plugins and their assets from `mods/` to `plugins/`; preserve the original layout when a package also contains DLLs.
+- Show each staged version's payload size and the total size available for old-version cleanup.
+
 ## 1.4.1
 
 - Warn before launching when mods are staged but not deployed; cancel or launch anyway.

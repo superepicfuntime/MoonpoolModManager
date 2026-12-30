@@ -19,6 +19,19 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal(await page.getByRole("alert").count(), 0, "alerts")
       check(await button("Launch Game").isEnabled(), "launch should be available")
     },
+    async "navigation back and forward preserve view history and shortcuts"() {
+      check(await button("Go back").isDisabled(), "initial dashboard has no history")
+      await button("Library").click()
+      await button("Settings").click()
+      await button("Go back").click()
+      await seen("Mod Library")
+      await button("Go forward").click()
+      await seen("Folders")
+      await page.evaluate(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "BrowserBack" })))
+      await seen("Mod Library")
+      await button("Activity").click()
+      check(await button("Go forward").isDisabled(), "new navigation clears forward history")
+    },
     async "launch warns about staged mods and respects cancellation"() {
       await mock({ confirm: false })
       await button("Launch Game").click()
@@ -977,6 +990,21 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await page.getByRole("textbox", { name: "Manual source URL" }).waitFor()
       equal(await page.getByRole("textbox", { name: "Manual source URL" }).inputValue(), source, "website remains available as a manual source")
     },
+    async "VISE linked Git releases are downloaded and saved as repositories"() {
+      await button("Add Mod", page.getByRole("navigation")).click()
+      await button(/Git repository or mod page/).click()
+      const source = "https://vise.website/mod/ultimate-realistic-gun-sounds"
+      const repository = "https://github.com/kisskk7645-cmyk/GTA6-Ultimate-Realistic-Gun-Sounds"
+      await mock({ repositoryRelease: { tag: "v1.0", name: "Gun Sounds", url: repository, repository, prerelease: false, assets: [{ id: 12, name: "mod.zip", url: repository, size: 10, supported: true, reason: null }] } })
+      await page.getByRole("textbox", { name: "Git repository or mod page URL" }).fill(source)
+      await button("Check stable release").click()
+      await seen(`Git repository: ${repository}`)
+      await button("Download & Review").click()
+      equal((await calls("download_git")).at(-1).repository, repository, "download uses discovered Git repository")
+      await button("Stage mod").click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "set_repository"))
+      equal((await calls("set_repository")).at(-1).repository, repository, "discovered Git repository is linked")
+    },
     async "LibertyCity imports allow a manual version when the page omits it"() {
       await button("Add Mod", page.getByRole("navigation")).click()
       await button(/Git repository or mod page/).click()
@@ -995,11 +1023,12 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
     async "old versions are removed together and the selected and enabled versions are kept"() {
       await library()
       await mock({ versionLists: { active: [
-        { version: "1.0.0", status: "enabled", importedAt: "2026-01-01" },
-        { version: "0.9.0", status: "disabled", importedAt: "2025-12-01" },
-        { version: "0.8.0", status: "staged", importedAt: "2025-11-01" },
+        { version: "1.0.0", status: "enabled", importedAt: "2026-01-01", sizeBytes: 1024 },
+        { version: "0.9.0", status: "disabled", importedAt: "2025-12-01", sizeBytes: 2048 },
+        { version: "0.8.0", status: "staged", importedAt: "2025-11-01", sizeBytes: 4096 },
       ] } })
       await button("Versions", row("Active Mod")).click()
+      await seen("Old versions available to remove: 6 KB in staged payloads.", dialog())
       await page.getByLabel("Staged version").selectOption("0.9.0")
       await button("Remove old versions (1)", dialog()).click()
       equal((await calls("plugin:dialog|message")).length, 1, "one bulk confirmation")
