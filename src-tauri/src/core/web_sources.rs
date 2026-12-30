@@ -94,10 +94,14 @@ impl WebSources {
     }
 
     pub fn git_repository(&self, value: &str) -> Result<Option<String>, CoreError> {
+        resolve_git_repository(value, &mut Vec::new(), &|value| self.git_links(value))
+    }
+
+    fn git_links(&self, value: &str) -> Result<(Option<String>, Vec<String>), CoreError> {
         let mut url = Url::parse(value).map_err(web)?;
         let host = url.host_str().unwrap_or("");
         if !website(value) {
-            return Ok(None);
+            return Ok((None, Vec::new()));
         }
         if !host.contains("vise.website") && !host.contains("gta6mods.site") {
             let response = self.get(&url)?;
@@ -109,7 +113,7 @@ impl WebSources {
         let host = url.host_str().unwrap_or("");
         if host.contains("gta6mods.site") {
             let data = self.gta6mods_mod(&url)?;
-            return Ok(gta6mods_git(&data));
+            return Ok((gta6mods_git(&data), linked_websites(&data)));
         }
         if host.contains("vise.website") {
             let slug = url
@@ -122,9 +126,11 @@ impl WebSources {
                 .get(&url.join(&format!("/api/v1/mods/{slug}")).map_err(web)?)?
                 .json()
                 .map_err(web)?;
-            return Ok(vise_git(&data));
+            let data = data.get("mod").unwrap_or(&data);
+            return Ok((vise_git(data), linked_websites(data)));
         }
-        Ok(page_git(&self.html(&url)?))
+        let html = self.html(&url)?;
+        Ok((page_git(&html), Vec::new()))
     }
 
     fn gta6mods_mod(&self, url: &Url) -> Result<Value, CoreError> {
@@ -477,6 +483,109 @@ fn gta6mods_page(url: &Url, data: Value) -> Result<Release, CoreError> {
         prerelease: false,
         repository: gta6mods_git(&data),
     })
+}
+
+fn resolve_git_repository(
+    value: &str,
+    visited: &mut Vec<String>,
+    lookup: &impl Fn(&str) -> Result<(Option<String>, Vec<String>), CoreError>,
+) -> Result<Option<String>, CoreError> {
+    if visited.len() >= 4 {
+        return Ok(None);
+    }
+    let mut url = Url::parse(value).map_err(web)?;
+    if !website(value) {
+        return Ok(None);
+    }
+    url.set_fragment(None);
+    let key = url.as_str().trim_end_matches('/').to_owned();
+    if visited.contains(&key) {
+        return Ok(None);
+    }
+    visited.push(key);
+    let (git, links) = lookup(value)?;
+    if git.is_some() {
+        return Ok(git);
+    }
+    for link in links {
+        match resolve_git_repository(&link, visited, lookup) {
+            Ok(Some(git)) => return Ok(Some(git)),
+            Ok(None) => {}
+            Err(error) => log::warn!("could not check linked mod website {link}: {error}"),
+        }
+    }
+    Ok(None)
+}
+
+fn linked_websites(data: &Value) -> Vec<String> {
+    let mut links = Vec::new();
+    let mut add = |value: &str| {
+        let Some(url) = Url::parse(value).ok().filter(|url| website(url.as_str())) else {
+            return;
+        };
+        let path = url.path().trim_end_matches('/');
+        if (url
+            .host_str()
+            .is_some_and(|host| host.contains("vise.website"))
+            && (path == "/mod/vise" || path == "/mod/vicehook"))
+            || !url.path_segments().is_some_and(|mut segments| {
+                let first = segments.next().unwrap_or("");
+                let second = segments.next().unwrap_or("");
+                if url
+                    .host_str()
+                    .is_some_and(|host| host.contains("vise.website"))
+                {
+                    first == "mod" && !second.is_empty()
+                } else if url
+                    .host_str()
+                    .is_some_and(|host| host.contains("gta6mods.site"))
+                {
+                    first == "mod"
+                        && second.split('-').next().is_some_and(|id| {
+                            !id.is_empty() && id.chars().all(|c| c.is_ascii_digit())
+                        })
+                } else {
+                    true
+                }
+            })
+        {
+            return;
+        }
+        if !links.contains(&url.to_string()) {
+            links.push(url.to_string());
+        }
+    };
+    if let Some(source) = data.get("source_url").and_then(Value::as_str) {
+        add(source);
+    }
+    let Ok(pattern) = Regex::new(
+        r#"(?i)https?://(?:www\.)?(?:vise\.website|gta6mods\.site|gta6modding\.net|gta6-mods\.fr|libertycity\.net)(?::\d+)?/[^\s<>\[\](){}"']+"#,
+    ) else {
+        return links;
+    };
+    for field in ["description", "install_guide"] {
+        let Some(text) = data.get(field).and_then(Value::as_str) else {
+            continue;
+        };
+        for found in pattern.find_iter(text) {
+            let line = text[..found.start()]
+                .rsplit('\n')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if line.contains("credit")
+                || line.contains("requirement")
+                || line.contains("dependency")
+                || line.contains("prerequisite")
+            {
+                continue;
+            }
+            add(found
+                .as_str()
+                .trim_end_matches(['.', ',', ';', ':', '!', '?']));
+        }
+    }
+    links
 }
 
 fn page_git(html: &str) -> Option<String> {
@@ -867,6 +976,61 @@ mod tests {
         );
         assert_eq!(release.assets.len(), 1);
         assert!(website(url.as_str()));
+    }
+
+    #[test]
+    fn resolves_vise_source_through_gta6mods_to_the_mod_repository() {
+        let vise = "https://vise.website/mod/diamond-casino";
+        let gta6mods = "https://gta6mods.site/mod/12-diamond-casino";
+        let git = "https://github.com/itzdaimy/DiamondCasino";
+        let vise_data = serde_json::json!({"source_url":gta6mods,"description":"Get it at: https://gta6mods.site/mod/12-diamond-casino"});
+        let gta6mods_data = serde_json::json!({"github_url":git,"description":"Credits: [VISE](https://github.com/letilav0/VISE)"});
+        assert_eq!(vise_git(&vise_data), None);
+        assert_eq!(linked_websites(&vise_data), [gta6mods]);
+        assert_eq!(gta6mods_git(&gta6mods_data).as_deref(), Some(git));
+        let mut visited = Vec::new();
+        let found = resolve_git_repository(vise, &mut visited, &|url| {
+            if url == vise {
+                Ok((vise_git(&vise_data), linked_websites(&vise_data)))
+            } else if url == gta6mods {
+                Ok((
+                    gta6mods_git(&gta6mods_data),
+                    linked_websites(&gta6mods_data),
+                ))
+            } else {
+                panic!("unexpected website {url}");
+            }
+        })
+        .unwrap();
+        assert_eq!(found.as_deref(), Some(git));
+        assert_eq!(visited, [vise, gta6mods]);
+    }
+
+    #[test]
+    fn linked_websites_avoid_cycles_credits_and_unrelated_sources() {
+        let first = "https://vise.website/mod/first";
+        let second = "https://gta6mods.site/mod/12-second";
+        let fallback = "https://gta6mods.site/mod/13-fallback";
+        let data = serde_json::json!({
+            "source_url": second,
+            "description": "Credits: https://gta6mods.site/mod/99-credit\nRequirements: https://vise.website/mod/vise\nGet it at: https://gta6mods.site/mod/13-fallback.\nAlso: https://example.com/mod/15-unrelated"
+        });
+        assert_eq!(linked_websites(&data), [second, fallback]);
+        let mut visited = Vec::new();
+        let found = resolve_git_repository(first, &mut visited, &|url| {
+            if url == first {
+                Ok((None, linked_websites(&data)))
+            } else if url == second {
+                Ok((None, vec![first.into()]))
+            } else if url == fallback {
+                Ok((Some("https://github.com/owner/fallback".into()), Vec::new()))
+            } else {
+                panic!("unexpected website {url}");
+            }
+        })
+        .unwrap();
+        assert_eq!(found.as_deref(), Some("https://github.com/owner/fallback"));
+        assert_eq!(visited, [first, second, fallback]);
     }
 
     #[test]

@@ -37,6 +37,8 @@ included in the sidebar unread count.
 
 Mod website parsing lives in `core/web_sources.rs` independently of Tauri.
 Git links found on supported pages take precedence; GTA6Modding is update-only.
+API-backed pages can link to another supported mod page (for example VISE to
+GTA6Mods.site); Git discovery follows those links with cycle and depth limits.
 Direct public downloads are validated by host and optional SHA-256; websites
 that require sign-in or browser challenges surface a manual import fallback.
 Dependency links such as VISE requirements are ignored when identifying a mod's

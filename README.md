@@ -112,7 +112,8 @@ Supporting a website or checking a release does not mean Moonpool has vetted it.
   no source URL is provided. If that Git repository has no usable releases,
   Moonpool falls back to the website.
   Redirects between supported websites are followed when checking sources and
-  looking for a public Git repository.
+  looking for a public Git repository. A mod page that links to another
+  supported website is also followed to find the original repository.
   LibertyCity filenames are checked for version information when no version is
   published on the page.
 - **Check All** in Library checks all eligible mod sources and folders, plus

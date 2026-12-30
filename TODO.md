@@ -8,6 +8,7 @@
   - vodka-launcher.exe -> vodka.exe
   - larp-launcher.exe -> larp.exe
   - This will allow the user to have the launcher open to change settings and still allow launching from the manager.
+- [ ] Investigate other sites for mod sources and updates
 
 ## Later milestones
 
