@@ -9,6 +9,8 @@ No active milestones.
 - [ ] Add mod settings page for configuring individual mod options
   - Automatically detected based on mod metadata and available configuration options
   - Decide whether simply incorporating a text editor is sufficient for editing mod options or if a more structured UI is appropriate
+  - Add option to revert individual mod settings to their default values
+    - Possibly compare to source archive to ensure default values are accurately restored
 - [ ] Test a mod discovery page that retrieves mods from various sources.
   - Experimental: May not make it into a release version.
 
