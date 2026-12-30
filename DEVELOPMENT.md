@@ -163,7 +163,7 @@ A failure rolls back from the journal. Every connection also recovers pending
 journals, but only if it can take the operation lock. Otherwise the operation is
 still running, possibly in another thread or process, and must be left alone.
 
-Configurations (`paths::is_config`) are always copied, never linked, and have no
+Configurations (`paths::config_for`) are always copied, never linked, and have no
 ownership record, so they are skipped when they exist, not verified, and left
 behind. `release_configs` separates the ones that earlier versions linked.
 
@@ -179,7 +179,14 @@ conflicts. File review remains available separately for verification and reset.
 
 `ownership::ownership_conflicts` compares current non-disabled versions and
 recorded ownership by case-insensitive game-relative path; configurations are
-excluded. `dependencies::warnings` includes compatible staged or disabled
+excluded. It returns both unresolved conflicts and saved resolutions, so the
+Library can suppress warning badges while keeping resolved entries editable in
+diagnostics. `ownership_priority` records the previous and overriding mod for
+each destination; `restore=0` represents an explicit choice to keep the current
+owner. The review UI groups conflicts by owner and can apply a winner to every
+file in that group, while preserving individual overrides.
+
+`dependencies::warnings` includes compatible staged or disabled
 versions and explicit ID/name matches. The Library diagnostics view is read-only
 until the user chooses an edit, deployment, or dependency-ID replacement.
 

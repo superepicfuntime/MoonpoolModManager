@@ -7,9 +7,8 @@ No active milestones.
 ## Later milestones
 
 - [ ] Investigate application signing to avoid Windows security warnings.
-- [ ] Add a way to review and manage old mod versions.
-  - Display disk usage for each mod version and total usage for all old versions.
-  - Provide options to delete individual old versions or all at once.
+- [ ] Show disk usage for each staged mod version and total usage for old versions.
+  - Individual removal and bulk cleanup are already available in **Library → Versions**.
 - [ ] Implement deployment-profile design: allow multiple game instances and profiles for the same instance.
 - [ ] Finish implementing mod configuration backup and restoration.
   - Exporting Mod Configurations and Database Catalogs should include:
