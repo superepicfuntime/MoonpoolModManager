@@ -1,5 +1,14 @@
 # Roadmap
 
+## Active milestones/issues
+
+- [ ] Block game launch while actively deploying mods
+- [ ] Detect actual runner executable instead of the launcher
+  - tequila-launcher.exe -> tequila.exe
+  - vodka-launcher.exe -> vodka.exe
+  - larp-launcher.exe -> larp.exe
+  - This will allow the user to have the launcher open to change settings and still allow launching from the manager.
+
 ## Later milestones
 
 - [ ] Implement deployment-profile design: allow multiple game instances and profiles for the same instance.
