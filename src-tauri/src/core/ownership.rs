@@ -20,6 +20,10 @@ pub struct OwnershipConflict {
     pub destination: String,
     pub owner: Option<OwnershipClaim>,
     pub claimants: Vec<OwnershipClaim>,
+    #[serde(default)]
+    pub resolved: bool,
+    #[serde(default)]
+    pub resolved_claimants: Vec<String>,
 }
 
 impl Catalog {
@@ -30,7 +34,7 @@ impl Catalog {
     }
 }
 
-fn conflicts(
+pub(super) fn conflicts(
     connection: &Connection,
     mods: &[CatalogMod],
 ) -> Result<Vec<OwnershipConflict>, CoreError> {
@@ -50,6 +54,8 @@ fn conflicts(
             destination,
             owner: None,
             claimants: Vec::new(),
+            resolved: false,
+            resolved_claimants: Vec::new(),
         });
         entry.owner = Some(OwnershipClaim {
             mod_id,
@@ -84,6 +90,8 @@ fn conflicts(
                 destination,
                 owner: None,
                 claimants: Vec::new(),
+                resolved: false,
+                resolved_claimants: Vec::new(),
             });
             entry.claimants.push(OwnershipClaim {
                 mod_id: mod_item.id.clone(),
@@ -97,6 +105,15 @@ fn conflicts(
     for mut entry in grouped.into_values() {
         entry.claimants.sort_by(|a, b| a.mod_id.cmp(&b.mod_id));
         entry.claimants.dedup_by(|a, b| a.mod_id == b.mod_id);
+        if let Some(owner) = &entry.owner {
+            for claim in &entry.claimants {
+                if claim.mod_id != owner.mod_id
+                    && resolved(connection, &entry.destination, &claim.mod_id, &owner.mod_id)?
+                {
+                    entry.resolved_claimants.push(claim.mod_id.clone());
+                }
+            }
+        }
         let distinct = entry
             .owner
             .iter()
@@ -104,10 +121,24 @@ fn conflicts(
             .map(|item| item.mod_id.to_lowercase())
             .collect::<std::collections::HashSet<_>>();
         if distinct.len() > 1 {
+            entry.resolved = entry.owner.is_some()
+                && entry.claimants.iter().all(|claim| {
+                    claim.mod_id == entry.owner.as_ref().unwrap().mod_id
+                        || entry.resolved_claimants.contains(&claim.mod_id)
+                });
             result.push(entry);
         }
     }
     Ok(result)
+}
+
+pub(super) fn resolved(
+    connection: &Connection,
+    destination: &str,
+    loser: &str,
+    winner: &str,
+) -> Result<bool, CoreError> {
+    connection.query_row("SELECT EXISTS(SELECT 1 FROM ownership_priority WHERE profile_id=1 AND destination=?1 COLLATE NOCASE AND mod_id=?2 AND overrider_mod_id=?3)", [destination, loser, winner], |row| row.get(0)).map_err(CoreError::from)
 }
 
 fn destination_key(destination: &str) -> Result<String, CoreError> {

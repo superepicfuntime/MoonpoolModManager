@@ -19,7 +19,7 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
-import { discardImport, getImportDecisions, getModEditData, inspectImport, inspectLoader, listMods, stageImport, type CatalogMod, type Inspection, type SourceKind } from "@/lib/imports"
+import { discardImport, getImportDecisions, getModEditData, inspectImport, inspectLoader, listMods, modIdConflict, stageImport, type CatalogMod, type Inspection, type SourceKind } from "@/lib/imports"
 import { Input } from "@/components/ui/input"
 import { GithubRelease } from "@/components/github-release"
 import { folderVersion, importVersion } from "@/lib/versions"
@@ -86,6 +86,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
   const [source, setSource] = useState<SourceId>("github")
   const [inspection, setInspection] = useState<Inspection | null>(null)
   const [id, setId] = useState("")
+  const [knownMods, setKnownMods] = useState<CatalogMod[]>([])
   const [name, setName] = useState("")
   const [version, setVersion] = useState("")
   const [destinations, setDestinations] = useState<Record<string, string>>({})
@@ -110,6 +111,13 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
   const [showAutomatic, setShowAutomatic] = useState(false)
   const [pendingFailed, setPendingFailed] = useState(false)
   const [retry, setRetry] = useState(0)
+  const idConflict = modIdConflict(id, knownMods)
+
+  useEffect(() => {
+    let active = true
+    listMods().then((mods) => { if (active) setKnownMods(mods) }).catch((error: unknown) => { if (active) setError(errorMessage(error)) })
+    return () => { active = false }
+  }, [inspection?.token])
 
   async function applyDecisions(result: Inspection, modId: string | null) {
     const destinations = Object.fromEntries(result.files.map((file) => [file.path, file.destination ?? ""]))
@@ -429,6 +437,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
             <label className="space-y-1 text-xs"><span>Display name</span><Input value={name} onChange={(event) => setName(event.target.value)} placeholder="Example Mod" /></label>
             <label className="space-y-1 text-xs"><span>Version</span><Input value={version} onChange={(event) => setVersion(event.target.value)} placeholder="1.0.0" /></label>
           </div>
+          {idConflict && <p role="status" className="text-xs text-amber-100">A mod with this ID already exists: {idConflict.name}. Use a different ID for a new mod, or stage a new version for the existing mod.</p>}
           {inspection.source !== "folder" && !linkedRepository && <label className="block space-y-1 text-xs"><span>Manual source URL (optional)</span><Input aria-label="Manual source URL" value={manualLink} onChange={(event) => setManualLink(event.target.value)} placeholder="https://example.com/mod-page" /><span className="text-muted-foreground">A link to the mod page. Supported mod websites can also be checked for updates.</span></label>}
           {inspection.source === "folder" && inspection.id === null && inspection.name === null && <p className="text-xs text-theme-accent-soft">This folder has no reliable mod identity. Enter a mod ID and display name before staging.</p>}
           {metadataChangesList.length > 0 && <p role="status" className="text-xs text-theme-accent-soft">Metadata changed: {metadataChangesList.join(", ")}. Review before staging.</p>}

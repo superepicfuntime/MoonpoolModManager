@@ -1,5 +1,7 @@
 export function errorGuidance(source: string, message: string): string[] {
   const text = message.toLowerCase()
+  if (text.includes("does not list a mod version")) return ["Open the mod page to check its version manually.", "If the mod has a Git repository, link it in Edit Mod to enable update checks."]
+  if (text.includes("404 not found") && text.includes("http")) return ["Open the source URL and check that it still points to the mod page.", "If the page moved, update the source URL in Edit Mod and retry."]
   if (text.includes("unowned") || text.includes("already exists")) return ["Review the destination in the Library before replacing anything.", "Choose a backup or an explicit replacement if the existing file is yours."]
   if (text.includes("was edited") || text.includes("edited managed") || text.includes("managed file")) return ["Review deployed changes in the Library before retrying.", "Keep your edits if you need them; Moonpool retains the original backup."]
   if (text.includes("staged file") || text.includes("staging file")) return ["Open Versions → Review / reset staging to check the recorded hashes.", "Reset only from a matching known-good copy, or re-import a trusted version."]

@@ -32,7 +32,7 @@ import { librarySort, librarySorts, sortLibraryMods, type LibrarySort } from "@/
 import { libraryFilters, matchesLibraryFilter, type LibraryFilter } from "@/lib/library-filters"
 import { deploySelectedMods, enablePlanned, orderDeployments, runDisableAll } from "@/lib/library-actions"
 import { errorMessage } from "@/lib/errors"
-import { ErrorNotice } from "@/components/error-notice"
+import { ErrorNotice, ErrorRecorder } from "@/components/error-notice"
 import { Notice } from "@/components/notice"
 
 export type DeployTarget = { modId: string; version: string; request: number }
@@ -59,6 +59,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
   const verificationRequest = useRef(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [bulkCheckErrors, setBulkCheckErrors] = useState<{ message: string; failures: Array<{ id: string; message: string }> } | null>(null)
   const [plan, setPlan] = useState<DeploymentPlan | null>(null)
   const [fileReview, setFileReview] = useState<{ mod: CatalogMod; version: string } | null>(null)
   const [stagingIssues, setStagingIssues] = useState<StagingIssue[]>([])
@@ -74,6 +75,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
   const [versionNotice, setVersionNotice] = useState<string | null>(null)
   const [sourceMod, setSourceMod] = useState<CatalogMod | null>(null)
   const [editingMod, setEditingMod] = useState<CatalogMod | null>(null)
+  const editCheckError = useRef<string | null>(null)
   const editCache = useRef<Record<string, ModEditData>>({})
   const [update, setUpdate] = useState<UpdateResult | null>(null)
   const [releases, setReleases] = useState<Release[]>([])
@@ -102,8 +104,8 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
   const selectedOnly = selectedMods.length > 0
   const selectedUpdates = availableUpdates.filter((mod) => !selectedOnly || selection[mod.id])
   const scoped = (items: CatalogMod[]) => bulkScope ? items.filter((mod) => bulkScope.includes(mod.id)) : items
-  const conflictMods = useMemo(() => Object.fromEntries(ownershipConflicts.flatMap((conflict) => [...(conflict.owner ? [conflict.owner.modId] : []), ...conflict.claimants.map((claim) => claim.modId)].map((id) => [id, true]))), [ownershipConflicts])
-  const diagnosticsCount = ownershipConflicts.length + Object.values(dependencyIssues).reduce((count, issues) => count + issues.length, 0)
+  const conflictMods = useMemo(() => Object.fromEntries(ownershipConflicts.filter((conflict) => !conflict.resolved).flatMap((conflict) => [...(conflict.owner ? [conflict.owner.modId] : []), ...conflict.claimants.filter((claim) => !conflict.resolvedClaimants?.includes(claim.modId)).map((claim) => claim.modId)].map((id) => [id, true]))), [ownershipConflicts])
+  const diagnosticsCount = ownershipConflicts.filter((conflict) => !conflict.resolved).length + Object.values(dependencyIssues).reduce((count, issues) => count + issues.length, 0)
   useEffect(() => {
     const current = new Set(mods.map((mod) => mod.id))
     if (selectionAnchor.current && !current.has(selectionAnchor.current)) selectionAnchor.current = null
@@ -334,7 +336,8 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
         resolutions: plan.files.filter((file) => choices[file.destination]).map((file) => ({ destination: file.destination, action: choices[file.destination], observedHash: file.existingHash })),
       })
       setError(null)
-      applied(plan.modId, plan.version, result)
+      if (result.hardLinks + result.copies + result.symlinks + result.removed === 0 && plan.files.some((file) => file.status === "other_mod" && choices[file.destination] === "skip")) setNotice("Conflict resolution saved. The current owner was kept.")
+      else applied(plan.modId, plan.version, result)
       setPlan(null)
     } catch (error) { setError(errorMessage(error)) }
     await recheck()
@@ -494,7 +497,11 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
         onUpdatesChecked({ [mod.id]: result })
         if (!result.release) setNotice("No stable release found, or the repository is unavailable.")
         else if (editingMod) setNotice(result.comparison === "newer" || result.comparison === "manual" ? `Update available: ${result.release.tag}.` : `Latest stable release: ${result.release.tag}.`)
-      } catch (error) { setError(errorMessage(error)) } finally { setBusy(false); onUpdateChecks() }
+      } catch (error) {
+        const message = errorMessage(error)
+        if (editingMod) editCheckError.current = message
+        setError(message)
+      } finally { setBusy(false); onUpdateChecks() }
   }
 
   function openUpdate(mod: CatalogMod) {
@@ -560,6 +567,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
   async function checkAll() {
       setBusy(true)
       setNotice(null)
+      setBulkCheckErrors(null)
       onCheckAppUpdates()
       try {
         const linked = mods.filter((mod) => (mod.repository || mod.loader || mod.id === "vise" || mod.sourceUrl) && mod.status !== "disabled" && (!selectedOnly || selection[mod.id]))
@@ -568,11 +576,15 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
         const relevant = Object.fromEntries(Object.entries(folders).filter(([id]) => !selectedOnly || selection[id]))
         onFolderChanges(selectedOnly ? { ...Object.fromEntries(Object.entries(folderChanges).filter(([id]) => !selection[id])), ...relevant } : folders)
         const successes = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : [])
-        const failures = results.flatMap((result) => result.status === "rejected" ? [errorMessage(result.reason)] : [])
+        const failures: Array<{ id: string; name: string; message: string } | string> = results.flatMap((result, index) => result.status === "rejected" ? [{ id: linked[index].id, name: linked[index].name, message: errorMessage(result.reason) }] : [])
         if (foldersResult[0].status === "rejected") failures.push(errorMessage(foldersResult[0].reason))
         onUpdatesChecked(Object.fromEntries(successes))
         setNotice(`${successes.filter(([, result]) => result.comparison === "newer" || result.comparison === "manual").length} mod update(s) and ${Object.values(relevant).filter(folderHasChanges).length} folder change(s) to review.`)
-        if (failures.length) setError(failures.join("; "))
+        if (failures.length) {
+          const message = failures.map((failure) => typeof failure === "string" ? failure : `${failure.name}: ${failure.message}`).join("; ")
+          setError(message)
+          if (failures.every((failure) => typeof failure !== "string")) setBulkCheckErrors({ message, failures: failures.filter((failure): failure is { id: string; name: string; message: string } => typeof failure !== "string") })
+        }
         else setError(null)
       } catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
   }
@@ -651,7 +663,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
   const toolbarButton = "h-7 px-1 text-xs min-[1250px]:px-2.5"
 
   return <Tooltip.Provider delayDuration={250}><div className="space-y-6">
-    {error && !plan && !deployAllOpen && !disableAllOpen && !editingMod && !sourceMod && !versionMod && !fileReview && !updateTargets && <ErrorNotice source="Library" message={error} onDismiss={() => setError(null)} />}
+    {error && !plan && !deployAllOpen && !disableAllOpen && !editingMod && !sourceMod && !versionMod && !fileReview && !updateTargets && <><ErrorNotice source="Library" message={error} record={bulkCheckErrors?.message !== error && editCheckError.current !== error} onDismiss={() => setError(null)} />{bulkCheckErrors?.message === error && bulkCheckErrors.failures.map((failure) => <ErrorRecorder key={failure.id} source="Updates" modId={failure.id} message={failure.message} />)}</>}
     {notice && !editingMod && !diagnosticsOpen && <Notice message={notice} onDismiss={() => setNotice(null)} />}
     {Object.keys(dependencyIssues).length > 0 && <div role="status" className="space-y-1 rounded-xl border border-amber-300/20 bg-amber-300/8 px-4 py-3 text-sm text-amber-100"><p className="font-medium">Deployment issues: missing or unavailable dependencies</p>{mods.filter((mod) => dependencyIssues[mod.id]?.length).map((mod) => <p key={mod.id} className="text-xs text-amber-100/80">{mod.name}: {dependencyIssues[mod.id].map((warning) => `${dependencyIssueLabel(warning)}: ${warning.id}`).join("; ")}. Open {mod.status === "disabled" ? "Enable" : mod.status === "enabled" ? "Versions" : "Deploy"} to review.</p>)}</div>}
     <Card className="border-white/7 bg-card/70">
@@ -743,6 +755,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
     />
     {editingMod && <Suspense fallback={<div role="status" className="text-sm text-muted-foreground">Loading mod editor…</div>}><EditModDialog
       mod={editingMod}
+      mods={mods}
       cache={editCache}
       busy={busy}
       error={error}
@@ -780,6 +793,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
       busy={busy}
       error={error}
       choices={choices}
+      ownerNames={Object.fromEntries(mods.map((mod) => [mod.id, mod.name]))}
       onChoose={(destination, resolution) => setChoices((current) => ({ ...current, [destination]: resolution }))}
       onDeployAll={() => { setPlan(null); void openDeployAll() }}
       onApply={() => void apply()}

@@ -1,0 +1,1 @@
+ALTER TABLE ownership_priority ADD COLUMN restore INTEGER NOT NULL DEFAULT 1;

@@ -2,14 +2,23 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { deploySelectedMods, deploymentActionLabel, enablePlanned, orderDeployments, runDisableAll } from "../../../src/lib/library-actions.ts"
 import { conflictGuidance } from "../../../src/lib/conflict-guidance.ts"
+import { conflictGroups, ownershipGroups } from "../../../src/lib/deployment.ts"
 
 const deployment = (id, warnings = []) => ({ mod: { id }, plan: { warnings: warnings.map((id) => ({ id })) } })
+
+test("conflicts are grouped by mod and retain individual destinations", () => {
+  const files = [{ owner: "a", status: "other_mod", destination: "first" }, { owner: "a", status: "resolved", destination: "second" }, { owner: "b", status: "other_mod", destination: "third" }, { owner: "a", status: "ready", destination: "fourth" }]
+  assert.deepEqual(conflictGroups(files).map((group) => [group.owner, group.files.map((file) => file.destination)]), [["a", ["first", "second"]], ["b", ["third"]]])
+  const claim = (modId, name) => ({ modId, name })
+  const ownership = [{ owner: claim("a", "A"), claimants: [claim("a", "A"), claim("b", "B")] }, { owner: claim("a", "A"), claimants: [claim("a", "A"), claim("b", "B")] }]
+  assert.deepEqual(ownershipGroups(ownership).map((group) => [group.key, group.label, group.conflicts.length]), [["a", "A vs B", 2]])
+})
 
 test("conflict guidance preserves explicit choices and never defaults to replacement", () => {
   const file = (status) => ({ status, detail: "test", excluded: status === "excluded", remove: status === "excluded" })
   assert.deepEqual(conflictGuidance(file("unowned")).options.map((option) => option.value), ["skip", "backup_replace"])
   assert.deepEqual(conflictGuidance(file("edited")).options.map((option) => option.value), ["keep", "backup_replace", "skip"])
-  assert.deepEqual(conflictGuidance(file("other_mod")).options.map((option) => option.value), ["skip"])
+  assert.deepEqual(conflictGuidance(file("other_mod"), "New Mod", "Old Mod").options.map((option) => [option.value, option.label]), [["skip", "Use Old Mod"], ["backup_replace", "Use New Mod"]])
   assert.deepEqual(conflictGuidance(file("excluded")).options.map((option) => option.value), ["skip", "remove_excluded"])
   assert.deepEqual(conflictGuidance(file("unsafe")).options, [])
   assert.equal(conflictGuidance(file("ready")), null)

@@ -83,7 +83,7 @@
     get_history: ({ modId }) => state.history.filter((item) => !modId || item.modId === modId),
     get_errors: () => state.errors,
     record_error: ({ source, message, modId, minor }) => {
-      const existing = state.errors.find((item) => item.source === source && item.message === message && item.modId === modId)
+      const existing = state.errors.find((item) => item.message === message && item.modId === modId && (item.source === source || (modId && ["Updates", "Library", "Edit Mod", "Library updates"].includes(source) && ["Updates", "Library", "Edit Mod", "Library updates"].includes(item.source))))
       if (existing) { existing.occurrences++; existing.lastSeenAt = new Date().toISOString(); existing.minor = minor }
       else state.errors.unshift({ id: state.errors.length + 1, source, message, modId, minor, createdAt: new Date().toISOString(), lastSeenAt: new Date().toISOString(), occurrences: 1 })
     },

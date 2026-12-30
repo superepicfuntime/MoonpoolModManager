@@ -23,7 +23,7 @@ preserving the selected and enabled versions. Each operation remains individuall
 rollback-safe; partial failures are reported and the remaining list is refreshed.
 
 `ErrorNotice` and `ErrorRecorder` persist UI failures to `error_history` through
-the catalog command; repeated occurrences within one minute are grouped. The
+the catalog command; identical failures are grouped until history is cleared. The
 Activity Errors panel reads this separately from successful history, and can
 clear it without clearing that history. Success notices expire after eight
 seconds or when the user changes views; errors remain until dismissal or a
@@ -104,8 +104,9 @@ folder contains:
 
 `Catalog::connect` applies migrations in a transaction, after backing up the
 database. To add one, create the SQL file in `core/migrations/`, apply it in
-`Catalog::migrate`, and raise `SCHEMA_VERSION`. The current schema is 18; error
-history is stored in `error_history`. These database backups live
+`Catalog::migrate`, and raise `SCHEMA_VERSION`. The current schema is 24; error
+history is stored in `error_history`, and explicit ownership precedence in
+`ownership_priority`. These database backups live
 beside the catalog; `backups/` in the staging folder contains game originals.
 
 ## Imports
@@ -162,7 +163,7 @@ A failure rolls back from the journal. Every connection also recovers pending
 journals, but only if it can take the operation lock. Otherwise the operation is
 still running, possibly in another thread or process, and must be left alone.
 
-Configurations (`paths::is_config`) are always copied, never linked, and have no
+Configurations (`paths::config_for`) are always copied, never linked, and have no
 ownership record, so they are skipped when they exist, not verified, and left
 behind. `release_configs` separates the ones that earlier versions linked.
 
@@ -178,7 +179,14 @@ conflicts. File review remains available separately for verification and reset.
 
 `ownership::ownership_conflicts` compares current non-disabled versions and
 recorded ownership by case-insensitive game-relative path; configurations are
-excluded. `dependencies::warnings` includes compatible staged or disabled
+excluded. It returns both unresolved conflicts and saved resolutions, so the
+Library can suppress warning badges while keeping resolved entries editable in
+diagnostics. `ownership_priority` records the previous and overriding mod for
+each destination; `restore=0` represents an explicit choice to keep the current
+owner. The review UI groups conflicts by owner and can apply a winner to every
+file in that group, while preserving individual overrides.
+
+`dependencies::warnings` includes compatible staged or disabled
 versions and explicit ID/name matches. The Library diagnostics view is read-only
 until the user chooses an edit, deployment, or dependency-ID replacement.
 

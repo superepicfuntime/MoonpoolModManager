@@ -1,11 +1,18 @@
 # Changelog
 
-## 1.3.1
+## 1.4.0
 
 - Automatically exclude installation scripts and common documentation files; hide built-in exclusions by default while keeping explicit overrides visible.
 - Preserve image, model, sound, and other asset files, including those inside documentation or example folders.
-- Save optional manual source URLs during archive and standalone imports; check VISE, GTA6Modding, GTA6 Mods FR, and LibertyCity, preferring linked Git repositories when available.
+- Save optional manual source URLs during archive and standalone imports; check VISE, GTA6Modding (checks only), GTA6 Mods FR, and LibertyCity, preferring linked Git repositories when available.
 - Check all eligible mod sources and folders from Library; minor validation errors still notify and remain in Activity without flagging its sidebar badge.
+- Show actionable source URLs and mod names when website update checks fail; allow LibertyCity versions in filenames when the page omits a version.
+- Choose which mod owns each conflicting file and restore the previous owner when safe; warn immediately when Add Mod or Edit Mod uses an existing ID.
+- Keep resolved conflicts editable in Library diagnostics without showing unresolved warning badges.
+- Combine identical Activity errors across restarts and time gaps, retaining their occurrence count and first/last seen times.
+- Group conflicting files by mod and select a winner for all files in a group, with individual overrides still available.
+
+Includes the unpublished 1.3.1 changes.
 
 ## 1.3.0
 

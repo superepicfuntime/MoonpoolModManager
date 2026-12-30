@@ -81,6 +81,9 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for tests and architecture.
 - Staged versions are read-only and never change. Updates reuse your earlier
   destinations and exclusions. If a staged file is changed outside Moonpool,
   **Review / reset staging** can restore it only from a matching known-good copy.
+- Add Mod and Edit Mod warn immediately when another mod already uses the
+  entered ID, ignoring case. A case-only change to the mod you are editing is
+  allowed.
 - Git repository links can include a releases page or tracking query; Moonpool
   cleans them to the repository. A linked semantic release tag takes precedence
   over packaging suffixes such as `-VISE`; prereleases such as `-rc2` are kept.
@@ -88,9 +91,12 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for tests and architecture.
   later reference. For supported mod websites, Moonpool checks the latest version
   and prefers a linked Git repository when available. Public downloads are
   supported; if a site requires a browser challenge or sign-in, download there
-  and import the archive yourself. GTA6Modding is update-check only.
+  and import the archive yourself. If a page does not publish a mod version,
+  check it manually or link a Git repository. GTA6Modding is update-check only.
 - **Check All** in Library checks all eligible mod sources and folders, plus
-  Moonpool updates. When mods are selected, it checks the selection.
+  Moonpool updates. When mods are selected, it checks the selection. The
+  Dashboard's **Check** checks linked Git repositories and VISE; use Library
+  to check supported manual mod websites.
 - Repository downloads are deleted once staged, because the version keeps its
   own copy of the archive. Abandoned downloads and import reviews are removed at
   startup after seven days.
@@ -124,7 +130,13 @@ For VISE packages, use `vise.mod.json` instead: Moonpool maps its files to
   otherwise. You can require hard links, copies, or symbolic links globally or
   per mod. Symbolic links may need Windows Developer Mode.
 - Unowned files, edited files, and files owned by another mod must be resolved
-  before a plan can be applied.
+  before a plan can be applied. For overlapping mods, choose which mod should
+  own each file. If the overriding mod is disabled or removed, the previous
+  enabled owner is restored when no other mod claims that file. Resolved
+  overlaps no longer show ownership or deployment-difference warnings; open
+  **Conflicts & Dependencies** and expand **Resolved conflicts** to change one.
+  Conflicts are grouped by mod. In deployment review, choose a winner for all
+  files in a group, then override individual files if needed.
 - Configuration files are only deployed when they do not exist yet. After that
   they are yours: Moonpool never overwrites, checks, or removes them.
   Older linked configurations are converted to independent copies the next time
@@ -172,9 +184,9 @@ For VISE packages, use `vise.mod.json` instead: Moonpool maps its files to
   a copy whose hash matches. It never overwrites game files.
 - Linked repositories are checked at startup and on request. Folder mods are
   compared with their source folder. The Dashboard shows when updates were last
-  checked in the Updates card and names repositories that failed; the Library also marks failed
-  checks beside the source. Manual mod update checks also check for a new
-  Moonpool release.
+  checked and a summary if any checks failed; Activity keeps the individual
+  errors. The Library also marks failed checks on the mod row. Manual mod
+  update checks also check for a new Moonpool release.
 - Folder updates suggest the next unused patch version when the manifest repeats
   the staged version. A different explicit manifest version is preserved.
 - **Update All** stages the updates you select, reusing each mod's destinations
@@ -214,12 +226,14 @@ minimum and maximum dependencies for `vise`.
   switch views; errors stay visible until dismissed or a retry succeeds.
   The sidebar shows up to two notifications, prioritizing errors; use **Show
   more** for the rest. Long errors have **Details** and retain the full text
-  when copied. Persistent diagnostics stay visible until resolved.
+  when copied. Unresolved Library diagnostics stay visible until resolved.
 - **Activity → Errors** keeps recent errors across restarts, including after
-  you dismiss them. The sidebar flags new errors; opening Activity marks them
-  read. The panel stays visible when empty. Expand an error for details and
-  possible fixes, or use **Expand all** for multiple errors. Use **Clear errors**
-  to remove that history separately from successful activity.
+  you dismiss them. Identical errors are combined across time and views, with
+  their occurrence count and first/last seen times. The sidebar flags new
+  non-minor errors; opening Activity marks them read. The panel stays visible
+  when empty. Expand an error for details and possible fixes, or use **Expand
+  all** for multiple errors. Use **Clear errors** to remove that history
+  separately from successful activity.
 
 Moonpool currently supports one game and profile. Once mods exist, the staging
 folder cannot be moved in Settings. To change the game folder, disable managed

@@ -20,6 +20,7 @@ pub enum PlanStatus {
     Unowned,
     Edited,
     OtherMod,
+    Resolved,
     Unsafe,
     Excluded,
     Preserved,
@@ -243,6 +244,14 @@ impl Catalog {
             }
             let (status, owner_id, existing_hash, detail) =
                 inspect_destination(&connection, &game, &record.destination, &mod_id, &version)?;
+            let status = if status == PlanStatus::OtherMod
+                && let Some(owner) = &owner_id
+                && super::ownership::resolved(&connection, &record.destination, &mod_id, owner)?
+            {
+                PlanStatus::Resolved
+            } else {
+                status
+            };
             let changed = if let Some(current_owner) = owner(&connection, &record.destination)? {
                 current_owner.mod_id != mod_id
                     || current_owner.hash != record.sha256
@@ -376,6 +385,14 @@ impl Catalog {
     }
 
     pub fn apply_deployment(&self, request: ApplyRequest) -> Result<DeploymentResult, CoreError> {
+        self.apply_deployment_filtered(request, None)
+    }
+
+    fn apply_deployment_filtered(
+        &self,
+        request: ApplyRequest,
+        only: Option<&[String]>,
+    ) -> Result<DeploymentResult, CoreError> {
         let _operation = self.begin_operation()?;
         release_configs(&self.connect()?)?;
         let plan = self.plan_deployment(request.mod_id.clone(), request.version.clone())?;
@@ -385,7 +402,17 @@ impl Catalog {
         let connection = self.connect()?;
         let (game, staging) = roots(&connection)?;
         let (version_id, payload) = version_record(&connection, &request.mod_id, &request.version)?;
-        let records = files(&connection, version_id)?;
+        let records = files(&connection, version_id)?
+            .into_iter()
+            .filter(|record| {
+                only.is_none_or(|only| {
+                    only.iter().any(|destination| {
+                        paths::key(&PathBuf::from(destination))
+                            == paths::key(&PathBuf::from(&record.destination))
+                    })
+                })
+            })
+            .collect::<Vec<_>>();
         let choices: HashMap<_, _> = request
             .resolutions
             .iter()
@@ -405,6 +432,7 @@ impl Catalog {
             ));
         }
         let mut selected = Vec::new();
+        let mut skipped = Vec::new();
         for record in records {
             let item = plan
                 .files
@@ -434,12 +462,28 @@ impl Catalog {
             }
             if matches!(item.status, PlanStatus::OtherMod) {
                 if choice.is_some_and(|choice| choice.action == Resolution::Skip) {
+                    if let Some(owner) = &item.owner {
+                        skipped.push((record.destination.clone(), record.id, owner.clone()));
+                    }
                     continue;
                 }
-                return Err(deployment(format!(
-                    "{} is owned by another mod; disable that mod first or explicitly skip this file",
-                    record.destination
-                )));
+                if !choice.is_some_and(|choice| choice.action == Resolution::BackupReplace) {
+                    return Err(deployment(format!(
+                        "{} is owned by another mod; choose which mod should own this file",
+                        record.destination
+                    )));
+                }
+            }
+            if item.status == PlanStatus::Resolved {
+                if choice.is_none_or(|choice| choice.action == Resolution::Skip) {
+                    continue;
+                }
+                if choice.is_some_and(|choice| choice.action != Resolution::BackupReplace) {
+                    return Err(deployment(format!(
+                        "{} is owned by another mod; choose which mod should own this file",
+                        record.destination
+                    )));
+                }
             }
             if matches!(item.status, PlanStatus::Unowned | PlanStatus::Edited) {
                 match choice.map(|choice| &choice.action) {
@@ -452,6 +496,7 @@ impl Catalog {
                         )));
                     }
                 }
+            } else if matches!(item.status, PlanStatus::OtherMod | PlanStatus::Resolved) {
             } else if choice.is_some_and(|choice| choice.action == Resolution::Skip) {
                 continue;
             } else if choice.is_some() {
@@ -475,7 +520,10 @@ impl Catalog {
                 record.sha256.clone()
             };
             let existing_owner = owner(&connection, &record.destination)?;
-            let backup = if *backup_choice && item.existing_hash.is_some() {
+            let backup = if *backup_choice
+                && !matches!(item.status, PlanStatus::OtherMod | PlanStatus::Resolved)
+                && item.existing_hash.is_some()
+            {
                 let path = format!(
                     "backups/{}/{}",
                     Uuid::new_v4(),
@@ -501,7 +549,9 @@ impl Catalog {
             let rollback_backup = if item.existing_hash.is_some()
                 && (item.existing_hash != Some(record.sha256.clone()) || strategy_change)
             {
-                if *backup_choice {
+                if *backup_choice
+                    && !matches!(item.status, PlanStatus::OtherMod | PlanStatus::Resolved)
+                {
                     backup.clone()
                 } else {
                     let path = format!(
@@ -539,7 +589,15 @@ impl Catalog {
             .into_iter()
             .map(|entry| (entry.destination.clone(), entry))
             .collect::<HashMap<_, _>>();
-        for item in plan.files.iter().filter(|item| item.remove) {
+        for item in plan.files.iter().filter(|item| {
+            item.remove
+                && only.is_none_or(|only| {
+                    only.iter().any(|destination| {
+                        paths::key(&PathBuf::from(destination))
+                            == paths::key(&PathBuf::from(&item.destination))
+                    })
+                })
+        }) {
             let choice = choices.get(&paths::key(&PathBuf::from(&item.destination)));
             if choice.is_some_and(|choice| choice.observed_hash != item.existing_hash) {
                 return Err(deployment(format!(
@@ -631,6 +689,20 @@ impl Catalog {
                 .any(|file| file.status == PlanStatus::Preserved)
             && plan.files.iter().all(|file| file.excluded);
         if selected.is_empty() && entries.is_empty() {
+            if !skipped.is_empty()
+                || plan
+                    .files
+                    .iter()
+                    .any(|file| file.status == PlanStatus::Resolved)
+            {
+                remember_skips(&connection, &request.mod_id, &skipped)?;
+                return Ok(DeploymentResult {
+                    hard_links: 0,
+                    copies: 0,
+                    symlinks: 0,
+                    removed: 0,
+                });
+            }
             if plan.files.iter().any(|file| {
                 file.status == PlanStatus::Edited
                     && choices
@@ -673,7 +745,8 @@ impl Catalog {
                     && item.existing_hash == Some(record.sha256.clone())
                     && !matches!(item.status, PlanStatus::Unowned | PlanStatus::Edited)
                     && owner(&connection, &record.destination)?.is_none_or(|owner| {
-                        (owner.mode == "symlink") == (item.mode == Mode::Symlink)
+                        owner.mod_id == request.mod_id
+                            && (owner.mode == "symlink") == (item.mode == Mode::Symlink)
                     })
                 {
                     if hash(&destination)? != record.sha256 {
@@ -758,6 +831,7 @@ impl Catalog {
                 update_journal(&connection, journal_id, index, &journal.entries[index])?;
             }
             let transaction = connection.unchecked_transaction()?;
+            remember_skips(&transaction, &request.mod_id, &skipped)?;
             for ((record, item, _), entry) in selected.iter().zip(journal.entries.iter()) {
                 // Configurations belong to the user once they are deployed.
                 if paths::config_for(&record.destination, record.config_override) {
@@ -773,6 +847,14 @@ impl Catalog {
                         transaction.execute("UPDATE file_ownership SET version_file_id=?1 WHERE profile_id=1 AND destination=?2 COLLATE NOCASE", params![record.id, record.destination])?;
                     }
                     continue;
+                }
+                if matches!(item.status, PlanStatus::OtherMod | PlanStatus::Resolved) {
+                    let prior = owner(&transaction, &record.destination)?;
+                    if let Some(prior) = prior {
+                        let prior_file = transaction.query_row("SELECT f.id,o.backup_id FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id WHERE o.profile_id=1 AND o.destination=?1 COLLATE NOCASE", [&record.destination], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)))?;
+                        transaction.execute("DELETE FROM ownership_priority WHERE profile_id=1 AND destination=?1 COLLATE NOCASE AND mod_id=?2", params![record.destination, request.mod_id])?;
+                        transaction.execute("INSERT INTO ownership_priority (profile_id,destination,mod_id,overrider_mod_id,version_file_id,backup_id,restore) VALUES (1,?1,?2,?3,?4,?5,1) ON CONFLICT(profile_id,destination,mod_id) DO UPDATE SET overrider_mod_id=excluded.overrider_mod_id,version_file_id=excluded.version_file_id,backup_id=excluded.backup_id,restore=1", params![record.destination, prior.mod_id, request.mod_id, prior_file.0, prior_file.1])?;
+                    }
                 }
                 let backup_id = if let Some((path, sha256)) = &entry.backup {
                     let existing = transaction
@@ -886,7 +968,7 @@ impl Catalog {
 
     pub fn disable_mod(&self, mod_id: String, keep_edits: bool) -> Result<(), CoreError> {
         paths::id(&mod_id)?;
-        let _operation = self.begin_operation()?;
+        let operation = self.begin_operation()?;
         let connection = self.connect()?;
         let latest: Option<(i64, bool)> = connection.query_row("SELECT v.id, EXISTS(SELECT 1 FROM deployments d WHERE d.profile_id=1 AND d.version_id=v.id AND d.status='disabled') FROM mod_versions v WHERE v.mod_id=?1 ORDER BY v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
         let (latest, already_disabled) =
@@ -894,11 +976,19 @@ impl Catalog {
         let deployed: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=1 AND d.status='enabled' AND v.mod_id=?1) OR EXISTS(SELECT 1 FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id WHERE o.profile_id=1 AND v.mod_id=?1)", [&mod_id], |row| row.get(0))?;
         if !deployed && !already_disabled {
             let transaction = connection.unchecked_transaction()?;
+            transaction.execute(
+                "DELETE FROM ownership_priority WHERE profile_id=1 AND mod_id=?1",
+                [&mod_id],
+            )?;
             transaction.execute("INSERT INTO deployments (profile_id,version_id,status) VALUES (1,?1,'disabled') ON CONFLICT(profile_id,version_id) DO UPDATE SET status='disabled', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')", [latest])?;
             transaction.execute("INSERT INTO history (profile_id,mod_id,action,detail) VALUES (1,?1,'mod_disabled','Disabled; staged versions were retained')", [&mod_id])?;
             transaction.commit()?;
             return Ok(());
         }
+        connection.execute(
+            "DELETE FROM ownership_priority WHERE profile_id=1 AND mod_id=?1",
+            [&mod_id],
+        )?;
         release_configs(&connection)?;
         let (game, staging) = roots(&connection)?;
         let mut query = connection.prepare("SELECT o.destination, o.staged_sha256, v.payload_path, f.relative_path, b.backup_path, b.sha256, f.config_override FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id JOIN mods m ON m.id=v.mod_id LEFT JOIN backups b ON b.id=o.backup_id WHERE o.profile_id=1 AND m.id=?1")?;
@@ -1035,12 +1125,125 @@ impl Catalog {
             }
             return Err(error);
         }
+        drop(operation);
+        let restored = self.restore_priorities(&mod_id, &journal.entries)?;
+        if !restored.is_empty() {
+            log::info!("restored previous ownership for {}", restored.join(", "));
+        }
         Ok(())
+    }
+
+    fn restore_priorities(
+        &self,
+        mod_id: &str,
+        entries: &[RecoveryEntry],
+    ) -> Result<Vec<String>, CoreError> {
+        let connection = self.connect()?;
+        let mods = Self::list_mods_connection(&connection)?;
+        let conflicts = super::ownership::conflicts(&connection, &mods)?;
+        let mut query = connection.prepare("SELECT p.destination,p.mod_id,p.version_file_id FROM ownership_priority p WHERE p.profile_id=1 AND p.overrider_mod_id=?1 AND p.restore=1")?;
+        let candidates = query
+            .query_map([mod_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(query);
+        let mut targets: HashMap<String, (String, Vec<String>)> = HashMap::new();
+        for (destination, prior_id, _file) in candidates {
+            if !entries.iter().any(|entry| {
+                paths::key(&PathBuf::from(&entry.destination))
+                    == paths::key(&PathBuf::from(&destination))
+                    && entry.restore
+                    && entry.changed
+            }) {
+                continue;
+            }
+            let Some(prior) = mods
+                .iter()
+                .find(|item| item.id == prior_id && item.status == "enabled")
+            else {
+                continue;
+            };
+            if conflicts.iter().any(|conflict| {
+                paths::key(&PathBuf::from(&conflict.destination))
+                    == paths::key(&PathBuf::from(&destination))
+                    && conflict.claimants.iter().any(|claim| {
+                        claim.mod_id != prior_id
+                            && claim.mod_id != mod_id
+                            && !conflict.resolved_claimants.contains(&claim.mod_id)
+                    })
+            }) {
+                continue;
+            }
+            let version_id = version_record(&connection, &prior.id, &prior.version)?.0;
+            let matcher = super::exclusions::matcher(&connection, &prior.id)?;
+            let claim = connection.query_row("SELECT relative_path,explicit_destination,exclusion_override FROM version_files WHERE version_id=?1 AND destination=?2 COLLATE NOCASE AND explicit_exclusion=0", params![version_id, destination], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?, row.get::<_, bool>(2)?))).optional()?;
+            if claim.is_none_or(|(relative, explicit, override_exclusion)| {
+                (!explicit
+                    && !override_exclusion
+                    && super::exclusions::automatic(&relative).is_some())
+                    || matcher.is_match(&destination)
+            }) {
+                continue;
+            }
+            targets
+                .entry(prior.id.clone())
+                .or_insert_with(|| (prior.version.clone(), Vec::new()))
+                .1
+                .push(destination);
+        }
+        for (id, (version, destinations)) in &targets {
+            let plan = self.plan_deployment(id.clone(), version.clone())?;
+            let resolutions = plan
+                .files
+                .iter()
+                .filter(|file| {
+                    destinations.iter().any(|destination| {
+                        paths::key(&PathBuf::from(destination))
+                            == paths::key(&PathBuf::from(&file.destination))
+                    }) && matches!(file.status, PlanStatus::Unowned)
+                })
+                .map(|file| ConflictChoice {
+                    destination: file.destination.clone(),
+                    action: Resolution::BackupReplace,
+                    observed_hash: file.existing_hash.clone(),
+                })
+                .collect();
+            self.apply_deployment_filtered(
+                ApplyRequest {
+                    mod_id: id.clone(),
+                    version: version.clone(),
+                    resolutions,
+                },
+                Some(destinations),
+            )?;
+        }
+        connection.execute(
+            "DELETE FROM ownership_priority WHERE profile_id=1 AND overrider_mod_id=?1",
+            [mod_id],
+        )?;
+        Ok(targets.into_keys().collect())
     }
 }
 
 fn deployment(message: impl Into<String>) -> CoreError {
     CoreError::Deployment(message.into())
+}
+
+fn remember_skips(
+    connection: &Connection,
+    mod_id: &str,
+    skipped: &[(String, i64, String)],
+) -> Result<(), CoreError> {
+    for (destination, file, owner) in skipped {
+        connection.execute("DELETE FROM ownership_priority WHERE profile_id=1 AND destination=?1 COLLATE NOCASE AND mod_id=?2 AND overrider_mod_id=?3", params![destination, owner, mod_id])?;
+        connection.execute("INSERT INTO ownership_priority (profile_id,destination,mod_id,overrider_mod_id,version_file_id,restore) VALUES (1,?1,?2,?3,?4,0) ON CONFLICT(profile_id,destination,mod_id) DO UPDATE SET overrider_mod_id=excluded.overrider_mod_id,version_file_id=excluded.version_file_id,restore=0", params![destination, mod_id, owner, file])?;
+    }
+    Ok(())
 }
 
 fn roots(connection: &Connection) -> Result<(PathBuf, PathBuf), CoreError> {
@@ -1157,6 +1360,15 @@ fn verify_deployment(
         }
         if let Some(owner) = owner {
             if owner.mod_id != mod_id {
+                if super::ownership::resolved(
+                    connection,
+                    &record.destination,
+                    mod_id,
+                    &owner.mod_id,
+                )? && current.as_ref() == Some(&owner.hash)
+                {
+                    continue;
+                }
                 issues.push(format!("{}: owned by {}", record.destination, owner.mod_id));
                 continue;
             }
@@ -1842,6 +2054,146 @@ mod tests {
 
     fn stage(root: &Path, catalog: &Catalog, id: &str, version: &str, content: &[u8]) {
         stage_files(root, catalog, id, version, &[("plugins/a.asi", content)]);
+    }
+
+    #[test]
+    fn explicit_mod_precedence_restores_previous_owner_on_disable() {
+        let (root, catalog, _, game) = setup();
+        stage(root.path(), &catalog, "a", "1", b"first");
+        stage(root.path(), &catalog, "b", "1", b"second");
+        apply(&catalog, "a", "1", vec![]).unwrap();
+        assert!(apply(&catalog, "b", "1", vec![]).is_err());
+        let plan = catalog.plan_deployment("b".into(), "1".into()).unwrap();
+        let file = &plan.files[0];
+        apply(
+            &catalog,
+            "b",
+            "1",
+            vec![ConflictChoice {
+                destination: file.destination.clone(),
+                action: Resolution::BackupReplace,
+                observed_hash: file.existing_hash.clone(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(fs::read(game.join("plugins/a.asi")).unwrap(), b"second");
+        assert!(
+            catalog
+                .ownership_conflicts()
+                .unwrap()
+                .iter()
+                .all(|conflict| conflict.resolved)
+        );
+        assert!(catalog.verify_deployments().unwrap()["a"].is_empty());
+        assert!(catalog.verify_deployments().unwrap()["b"].is_empty());
+        catalog.disable_mod("b".into(), false).unwrap();
+        assert_eq!(fs::read(game.join("plugins/a.asi")).unwrap(), b"first");
+        let connection = catalog.connect().unwrap();
+        assert_eq!(
+            owner(&connection, "plugins/a.asi").unwrap().unwrap().mod_id,
+            "a"
+        );
+    }
+
+    #[test]
+    fn another_claimant_prevents_automatic_restore() {
+        let (root, catalog, _, game) = setup();
+        stage(root.path(), &catalog, "a", "1", b"first");
+        stage(root.path(), &catalog, "b", "1", b"second");
+        stage(root.path(), &catalog, "c", "1", b"third");
+        apply(&catalog, "a", "1", vec![]).unwrap();
+        let plan = catalog.plan_deployment("b".into(), "1".into()).unwrap();
+        let file = &plan.files[0];
+        apply(
+            &catalog,
+            "b",
+            "1",
+            vec![ConflictChoice {
+                destination: file.destination.clone(),
+                action: Resolution::BackupReplace,
+                observed_hash: file.existing_hash.clone(),
+            }],
+        )
+        .unwrap();
+        catalog.disable_mod("b".into(), false).unwrap();
+        assert!(!game.join("plugins/a.asi").exists());
+        assert!(
+            owner(&catalog.connect().unwrap(), "plugins/a.asi")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn disabled_previous_owner_is_not_restored() {
+        let (root, catalog, _, game) = setup();
+        stage(root.path(), &catalog, "a", "1", b"first");
+        stage(root.path(), &catalog, "b", "1", b"second");
+        apply(&catalog, "a", "1", vec![]).unwrap();
+        let plan = catalog.plan_deployment("b".into(), "1".into()).unwrap();
+        let file = &plan.files[0];
+        apply(
+            &catalog,
+            "b",
+            "1",
+            vec![ConflictChoice {
+                destination: file.destination.clone(),
+                action: Resolution::BackupReplace,
+                observed_hash: file.existing_hash.clone(),
+            }],
+        )
+        .unwrap();
+        catalog.disable_mod("a".into(), false).unwrap();
+        catalog.disable_mod("b".into(), false).unwrap();
+        assert!(!game.join("plugins/a.asi").exists());
+    }
+
+    #[test]
+    fn choosing_current_owner_suppresses_known_conflicts_without_deploying_loser() {
+        let (root, catalog, _, game) = setup();
+        stage(root.path(), &catalog, "a", "1", b"first");
+        stage(root.path(), &catalog, "b", "1", b"second");
+        apply(&catalog, "a", "1", vec![]).unwrap();
+        let plan = catalog.plan_deployment("b".into(), "1".into()).unwrap();
+        let file = &plan.files[0];
+        apply(
+            &catalog,
+            "b",
+            "1",
+            vec![ConflictChoice {
+                destination: file.destination.clone(),
+                action: Resolution::Skip,
+                observed_hash: file.existing_hash.clone(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(fs::read(game.join("plugins/a.asi")).unwrap(), b"first");
+        assert!(
+            catalog
+                .ownership_conflicts()
+                .unwrap()
+                .iter()
+                .all(|conflict| conflict.resolved)
+        );
+        assert_eq!(
+            catalog
+                .plan_deployment("b".into(), "1".into())
+                .unwrap()
+                .files[0]
+                .status,
+            PlanStatus::Resolved
+        );
+        apply(&catalog, "b", "1", vec![]).unwrap();
+        assert!(
+            !catalog
+                .list_mods()
+                .unwrap()
+                .iter()
+                .find(|item| item.id == "b")
+                .unwrap()
+                .status
+                .eq("enabled")
+        );
     }
 
     fn stage_files(

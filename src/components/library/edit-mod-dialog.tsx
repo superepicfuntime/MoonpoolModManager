@@ -9,7 +9,7 @@ import { Modal } from "@/components/ui/modal"
 import { formatDependencies, parseDependencies } from "@/lib/dependencies"
 import { errorMessage } from "@/lib/errors"
 import { parseExclusions } from "@/lib/exclusions"
-import { getModEditData, saveModEdit, type CatalogMod, type DeploymentDestination, type ModEditData } from "@/lib/imports"
+import { getModEditData, modIdConflict, saveModEdit, type CatalogMod, type DeploymentDestination, type ModEditData } from "@/lib/imports"
 import { cleanRepositoryInput } from "@/lib/github"
 import { ErrorNotice } from "@/components/error-notice"
 import { Notice } from "@/components/notice"
@@ -19,6 +19,7 @@ const selectClass = "h-8 rounded-lg border border-input bg-card px-2 text-xs"
 
 type EditModDialogProps = {
   mod: CatalogMod
+  mods: CatalogMod[]
   cache: RefObject<Record<string, ModEditData>>
   busy: boolean
   error: string | null
@@ -31,7 +32,7 @@ type EditModDialogProps = {
   onClose: () => void
 }
 
-export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError, onDismissNotice, onCheckUpdate, onSaved, onClose }: EditModDialogProps) {
+export function EditModDialog({ mod, mods, cache, busy, error, notice, onBusy, onError, onDismissNotice, onCheckUpdate, onSaved, onClose }: EditModDialogProps) {
   const [id, setId] = useState(mod.id)
   const [name, setName] = useState(mod.name)
   const [repository, setRepository] = useState(mod.repository ?? "")
@@ -48,6 +49,7 @@ export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError
   const [dirtyDestinations, setDirtyDestinations] = useState<Set<string>>(new Set())
   const [failedSave, setFailedSave] = useState(false)
   const [showAutomatic, setShowAutomatic] = useState(false)
+  const idConflict = modIdConflict(id, mods, mod.id)
 
   // Mounted once per edited mod: saving a new ID must not reload the drafts.
   useEffect(() => {
@@ -153,6 +155,7 @@ export function EditModDialog({ mod, cache, busy, error, notice, onBusy, onError
           <label className="space-y-1 text-xs">Display name<Input value={name} onChange={(event) => setName(event.target.value)} /></label>
           <label className="space-y-1 text-xs">Mod ID<Input value={id} onChange={(event) => setId(event.target.value)} /></label>
         </div>
+        {idConflict && <p role="status" className="text-xs text-amber-100">A mod with this ID already exists: {idConflict.name}. Choose a different ID.</p>}
         <p className="text-xs text-muted-foreground">Changing the ID moves the managed staging folder and updates dependency references. Version labels stay fixed.</p>
       </section>
       <section id="edit-sources" tabIndex={-1} aria-labelledby="edit-sources-title" className="scroll-mt-12 space-y-3 border-t border-white/8 pt-4 outline-none focus-visible:ring-1 focus-visible:ring-theme-accent/50">

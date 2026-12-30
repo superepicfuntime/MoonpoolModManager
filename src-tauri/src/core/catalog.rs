@@ -26,7 +26,14 @@ const UPDATE_CHECKS: &str = include_str!("migrations/016_update_checks.sql");
 const CONFIG_OVERRIDES: &str = include_str!("migrations/017_config_overrides.sql");
 const ERROR_HISTORY: &str = include_str!("migrations/018_error_history.sql");
 const ERROR_SEVERITY: &str = include_str!("migrations/019_error_severity.sql");
-const SCHEMA_VERSION: i64 = 19;
+const DEDUPLICATE_UPDATE_ERRORS: &str =
+    include_str!("migrations/020_deduplicate_update_errors.sql");
+const OWNERSHIP_PRIORITY: &str = include_str!("migrations/021_ownership_priority.sql");
+const COMBINE_REPEAT_ERRORS: &str = include_str!("migrations/022_combine_repeat_errors.sql");
+const REPAIR_OWNERSHIP_PRIORITY: &str =
+    include_str!("migrations/023_repair_ownership_priority.sql");
+const OWNERSHIP_SKIP: &str = include_str!("migrations/024_ownership_skip.sql");
+const SCHEMA_VERSION: i64 = 24;
 static MAINTENANCE: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
@@ -181,6 +188,43 @@ impl Catalog {
         if version < 19 {
             transaction.execute_batch(ERROR_SEVERITY)?;
             transaction.pragma_update(None, "user_version", 19)?;
+        }
+        if version < 20 {
+            transaction.execute_batch(DEDUPLICATE_UPDATE_ERRORS)?;
+            transaction.pragma_update(None, "user_version", 20)?;
+        }
+        if version < 21 {
+            transaction.execute_batch(OWNERSHIP_PRIORITY)?;
+            transaction.pragma_update(None, "user_version", 21)?;
+        }
+        if version < 22 {
+            transaction.execute_batch(COMBINE_REPEAT_ERRORS)?;
+            transaction.pragma_update(None, "user_version", 22)?;
+        }
+        if version < 23 {
+            let has_overrider = transaction
+                .prepare("PRAGMA table_info(ownership_priority)")?
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<Result<Vec<_>, _>>()?
+                .iter()
+                .any(|column| column == "overrider_mod_id");
+            if !has_overrider {
+                transaction.execute_batch("ALTER TABLE ownership_priority ADD COLUMN overrider_mod_id TEXT REFERENCES mods(id) ON DELETE CASCADE;")?;
+            }
+            transaction.execute_batch(REPAIR_OWNERSHIP_PRIORITY)?;
+            transaction.pragma_update(None, "user_version", 23)?;
+        }
+        if version < 24 {
+            let has_restore = transaction
+                .prepare("PRAGMA table_info(ownership_priority)")?
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<Result<Vec<_>, _>>()?
+                .iter()
+                .any(|column| column == "restore");
+            if !has_restore {
+                transaction.execute_batch(OWNERSHIP_SKIP)?;
+            }
+            transaction.pragma_update(None, "user_version", 24)?;
         }
         transaction.commit()?;
         Ok(())
@@ -471,6 +515,32 @@ mod tests {
         assert!(
             matches!(catalog.connect(), Err(CoreError::Catalog(message)) if message.contains("newer"))
         );
+    }
+
+    #[test]
+    fn repairs_old_ownership_priority_schema_without_losing_priorities() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(root.path()));
+        let connection = catalog.connect().unwrap();
+        connection.execute_batch("DROP TABLE ownership_priority; CREATE TABLE ownership_priority (profile_id INTEGER NOT NULL REFERENCES profiles(id), destination TEXT NOT NULL, mod_id TEXT NOT NULL REFERENCES mods(id), version_file_id INTEGER NOT NULL REFERENCES version_files(id), backup_id INTEGER, PRIMARY KEY(profile_id,destination,mod_id)); INSERT INTO mods (id,name,source_type) VALUES ('a','A','folder'),('b','B','folder'); INSERT INTO mod_versions (id,mod_id,version,payload_path) VALUES (1,'a','1','a'); INSERT INTO version_files (id,version_id,relative_path,destination,sha256,size_bytes) VALUES (1,1,'a','plugins/a.asi','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1); INSERT INTO ownership_priority (profile_id,destination,mod_id,version_file_id) VALUES (1,'plugins/a.asi','a',1); PRAGMA user_version=22;").unwrap();
+        drop(connection);
+        let connection = catalog.connect().unwrap();
+        let result: (String, String) = connection
+            .query_row(
+                "SELECT mod_id,overrider_mod_id FROM ownership_priority",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(result, ("a".into(), "a".into()));
+        let columns = connection
+            .prepare("PRAGMA table_info(ownership_priority)")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(columns.contains(&"overrider_mod_id".into()));
     }
 
     #[test]

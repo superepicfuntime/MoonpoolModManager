@@ -143,6 +143,19 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Edit Conflict Mod", dialog()).click()
       await dialog().getByRole("heading", { name: "Edit: Conflict Mod" }).waitFor()
     },
+    async "resolved conflicts stay out of warnings and can be changed from condensed diagnostics"() {
+      await mock({ ownership: [{ destination: "plugins/shared.asi", owner: { modId: "active", name: "Active Mod", version: "1.0.0", status: "enabled" }, claimants: [{ modId: "active", name: "Active Mod", version: "1.0.0", status: "enabled" }, { modId: "base", name: "Base Mod", version: "1.0.0", status: "staged" }], resolved: true, resolvedClaimants: ["base"] }] })
+      await library()
+      equal(await row("Base Mod").getByRole("img", { name: "Overlapping file ownership" }).count(), 0, "resolved ownership is not a warning")
+      await button("Review conflicts and dependencies").click()
+      await seen("No unresolved overlapping destinations were found.", dialog())
+      const summary = dialog().locator("summary").filter({ hasText: "Resolved conflicts (1)" })
+      equal(await summary.evaluate((element) => element.parentElement.open), false, "resolved conflicts start collapsed")
+      await summary.click()
+      await seen("plugins/shared.asi", dialog())
+      await button("Change resolution for Base Mod", dialog()).click()
+      await dialog().getByRole("heading", { name: "Deployment review: Base Mod 1.0.0" }).waitFor()
+    },
     async "library diagnostics suggests compatible versions and explicitly replaces dependency IDs"() {
       await mock({ issues: {
         addon: [{ id: "base", range: ">=2.0.0", status: "incompatible", detail: "Enabled version 1.0.0 does not satisfy >=2.0.0.", suggestions: [{ modId: "base", name: "Base Mod", version: "2.0.0", status: "staged" }] }],
@@ -182,6 +195,23 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Save changes", dialog()).click()
       equal((await calls("save_mod_edit"))[0].edit.repository, "ILemonsU/AirPods-Max-VI", "cleaned saved repository")
       equal(await dialog().getByRole("textbox", { name: "Git repository" }).inputValue(), "ILemonsU/AirPods-Max-VI", "cleaned edit field")
+    },
+    async "add and edit warn immediately when a mod ID exists"() {
+      await library()
+      await button("Edit", row("Base Mod")).click()
+      const editId = dialog().getByRole("textbox", { name: "Mod ID", exact: true })
+      await editId.fill("ACTIVE")
+      await seen("A mod with this ID already exists: Active Mod.", dialog())
+      await editId.fill("BASE")
+      equal(await dialog().getByText(/A mod with this ID already exists/).count(), 0, "case-only own ID is allowed")
+      await button("Close", dialog()).click()
+      await button("Add Mod", page.getByRole("navigation")).click()
+      await button("Archive Import a .zip, .vmod, .7z, or .rar archive.").click()
+      await mock({ picked: "D:\\mods\\new.zip" })
+      await button("Choose archive").click()
+      const addId = page.getByRole("textbox", { name: "Mod ID", exact: true })
+      await addId.fill("active")
+      await seen("A mod with this ID already exists: Active Mod.")
     },
     async "selected removal confirms once and continues after a failure"() {
       await library()
@@ -328,6 +358,27 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await apply.click()
       await seen(/Applied conflict 1\.0\.0/)
       equal((await calls("apply_deployment"))[0].request.resolutions, [{ destination: "plugins/conflict.asi", action: "backup_replace", observedHash: "abc" }], "resolution")
+    },
+    async "deployment conflicts offer each mod by name"() {
+      await library()
+      await page.evaluate(() => { window.__MOCK__.plans.conflict.files[0] = { ...window.__MOCK__.plans.conflict.files[0], status: "other_mod", owner: "active" } })
+      await button("Deploy", row("Conflict Mod")).click()
+      const resolution = dialog().getByLabel("Resolution for plugins/conflict.asi")
+      await resolution.selectOption({ label: "Use Active Mod" })
+      await resolution.selectOption({ label: "Use Conflict Mod" })
+      await button("Apply deployment", dialog()).click()
+      equal((await calls("apply_deployment"))[0].request.resolutions[0].action, "backup_replace", "new mod precedence is explicit")
+    },
+    async "deployment conflict winners apply to all files and individual overrides remain possible"() {
+      await library()
+      await page.evaluate(() => { const file = window.__MOCK__.plans.conflict.files[0]; window.__MOCK__.plans.conflict.files = [{ ...file, status: "other_mod", owner: "active" }, { ...file, destination: "plugins/second.asi", status: "other_mod", owner: "active" }] })
+      await button("Deploy", row("Conflict Mod")).click()
+      await button("Use Conflict Mod for all", dialog()).click()
+      equal(await dialog().getByLabel("Resolution for plugins/conflict.asi").inputValue(), "backup_replace")
+      equal(await dialog().getByLabel("Resolution for plugins/second.asi").inputValue(), "backup_replace")
+      await dialog().getByLabel("Resolution for plugins/second.asi").selectOption("skip")
+      await button("Apply deployment", dialog()).click()
+      equal((await calls("apply_deployment"))[0].request.resolutions.map((item) => item.action), ["backup_replace", "skip"], "per-file override is retained")
     },
     async "bulk deployment orders dependencies, locks while running and retries only failures"() {
       await library()
@@ -497,6 +548,16 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       const card = page.locator('[data-slot="card"]').filter({ has: page.getByText("Updates", { exact: true }) })
       check(await card.getByText(/Last checked: \d/).isVisible(), "short timestamp is in Updates")
       check(await card.getByText(/Last checked:/).getAttribute("title").then((title) => title.includes("Last checked:")), "full timestamp remains available")
+    },
+    async "dashboard hides red update errors while preserving the summary and Activity history"() {
+      const message = "Fair Races could not be checked"
+      await mock({ checks: { active: { checkedAt: new Date().toISOString(), error: message } }, failures: { check_mod_updates: { active: message } } })
+      await button("Check updates").click()
+      await seen("Some checks failed")
+      equal(await page.getByText(`Active Mod: ${message}`, { exact: true }).count(), 0, "red per-mod error is not shown")
+      await page.waitForFunction((message) => window.__MOCK__.errors.some((item) => item.message === message && item.modId === "active"), message)
+      await button("Activity").click()
+      await seen(message)
     },
     async "folder review increments a duplicate parsed version"() {
       await mock({ inspectionVersion: "1.0.0", versionLists: { folder: [{ version: "1.0.0", status: "enabled", importedAt: "2026-01-01" }, { version: "1.0.1", status: "staged", importedAt: "2026-01-02" }] } })
@@ -928,7 +989,8 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
     async "update checks show last checked and per-repository failures"() {
       await mock({ failures: { check_mod_updates: { active: "GitHub unavailable" } } })
       await button("Check updates").click()
-      await seen("Active Mod: GitHub unavailable")
+      await seen("Some checks failed")
+      equal(await page.getByText("Active Mod: GitHub unavailable", { exact: true }).count(), 0, "dashboard does not show red per-mod errors")
       await seen(/Last checked:/)
       await library()
       const indicator = row("Active Mod").getByRole("img", { name: "Update check failed" })
@@ -938,6 +1000,23 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await mock({ failures: {} })
       await button("Check All Updates").click()
       await indicator.waitFor({ state: "detached" })
+      await mock({ failures: { check_mod_updates: { active: "GitHub unavailable" } } })
+      await button("Check All Updates").click()
+      await seen("Active Mod: GitHub unavailable")
+    },
+    async "edit and bulk update failures record one Activity entry per mod"() {
+      const message = "This mod page does not list a version"
+      await mock({ failures: { check_mod_updates: { active: message } } })
+      await library()
+      await button("Edit", row("Active Mod")).click()
+      await button("Check updates", dialog()).click()
+      await seen(message, dialog())
+      await page.waitForFunction((message) => window.__MOCK__.errors.filter((item) => item.message === message && item.modId === "active").length === 1, message)
+      await button("Close", dialog()).click()
+      await button("Check All Updates").click()
+      await seen(`Active Mod: ${message}`)
+      await page.waitForFunction((message) => window.__MOCK__.errors.filter((item) => item.message === message && item.modId === "active").length === 1, message)
+      equal(await page.evaluate((message) => window.__MOCK__.errors.filter((item) => item.message === message || item.message === `Active Mod: ${message}`).length, message), 1, "bulk and edit checks share the same mod error")
     },
     async "native and browser drops open imports without bypassing review"() {
       await library()
