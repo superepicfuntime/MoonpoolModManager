@@ -54,6 +54,9 @@ Supporting a website or checking a release does not mean Moonpool has vetted it.
 - **Add Mod** and **Edit Mod** warn immediately when another mod already uses the
   entered ID, ignoring case. A case-only change to the mod you are editing is
   allowed.
+- Archive filenames can infer an identity and version from either dotted or
+  hyphenated versions: `Adrenaline-Plus-0-1-2.zip` becomes `Adrenaline Plus`,
+  ID `adrenaline-plus`, version `0.1.2`. Metadata takes precedence.
 - Git repository links can include a releases page or tracking query; Moonpool
   cleans them to the repository. A linked semantic release tag takes precedence
   over packaging suffixes such as `-VISE`; prereleases such as `-rc2` are kept.
@@ -83,6 +86,11 @@ Supporting a website or checking a release does not mean Moonpool has vetted it.
   startup after seven days.
 - Drag one archive, folder, `.asi`, or `.dll` onto **Add Mod** or the
   **Library** to open the normal import review. The picker remains available.
+- If you download a checked mod yourself, choose **Import downloaded file** in
+  Add Mod or in Library release review. Moonpool matches the checked source to
+  an existing Library mod and reuses its ID, earlier file decisions, and
+  dependencies. Manual archive imports also recognize case-insensitive IDs
+  and unique matching display names so they do not create duplicate entries.
 
 ### Mod metadata
 

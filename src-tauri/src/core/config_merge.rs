@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 pub(super) fn supported(path: &str) -> bool {
@@ -12,27 +12,6 @@ pub(super) fn supported(path: &str) -> bool {
         })
 }
 
-#[derive(Default)]
-struct Section {
-    name: String,
-    header: Option<usize>,
-    comments: Vec<String>,
-    entries: Vec<Entry>,
-    end: usize,
-}
-
-struct Entry {
-    key: Option<String>,
-    line: usize,
-    comments: Vec<String>,
-    raw: String,
-}
-
-struct Document {
-    lines: Vec<String>,
-    sections: Vec<Section>,
-}
-
 pub(super) fn merge(path: &str, current: &str, defaults: &str) -> Option<String> {
     if !supported(path) || current.contains('\0') || defaults.contains('\0') {
         return None;
@@ -44,322 +23,353 @@ pub(super) fn merge(path: &str, current: &str, defaults: &str) -> Option<String>
     {
         return merge_json(current, defaults);
     }
-    let current_doc = parse(current);
-    let defaults_doc = parse(defaults);
-    if defaults_doc
-        .sections
-        .iter()
-        .all(|section| section.entries.is_empty() && section.comments.is_empty())
-    {
-        return None;
-    }
-    let mut insertions: HashMap<usize, Vec<String>> = HashMap::new();
-    let mut appended = Vec::new();
-    let ending = if current.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let mut global_comments = HashSet::new();
-    for section in &current_doc.sections {
-        for comment in &section.comments {
-            global_comments.insert(normalize(comment));
-        }
-        for entry in &section.entries {
-            for comment in &entry.comments {
-                global_comments.insert(normalize(comment));
-            }
-            if entry.key.is_none() {
-                global_comments.insert(normalize(&entry.raw));
-            }
-        }
-    }
-    for default in &defaults_doc.sections {
-        let existing = current_doc
-            .sections
-            .iter()
-            .find(|section| section.name == default.name);
-        if let Some(existing) = existing {
-            let mut known_comments = existing
-                .comments
-                .iter()
-                .map(|comment| normalize(comment))
-                .collect::<HashSet<_>>();
-            for entry in &existing.entries {
-                for comment in &entry.comments {
-                    known_comments.insert(normalize(comment));
-                }
-                if entry.key.is_none() {
-                    known_comments.insert(normalize(&entry.raw));
-                }
-            }
-            for comment in &default.comments {
-                if known_comments.insert(normalize(comment)) {
-                    let at = existing.header.unwrap_or(0);
-                    insertions.entry(at).or_default().push(comment.clone());
-                }
-            }
-            for entry in &default.entries {
-                if let Some(key) = &entry.key {
-                    if let Some(found) = existing
-                        .entries
-                        .iter()
-                        .find(|item| item.key.as_ref() == Some(key))
-                    {
-                        for comment in &entry.comments {
-                            if known_comments.insert(normalize(comment)) {
-                                insertions
-                                    .entry(found.line.saturating_sub(found.comments.len()))
-                                    .or_default()
-                                    .push(comment.clone());
-                            }
-                        }
-                    } else {
-                        let additions = insertions.entry(existing.end).or_default();
-                        for comment in &entry.comments {
-                            if known_comments.insert(normalize(comment)) {
-                                additions.push(comment.clone());
-                            }
-                        }
-                        additions.push(entry.raw.clone());
-                    }
-                } else if comment(entry.raw.trim()).is_some()
-                    && known_comments.insert(normalize(&entry.raw))
-                {
-                    insertions
-                        .entry(existing.end)
-                        .or_default()
-                        .push(entry.raw.clone());
-                }
-            }
-        } else {
-            let mut section_lines = Vec::new();
-            if let Some(header) = default.header {
-                for comment in &default.comments {
-                    if global_comments.insert(normalize(comment)) {
-                        section_lines.push(comment.clone());
-                    }
-                }
-                section_lines.push(defaults_doc.lines[header].clone());
-            } else {
-                for comment in &default.comments {
-                    if global_comments.insert(normalize(comment)) {
-                        section_lines.push(comment.clone());
-                    }
-                }
-            }
-            for entry in &default.entries {
-                for comment in &entry.comments {
-                    if global_comments.insert(normalize(comment)) {
-                        section_lines.push(comment.clone());
-                    }
-                }
-                if entry.key.is_some()
-                    || comment(entry.raw.trim()).is_some()
-                        && global_comments.insert(normalize(&entry.raw))
-                {
-                    section_lines.push(entry.raw.clone());
-                }
-            }
-            if !section_lines.is_empty() {
-                if !appended.is_empty() || !current_doc.lines.is_empty() {
-                    appended.push(String::new());
-                }
-                appended.extend(section_lines);
-            }
-        }
-    }
-    if insertions.is_empty() && appended.is_empty() {
-        return Some(current.to_string());
-    }
-    let mut output = String::new();
-    if current.starts_with('\u{feff}') {
-        output.push('\u{feff}');
-    }
-    for (index, line) in current_doc.lines.iter().enumerate() {
-        if let Some(additions) = insertions.remove(&index) {
-            for addition in additions {
-                append_line(&mut output, &addition, ending);
-            }
-        }
-        output.push_str(if index == 0 {
-            line.trim_start_matches('\u{feff}')
-        } else {
-            line
-        });
-    }
-    if let Some(additions) = insertions.remove(&current_doc.lines.len()) {
-        for addition in additions {
-            if !output.is_empty() && !output.ends_with('\n') {
-                output.push_str(ending);
-            }
-            append_line(&mut output, &addition, ending);
-        }
-    }
-    for addition in appended {
-        if !output.is_empty() && !output.ends_with('\n') {
-            output.push_str(ending);
-        }
-        append_line(&mut output, &addition, ending);
-    }
-    Some(output)
+    merge_text(current, defaults)
 }
 
 fn merge_json(current: &str, defaults: &str) -> Option<String> {
-    let mut current_value: serde_json::Value =
+    let current: serde_json::Value =
         serde_json::from_str(current.trim_start_matches('\u{feff}')).ok()?;
-    let defaults: serde_json::Value =
+    let defaults_value: serde_json::Value =
         serde_json::from_str(defaults.trim_start_matches('\u{feff}')).ok()?;
-    if !add_json_defaults(&mut current_value, &defaults) {
-        return Some(current.to_string());
-    }
-    let ending = if current.contains("\r\n") {
+    let merged = transfer_json(&current, &defaults_value);
+    let compact = !defaults.contains('\n');
+    let output = if compact {
+        serde_json::to_string(&merged).ok()?
+    } else {
+        let indent = defaults
+            .lines()
+            .find_map(|line| {
+                let whitespace = line
+                    .chars()
+                    .take_while(|character| *character == ' ' || *character == '\t')
+                    .collect::<String>();
+                if whitespace.is_empty() {
+                    None
+                } else {
+                    Some(whitespace)
+                }
+            })
+            .unwrap_or_else(|| "  ".into());
+        let formatter = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
+        let mut bytes = Vec::new();
+        let mut serializer = serde_json::Serializer::with_formatter(&mut bytes, formatter);
+        serde::Serialize::serialize(&merged, &mut serializer).ok()?;
+        String::from_utf8(bytes).ok()?
+    };
+    let ending = if defaults.contains("\r\n") {
         "\r\n"
     } else {
         "\n"
     };
-    let indent = current
-        .lines()
-        .find_map(|line| {
-            let whitespace = line
-                .chars()
-                .take_while(|character| *character == ' ' || *character == '\t')
-                .collect::<String>();
-            if whitespace.is_empty() {
-                None
-            } else {
-                Some(whitespace)
-            }
-        })
-        .unwrap_or_else(|| "  ".into());
-    let formatter = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
-    let mut bytes = Vec::new();
-    let mut serializer = serde_json::Serializer::with_formatter(&mut bytes, formatter);
-    serde::Serialize::serialize(&current_value, &mut serializer).ok()?;
-    let mut output = String::from_utf8(bytes).ok()?;
-    if ending == "\r\n" {
-        output = output.replace('\n', ending);
-    }
-    if current.ends_with('\n') {
+    let mut output = if ending == "\r\n" {
+        output.replace('\n', ending)
+    } else {
+        output
+    };
+    if defaults.ends_with('\n') && !output.ends_with('\n') {
         output.push_str(ending);
     }
-    if current.starts_with('\u{feff}') {
+    if defaults.starts_with('\u{feff}') {
         output.insert(0, '\u{feff}');
     }
     Some(output)
 }
 
-fn add_json_defaults(current: &mut serde_json::Value, defaults: &serde_json::Value) -> bool {
+fn transfer_json(current: &serde_json::Value, defaults: &serde_json::Value) -> serde_json::Value {
     match (current, defaults) {
         (serde_json::Value::Object(current), serde_json::Value::Object(defaults)) => {
-            let mut changed = false;
+            let mut result = serde_json::Map::new();
             for (key, value) in defaults {
-                if let Some(existing) = current.get_mut(key) {
-                    changed |= add_json_defaults(existing, value);
-                } else {
-                    current.insert(key.clone(), value.clone());
-                    changed = true;
+                result.insert(
+                    key.clone(),
+                    current
+                        .get(key)
+                        .map(|old| transfer_json(old, value))
+                        .unwrap_or_else(|| value.clone()),
+                );
+            }
+            for (key, value) in current {
+                if !defaults.contains_key(key) {
+                    result.insert(key.clone(), value.clone());
                 }
             }
-            changed
+            serde_json::Value::Object(result)
         }
-        _ => false,
+        _ => current.clone(),
     }
 }
 
-fn parse(text: &str) -> Document {
-    let lines = text
-        .split_inclusive('\n')
-        .map(str::to_string)
-        .collect::<Vec<_>>();
-    let mut sections = vec![Section {
-        name: String::new(),
-        ..Section::default()
-    }];
-    let mut pending = Vec::new();
-    for (index, raw) in lines.iter().enumerate() {
+#[derive(Default)]
+struct Section {
+    header: Option<String>,
+    entries: Vec<Entry>,
+}
+
+struct Entry {
+    key: String,
+    raw: String,
+}
+
+fn merge_text(current: &str, defaults: &str) -> Option<String> {
+    if defaults.trim().is_empty() {
+        return None;
+    }
+    let order = section_order(current);
+    let current = parse(current)?;
+    let template = parse(defaults)?;
+    let mut old = HashMap::new();
+    let mut known = HashSet::new();
+    for (name, section) in &current {
+        for entry in &section.entries {
+            let key = (name.clone(), entry.key.clone());
+            let value = value_parts(&entry.raw)?.1;
+            if let Some(previous) = old.insert(key.clone(), value)
+                && previous != value
+            {
+                return None;
+            }
+        }
+    }
+    for (name, section) in &template {
+        for entry in &section.entries {
+            let key = (name.clone(), entry.key.clone());
+            if !known.insert(key.clone()) && old.contains_key(&key) {
+                return None;
+            }
+        }
+    }
+    let ending = if defaults.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut output = String::new();
+    let mut section = String::new();
+    let mut preserved = BTreeMap::new();
+    for (name, section) in &current {
+        for entry in &section.entries {
+            let key = (name.clone(), entry.key.clone());
+            if !known.contains(&key) {
+                preserved
+                    .entry(name.clone())
+                    .or_insert_with(Vec::new)
+                    .push(entry.raw.clone());
+            }
+        }
+    }
+    for raw in defaults.split_inclusive('\n') {
         let line = raw
             .trim_end_matches(['\r', '\n'])
             .trim_start_matches('\u{feff}');
-        let trimmed = line.trim();
-        if let Some(header) = trimmed
-            .strip_prefix('[')
-            .and_then(|header| header.split_once(']'))
-            .filter(|(_, tail)| tail.trim().is_empty() || comment(tail.trim()).is_some())
-        {
-            if sections.len() == 1 && sections[0].entries.is_empty() && sections[0].header.is_none()
-            {
-                sections.pop();
-            } else {
-                sections.last_mut().unwrap().end = index;
+        if let Some(header) = header(line) {
+            if let Some(entries) = preserved.remove(&section) {
+                append_preserved(&mut output, &entries, ending);
             }
-            sections.push(Section {
-                name: header.0.trim().to_ascii_lowercase(),
-                header: Some(index),
-                comments: std::mem::take(&mut pending),
-                end: index + 1,
-                ..Section::default()
-            });
-        } else if let Some(comment) = comment(trimmed) {
-            if !comment.trim().is_empty() {
-                pending.push(raw.clone());
-            }
-        } else if trimmed.is_empty() {
-            if !pending.is_empty() {
-                for raw in pending.drain(..) {
-                    sections.last_mut().unwrap().entries.push(Entry {
-                        key: None,
-                        line: index,
-                        comments: Vec::new(),
-                        raw,
-                    });
-                }
-            }
-        } else {
-            let key = trimmed
-                .split_once(['=', ':'])
-                .map(|(key, _)| key.trim().to_ascii_lowercase())
-                .filter(|key| !key.is_empty());
-            sections.last_mut().unwrap().entries.push(Entry {
-                key,
-                line: index,
-                comments: std::mem::take(&mut pending),
-                raw: raw.clone(),
-            });
+            section = header.to_ascii_lowercase();
         }
-        sections.last_mut().unwrap().end = index + 1;
+        if let Some((key, _, _, _, _)) = assignment(line)
+            && !line.trim_start().starts_with([';', '#'])
+            && !line.trim_start().starts_with("//")
+        {
+            let lookup = (section.clone(), key.to_ascii_lowercase());
+            if let Some(value) = old.get(&lookup) {
+                let (prefix, _, suffix, _, _) = value_parts(line)?;
+                let rewritten = format!("{prefix}{value}{suffix}");
+                let bom = if raw.starts_with('\u{feff}') {
+                    "\u{feff}"
+                } else {
+                    ""
+                };
+                output.push_str(bom);
+                output.push_str(&rewritten);
+                if raw.ends_with('\n') {
+                    output.push_str(ending);
+                }
+                continue;
+            }
+        }
+        output.push_str(raw);
     }
-    for raw in pending {
-        let end = lines.len();
-        sections.last_mut().unwrap().entries.push(Entry {
-            key: None,
-            line: end,
-            comments: Vec::new(),
-            raw,
-        });
+    if let Some(entries) = preserved.remove(&section) {
+        append_preserved(&mut output, &entries, ending);
     }
-    Document { lines, sections }
+    if !preserved.is_empty() {
+        for name in order {
+            let Some(entries) = preserved.remove(&name) else {
+                continue;
+            };
+            if !name.is_empty() {
+                let header = current
+                    .get(&name)
+                    .and_then(|section| section.header.as_deref())
+                    .unwrap_or(name.as_str());
+                if !output.is_empty() && !output.ends_with('\n') {
+                    output.push_str(ending);
+                }
+                output.push_str(ending);
+                output.push_str(header);
+                output.push_str(ending);
+            }
+            append_preserved(&mut output, &entries, ending);
+        }
+    }
+    Some(output)
 }
 
-fn comment(line: &str) -> Option<&str> {
-    line.strip_prefix(';')
-        .or_else(|| line.strip_prefix('#'))
-        .or_else(|| line.strip_prefix("//"))
+fn section_order(text: &str) -> Vec<String> {
+    let mut order = vec![String::new()];
+    for line in text.lines() {
+        if let Some(name) = header(line) {
+            let name = name.to_ascii_lowercase();
+            if !order.contains(&name) {
+                order.push(name);
+            }
+        }
+    }
+    order
 }
 
-fn normalize(value: &str) -> String {
-    let line = value.trim().trim_start_matches('\u{feff}');
-    comment(line)
-        .unwrap_or(line)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase()
-}
-
-fn append_line(output: &mut String, line: &str, ending: &str) {
-    output.push_str(line.trim_end_matches(['\r', '\n']));
+fn append_preserved(output: &mut String, entries: &[String], ending: &str) {
+    if !output.is_empty() && !output.ends_with('\n') {
+        output.push_str(ending);
+    }
+    if !output.is_empty()
+        && !output
+            .lines()
+            .last()
+            .is_some_and(|line| header(line).is_some())
+    {
+        output.push_str(ending);
+    }
+    output.push_str("; Preserved settings not present in the new defaults");
     output.push_str(ending);
+    for entry in entries {
+        output.push_str(entry.trim_end_matches(['\r', '\n']));
+        output.push_str(ending);
+    }
+}
+
+fn parse(text: &str) -> Option<BTreeMap<String, Section>> {
+    let mut sections = BTreeMap::<String, Section>::new();
+    let mut name = String::new();
+    sections.insert(name.clone(), Section::default());
+    for raw in text.split_inclusive('\n') {
+        let line = raw
+            .trim_end_matches(['\r', '\n'])
+            .trim_start_matches('\u{feff}');
+        if let Some(value) = header(line) {
+            name = value.to_ascii_lowercase();
+            let section = sections.entry(name.clone()).or_default();
+            if section.header.is_some() {
+                return None;
+            }
+            section.header = Some(line.trim().to_string());
+        } else if let Some((key, _, _, _, _)) = assignment(line) {
+            sections
+                .entry(name.clone())
+                .or_default()
+                .entries
+                .push(Entry {
+                    key: key.to_ascii_lowercase(),
+                    raw: line.to_string(),
+                });
+        }
+    }
+    Some(sections)
+}
+
+fn header(line: &str) -> Option<&str> {
+    line.trim()
+        .strip_prefix('[')?
+        .split_once(']')
+        .filter(|(_, tail)| {
+            tail.trim().is_empty()
+                || tail.trim().starts_with([';', '#'])
+                || tail.trim().starts_with("//")
+        })
+        .map(|(name, _)| name.trim())
+}
+
+fn assignment(line: &str) -> Option<(&str, usize, char, usize, usize)> {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with([';', '#']) || trimmed.starts_with("//") {
+        return None;
+    }
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, character) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if character == '\\' && quote.is_some() {
+            escaped = true;
+            continue;
+        }
+        if matches!(character, '"' | '\'') {
+            if quote == Some(character) {
+                quote = None;
+            } else if quote.is_none() {
+                quote = Some(character);
+            }
+        } else if quote.is_none() && matches!(character, '=' | ':') {
+            let key = line[..index].trim();
+            if key.is_empty() {
+                return None;
+            }
+            return Some((key, index, character, index, index + 1));
+        }
+    }
+    None
+}
+
+fn value_parts(line: &str) -> Option<(&str, &str, &str, usize, usize)> {
+    let (_, _, _, _, start) = assignment(line)?;
+    let rest = &line[start..];
+    let value_start = rest.len() - rest.trim_start().len();
+    let mut quote = None;
+    let mut escaped = false;
+    let mut comment = rest.len();
+    for (index, character) in rest.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if character == '\\' && quote.is_some() {
+            escaped = true;
+            continue;
+        }
+        if matches!(character, '"' | '\'') {
+            if quote == Some(character) {
+                quote = None;
+            } else if quote.is_none() {
+                quote = Some(character);
+            }
+        } else if quote.is_none()
+            && (matches!(character, ';' | '#') || rest[index..].starts_with("//"))
+            && (index == 0
+                || rest[..index]
+                    .chars()
+                    .last()
+                    .is_some_and(char::is_whitespace))
+        {
+            comment = index;
+            break;
+        }
+    }
+    let value_end = value_start + rest[value_start..comment].trim_end().len();
+    let suffix_start = if value_end < comment {
+        value_end
+    } else {
+        comment
+    };
+    Some((
+        &line[..start + value_start],
+        &line[start + value_start..start + value_end],
+        &line[start + suffix_start..],
+        start + value_start,
+        start + value_end,
+    ))
 }
 
 #[cfg(test)]
@@ -367,56 +377,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn merges_new_settings_and_comments_without_changing_user_values() {
-        let current = "[General]\r\n; user note\r\nEnabled=false\r\n";
-        let defaults = "[General]\n; publisher note\nEnabled=true\n; added option\nCount=2\n[New]\n; section note\nMode=auto\n";
+    fn copies_values_into_the_new_template_order_and_comments() {
+        let current = "[General]\n; user note\nEnabled=false\nOld=custom\n[Removed]\nLegacy=yes\n";
+        let defaults = "[General]\n; publisher note\nCount=2\nEnabled=true ; default comment\n; added option\nNew=yes\n[New]\n; section note\nMode=auto\n";
         let merged = merge("mod.ini", current, defaults).unwrap();
-        assert!(merged.contains("; user note\r\nEnabled=false"));
-        assert!(
-            merged.contains("; publisher note\r\n; user note")
-                || merged.contains("; user note\r\n; publisher note")
-        );
-        assert!(merged.contains("; added option\r\nCount=2"));
-        assert!(merged.contains("[New]\r\n; section note\r\nMode=auto"));
-        assert!(!merged.contains("Enabled=true"));
+        assert!(merged.starts_with("[General]\n; publisher note\nCount=2\nEnabled=false ; default comment\n; added option\nNew=yes\n"));
+        assert!(!merged.contains("; user note"));
+        assert!(merged.contains("; Preserved settings not present in the new defaults\nOld=custom\n[New]\n; section note\nMode=auto\n"));
+        assert!(merged.contains(
+            "\n[Removed]\n; Preserved settings not present in the new defaults\nLegacy=yes"
+        ));
         assert_eq!(merge("mod.ini", &merged, defaults).unwrap(), merged);
     }
 
     #[test]
-    fn preserves_unknown_lines_and_does_not_merge_unsupported_formats() {
+    fn preserves_unknown_values_but_not_old_formatting() {
         let current = "value=custom\nunparsed line\n";
-        let defaults = "value=default\nnew=2\n";
         assert_eq!(
-            merge("mod.cfg", current, defaults).unwrap(),
-            "value=custom\nunparsed line\nnew=2\n"
+            merge("mod.cfg", current, "value=default\nnew=2\n").unwrap(),
+            "value=custom\nnew=2\n"
         );
-        assert!(merge("mod.xml", current, defaults).is_none());
+        assert!(merge("mod.xml", current, "value=default").is_none());
+    }
+
+    #[test]
+    fn preserves_bom_and_template_line_endings() {
+        let current = "enabled=false\n";
         assert_eq!(
             merge(
-                "mod.cfg",
+                "mod.ini",
                 current,
-                "value=default\nunrecognized default line\n"
+                "\u{feff}; new comment\r\nenabled=true\r\n"
             )
             .unwrap(),
-            current
+            "\u{feff}; new comment\r\nenabled=false\r\n"
         );
     }
 
     #[test]
-    fn preserves_a_utf8_bom_before_inserted_comments() {
-        let current = "\u{feff}enabled=false\n";
-        let defaults = "; new comment\nenabled=true\n";
+    fn respects_quotes_inline_comments_and_duplicate_ambiguity() {
+        let current = "value = \"text ; still value\" ; user comment\nurl=https://example.com/a\n";
+        let defaults = "value = default ; publisher\nurl=http://old\n";
         assert_eq!(
             merge("mod.ini", current, defaults).unwrap(),
-            "\u{feff}; new comment\nenabled=false\n"
+            "value = \"text ; still value\" ; publisher\nurl=https://example.com/a\n"
         );
+        assert!(merge("mod.ini", "value=one\nvalue=two\n", "value=default\n").is_none());
     }
 
     #[test]
-    fn merges_missing_json_keys_recursively_without_replacing_values() {
-        let current = "{\r\n\t\"mode\": \"custom\",\r\n\t\"nested\": {\"keep\": false},\r\n\t\"list\": [1]\r\n}\r\n";
-        let defaults =
-            r#"{"mode":"default","nested":{"keep":true,"new":2},"list":[2],"extra":true}"#;
+    fn json_uses_template_order_and_preserves_old_values() {
+        let current = "{\r\n\t\"nested\": {\"keep\": false},\r\n\t\"mode\": \"custom\",\r\n\t\"list\": [1],\r\n\t\"old\": true\r\n}\r\n";
+        let defaults = "{\n  \"mode\": \"default\",\n  \"nested\": {\"keep\":true,\"new\":2},\n  \"list\": [2],\n  \"extra\": true\n}\n";
         let merged = merge("mod.json", current, defaults).unwrap();
         let value: serde_json::Value = serde_json::from_str(&merged).unwrap();
         assert_eq!(value["mode"], "custom");
@@ -424,7 +436,9 @@ mod tests {
         assert_eq!(value["nested"]["new"], 2);
         assert_eq!(value["list"], serde_json::json!([1]));
         assert_eq!(value["extra"], true);
-        assert!(merged.contains("\r\n\t\"mode\""));
+        assert_eq!(value["old"], true);
+        assert!(merged.find("mode").unwrap() < merged.find("nested").unwrap());
+        assert!(merged.contains("\n  \"mode\""));
         assert_eq!(merge("mod.json", &merged, defaults).unwrap(), merged);
         assert!(merge("mod.json", "{ invalid", defaults).is_none());
     }

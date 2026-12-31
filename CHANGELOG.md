@@ -1,11 +1,23 @@
 # Changelog
 
-Current work: [1.7.5](#175) · Latest published: [1.7.4](#174) ·
+Current work: [1.7.6](#176) · Latest published: [1.7.5](#175) ·
 [First release](#100)
 
-## 1.7.5
+## 1.7.6
 
 <!-- Release status: Unreleased; current working version. -->
+
+- Integrate manually downloaded checked mods into existing Library entries and preserve their
+  dependencies and file decisions. Add an import option to Add Mod and Library release review;
+  case-insensitive IDs and unique display names prevent duplicate entries.
+- Infer hyphenated archive versions without losing mod names: `Adrenaline-Plus-0-1-2.zip`,
+  `Trunk-Plus-0-1-1.zip`, and `Zombix-Plus-0-1-2.zip` now parse as `0.1.2`, `0.1.1`,
+  and `0.1.2`, respectively.
+- Carry existing configuration values into the new default template instead of mixing old
+  and new layouts and comments. Settings absent from the new INI template are preserved
+  separately; JSON retains the new template's key order.
+
+## 1.7.5
 
 - Exclude VISE-generated `scripts/.data/` files from mod configuration discovery and manual
   configuration overrides, including `bin/scripts/.data/` layouts. Matching mod IDs no longer

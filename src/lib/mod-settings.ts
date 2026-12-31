@@ -1,6 +1,6 @@
 import { command } from "@/lib/settings"
 
-export type ModSettingFile = { path: string; destination: string; exists: boolean; editable: boolean; defaultAvailable: boolean; mergeSupported?: boolean; mergeAvailable?: boolean; content: string | null; defaultContent: string | null; hash: string | null; issue: string | null }
+export type ModSettingFile = { path: string; destination: string; exists: boolean; editable: boolean; defaultAvailable: boolean; mergeSupported?: boolean; mergeAvailable?: boolean; mergeIssue?: string | null; content: string | null; defaultContent: string | null; hash: string | null; issue: string | null }
 export type ModSettingDiffLine = { kind: "context" | "added" | "removed"; text: string; oldLine: number | null; newLine: number | null }
 export type ModSettingPreview = { lines: ModSettingDiffLine[]; additions: number; removals: number }
 export type ModSettingBackup = { id: string; version: string; createdAt: number; size: number; hash: string }

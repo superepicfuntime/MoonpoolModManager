@@ -1,6 +1,6 @@
 import { Boxes, Search, ShieldAlert, X } from "lucide-react"
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
-import { ask } from "@tauri-apps/plugin-dialog"
+import { ask, open } from "@tauri-apps/plugin-dialog"
 import { openUrl } from "@tauri-apps/plugin-opener"
 import { Tooltip } from "radix-ui"
 
@@ -8,11 +8,11 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { ClearableSelect } from "@/components/ui/clearable-select"
-import { discardImport, folderHasChanges, getFolderUpdates, getImportDecisions, getModEditData, inspectImport, inspectLoader, listMods, openModFolder, removeMod, stageImport, statusLabel, type CatalogMod, type FolderUpdate, type ModEditData } from "@/lib/imports"
+import { classifyImportPath, discardImport, folderHasChanges, getFolderUpdates, getImportDecisions, getModEditData, inspectImport, inspectLoader, listMods, openModFolder, removeMod, stageImport, statusLabel, type CatalogMod, type FolderUpdate, type ModEditData } from "@/lib/imports"
 import { applyDeployment, disableMod, getOwnershipConflicts, getStagingIssues, isModDeploying, planDeployment, resetStaging, subscribeModDeployments, verifyDeployments, type DeploymentPlan, type DeploymentResult, type OwnershipConflict, type Resolution, type StagingIssue } from "@/lib/deployment"
 import { formatBytes, getRollbackCandidates, getVersions, removeVersion, rollbackMods, type RollbackCandidate, type VersionInfo } from "@/lib/history"
 import { removableVersions, removeOldVersions } from "@/lib/version-cleanup"
-import { checkModUpdates, downloadGithub, listModReleases, sourceLabel, unsupportedUpdate, type Release, type ReleaseAsset, type UpdateCheck, type UpdateResult } from "@/lib/github"
+import { checkModUpdates, downloadGithub, isWebSource, listModReleases, sourceLabel, unsupportedUpdate, type Release, type ReleaseAsset, type UpdateCheck, type UpdateResult } from "@/lib/github"
 import { viseAsset } from "@/lib/vise"
 import { stageVise } from "@/lib/vise-update"
 import { GithubRelease } from "@/components/github-release"
@@ -675,6 +675,22 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
       } finally { setBusy(false) }
   }
 
+  async function manualUpdate() {
+    if (!sourceMod || !update?.release) return
+    setBusy(true); setError(null)
+    try {
+      const path = await open({ title: "Choose downloaded mod file", multiple: false, filters: [{ name: "Mod files", extensions: ["zip", "vmod", "7z", "rar", "asi", "dll"] }] })
+      if (typeof path !== "string") return
+      const source = await classifyImportPath(path)
+      if (source === "folder") throw new Error("Choose a downloaded archive or native mod file.")
+      const mod = sourceMod
+      const repository = update.release.repository ?? update.repository
+      const sourceUrl = isWebSource(update.release.url) ? update.release.url : mod.sourceUrl ?? undefined
+      onOpenImport({ path, source, modId: mod.id, name: mod.name, repository, version: update.release.tag, loader: mod.loader, sourceUrl })
+      setSourceMod(null)
+    } catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
+  }
+
   async function reviewFolder(mod: CatalogMod) {
     const update = folderChanges[mod.id]
     if (!folderHasChanges(update, mod.version)) { setError(update?.error ?? "No folder changes to review."); return }
@@ -859,7 +875,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
       onClose={() => setEditingMod(null)}
     /></Suspense>}
     {settingsMod && <Suspense fallback={<div role="status" className="text-sm text-muted-foreground">Loading mod settings…</div>}><ModSettingsDialog mod={settingsMod} onClose={() => setSettingsMod(null)} onChange={() => void recheck()} /></Suspense>}
-    {sourceMod && <Modal open title={`Update: ${sourceMod.name}`} description="Review a release before downloading it." onClose={() => setSourceMod(null)}><div className="space-y-3">{error && <ErrorNotice source="Library updates" modId={sourceMod.id} message={error} onDismiss={() => setError(null)} />}{update && <p className="text-xs text-muted-foreground">{update.comparison === "manual" ? "The release tag is not semantic; review it manually." : update.comparison === "newer" ? "A newer release is available." : update.comparison === "same" ? "This release matches the current version." : update.comparison === "older" ? "This release is older than the current version." : "No stable release found."}</p>}{update?.release && <><div className="flex flex-wrap items-center gap-3"><label className="flex items-center gap-2 text-xs"><span>Release version</span><select aria-label="Release version" value={update.release.tag} disabled={releasesBusy} onChange={(event) => { const selected = releases.find((release) => release.tag === event.target.value); if (selected) setUpdate((current) => current ? { ...current, release: selected } : current) }} className="h-8 rounded-lg border border-input bg-card px-2 text-xs">{releases.map((release) => <option key={release.tag} value={release.tag}>{release.tag}{release.prerelease ? " (prerelease)" : ""}</option>)}</select></label><label className="flex items-center gap-2 text-xs"><Checkbox checked={includePrereleases} disabled={releasesBusy} onChange={(event) => { setIncludePrereleases(event.target.checked); void loadReleases(sourceMod.id, event.target.checked) }} />Include prereleases</label></div><GithubRelease key={update.release.url} release={update.release} preferred={preferredReleaseAsset(update.release.assets, null, rememberedReleaseAsset(sourceMod.id))} busy={busy} onDownload={(asset, explicit) => void downloadUpdate(asset, explicit)} /></>}</div></Modal>}
+    {sourceMod && <Modal open title={`Update: ${sourceMod.name}`} description="Review a release before downloading it." onClose={() => setSourceMod(null)}><div className="space-y-3">{error && <ErrorNotice source="Library updates" modId={sourceMod.id} message={error} onDismiss={() => setError(null)} />}{update && <p className="text-xs text-muted-foreground">{update.comparison === "manual" ? "The release tag is not semantic; review it manually." : update.comparison === "newer" ? "A newer release is available." : update.comparison === "same" ? "This release matches the current version." : update.comparison === "older" ? "This release is older than the current version." : "No stable release found."}</p>}{update?.release && <><div className="flex flex-wrap items-center gap-3"><label className="flex items-center gap-2 text-xs"><span>Release version</span><select aria-label="Release version" value={update.release.tag} disabled={releasesBusy} onChange={(event) => { const selected = releases.find((release) => release.tag === event.target.value); if (selected) setUpdate((current) => current ? { ...current, release: selected } : current) }} className="h-8 rounded-lg border border-input bg-card px-2 text-xs">{releases.map((release) => <option key={release.tag} value={release.tag}>{release.tag}{release.prerelease ? " (prerelease)" : ""}</option>)}</select></label><label className="flex items-center gap-2 text-xs"><Checkbox checked={includePrereleases} disabled={releasesBusy} onChange={(event) => { setIncludePrereleases(event.target.checked); void loadReleases(sourceMod.id, event.target.checked) }} />Include prereleases</label></div><GithubRelease key={update.release.url} release={update.release} preferred={preferredReleaseAsset(update.release.assets, null, rememberedReleaseAsset(sourceMod.id))} busy={busy} onDownload={(asset, explicit) => void downloadUpdate(asset, explicit)} onManual={() => void manualUpdate()} /></>}</div></Modal>}
     {versionMod && <Modal open title={`Versions: ${versionMod.name}`} description="Choose a staged version to deploy or remove. Versions are immutable." onClose={() => { if (!busy) setVersionMod(null) }}><div className="space-y-3">
       {error && <ErrorNotice source="Library" modId={versionMod.id} message={error} onDismiss={() => setError(null)} />}
       {versionNotice && <Notice message={versionNotice} onDismiss={() => setVersionNotice(null)} />}

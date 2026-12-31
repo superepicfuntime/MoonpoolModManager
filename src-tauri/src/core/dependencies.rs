@@ -93,7 +93,7 @@ pub(super) fn version_id(
 ) -> Result<i64, CoreError> {
     connection
         .query_row(
-            "SELECT id FROM mod_versions WHERE mod_id=?1 AND version=?2",
+            "SELECT id FROM mod_versions WHERE mod_id=?1 COLLATE NOCASE AND version=?2",
             params![mod_id, version],
             |row| row.get(0),
         )
@@ -121,14 +121,16 @@ pub(super) fn warnings(
 ) -> Result<Vec<DependencyWarning>, CoreError> {
     let mut warnings = Vec::new();
     for dependency in dependencies(connection, version_id)? {
-        let active = connection.query_row("SELECT v.version FROM mod_versions v JOIN deployments d ON d.version_id=v.id WHERE v.mod_id=?1 AND d.profile_id=(SELECT id FROM active_profile) AND d.status='enabled' LIMIT 1", [&dependency.id], |row| row.get::<_, String>(0)).optional()?;
+        let active = connection.query_row("SELECT v.version FROM mod_versions v JOIN deployments d ON d.version_id=v.id WHERE v.mod_id=?1 COLLATE NOCASE AND d.profile_id=(SELECT id FROM active_profile) AND d.status='enabled' LIMIT 1", [&dependency.id], |row| row.get::<_, String>(0)).optional()?;
         let exists = connection
-            .query_row("SELECT 1 FROM mods WHERE id=?1", [&dependency.id], |_| {
-                Ok(())
-            })
+            .query_row(
+                "SELECT 1 FROM mods WHERE id=?1 COLLATE NOCASE",
+                [&dependency.id],
+                |_| Ok(()),
+            )
             .optional()?
             .is_some();
-        let latest_status = connection.query_row("SELECT d.status FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 ORDER BY v.imported_at DESC, v.id DESC LIMIT 1", [&dependency.id], |row| row.get::<_, Option<String>>(0)).optional()?.flatten();
+        let latest_status = connection.query_row("SELECT d.status FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 COLLATE NOCASE ORDER BY v.imported_at DESC, v.id DESC LIMIT 1", [&dependency.id], |row| row.get::<_, Option<String>>(0)).optional()?.flatten();
         let (status, detail) = match active {
             Some(version) => match dependency.range.as_deref() {
                 None => continue,
