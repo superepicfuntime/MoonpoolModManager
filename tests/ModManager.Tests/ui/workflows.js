@@ -213,6 +213,22 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await seen("New settings and comments were added; your existing values were kept.", dialog())
       equal(await dialog().getByRole("textbox", { name: "Configuration text" }).inputValue(), "enabled=false\n; new option\ncount=2", "user value is preserved")
     },
+    async "mod settings select a primary file and opt into automatic defaults"() {
+      const file = (path) => ({ path, destination: path, exists: true, editable: true, defaultAvailable: true, mergeSupported: true, mergeAvailable: true, content: path, defaultContent: path, hash: "original", issue: null })
+      await mock({ modSettings: { active: [file("plugins/active.ini"), file("plugins/other.ini")] }, preferredSettings: { active: "plugins/other.ini" }, configBadges: { active: true } })
+      await library()
+      await page.getByRole("img", { name: "New configuration defaults" }).waitFor()
+      await button("Mod settings", row("Active Mod")).click()
+      equal(await dialog().getByLabel("Configuration file").inputValue(), "plugins/other.ini", "preferred file opens initially")
+      await button("Clear primary configuration", dialog()).click()
+      equal((await calls("set_preferred_mod_setting"))[0], { modId: "active", path: null }, "primary can be cleared")
+      await dialog().getByLabel("Configuration file").selectOption("plugins/active.ini")
+      await button("Set as primary configuration", dialog()).click()
+      equal((await calls("set_preferred_mod_setting"))[1], { modId: "active", path: "plugins/active.ini" }, "primary can be changed")
+      await dialog().getByRole("checkbox", { name: "Automatically merge new defaults on deployment" }).check()
+      equal((await calls("set_auto_merge_mod_settings"))[0], { modId: "active", enabled: true }, "automatic merge is opt-in")
+      await seen("New configuration defaults or comments are available for this file.", dialog())
+    },
     async "mod settings preview and restore earlier backups"() {
       await library()
       await mock({ modSettings: { active: [{ path: "plugins/active.ini", destination: "plugins/active.ini", exists: true, editable: true, defaultAvailable: true, content: "enabled=false", defaultContent: "enabled=true", hash: "original", issue: null }] }, configBackups: { active: [{ id: "1/plugins/active.ini/backup", version: "1.0.0", createdAt: 1700000000, size: 12, hash: "backup" }] } })
@@ -233,6 +249,14 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Roll back to previous", dialog()).click()
       await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "rollback_mods"))
       equal((await calls("rollback_mods"))[0], { modId: "active", confirm: true }, "mod rollback confirmed")
+    },
+    async "profile rollback from Settings returns to Library with feedback"() {
+      await button("Settings").click()
+      await mock({ rollbackCandidates: [{ modId: "active", name: "Active Mod", current: "1.0.0", previous: "0.9.0" }] })
+      await button("Roll back profile").click()
+      await seen("Mod Library")
+      await seen("Rolled back 1 mod(s).")
+      equal((await calls("rollback_mods"))[0], { modId: null, confirm: true }, "profile rollback confirmed")
     },
     async "mod settings keep disabled controls visible when there is no configuration"() {
       await library()
@@ -923,7 +947,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Choose folder").click()
       await button("Stage mod").click()
       await seen(/Staged New Mod 2\.0\.0/)
-      await button("Deploy", page.getByRole("status")).click()
+      await button("Deploy", row("New Mod")).click()
       await seen(/Applied New Mod 2\.0\.0/)
       equal(await dialog().count(), 0, "safe deployment from the staged message does not open a review")
       equal((await calls("discard_import")).length, 1, "discarded reviews")
@@ -937,7 +961,6 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await page.getByRole("textbox", { name: "Manual source URL" }).fill("https://example.com/mod")
       await button("Stage mod").click()
       equal((await calls("stage_import"))[0].request.sourceUrl, "https://example.com/mod", "manual URL saved atomically")
-      await button("View Library").click()
       await row("New Mod").getByRole("link").waitFor()
     },
     async "third-party mod safety notice is visible without blocking import"() {

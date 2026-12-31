@@ -1,11 +1,19 @@
 # Changelog
 
-Current work: [1.7.3](#173) · Latest published: [1.7.2](#172) ·
+Current work: [1.7.4](#174) · Latest published: [1.7.3](#173) ·
 [First release](#100)
 
-## 1.7.3
+## 1.7.4
 
 <!-- Release status: Unreleased; current working version. -->
+
+- Return to Library after successful imports and profile rollbacks while preserving success feedback.
+- Choose a primary configuration file to open in Mod settings.
+- Add opt-in automatic merging of new configuration defaults and comments per mod; preserve
+  existing values and keep a backup. Library flags available defaults. INI/CFG text and JSON
+  are supported; TOML, YAML, and XML remain editable but require manual merging.
+
+## 1.7.3
 
 - Support `mods.json` for script-only imports with validation and explicit fallback; keep it separate from general and VISE package metadata.
 - Load default Discovery results on the first visit each session and remove the

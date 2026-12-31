@@ -8,6 +8,17 @@ See the [documentation index](README.md) for other topics, or return to the
 
 ## Mod configuration
 
+When several files are detected, select **Set as primary configuration** to
+open that file initially. Select **Clear primary configuration** to return to
+the default file order. The Library shows a **New configuration defaults**
+badge when a deployed mod has new options or comments in a newer staged or
+deployed version. Enable **Automatically merge new defaults on deployment**
+in Mod settings to add them on deployment; this is opt-in per mod. Existing
+values are kept, and a backup is made before writing. You can also preview and
+merge manually. INI/CFG text (including `.conf`, `.config`, and detected `.txt`)
+and valid JSON are supported; JSON merges missing object keys recursively.
+TOML, YAML and XML remain editable but require manual merging.
+
 Use **Mod settings** in the Library to edit detected configuration files for
 the current version. The editor shows the deployed text or, before deployment,
 the staged default when available. Deploy the mod first to save changes. A
@@ -20,7 +31,7 @@ Syntax colors cover INI/CFG, JSON, TOML, YAML, and XML; unknown text stays plain
 Configuration editing is text-only, with syntax highlighting where supported.
 The Library keeps **Mod settings** visible but disabled when no configuration
 is detected.
-For INI/CFG text files, **Merge new defaults** adds missing settings and comments
+For INI/CFG text and JSON files, **Merge new defaults** adds missing settings and comments
 from a verified default without replacing existing values or comments. It asks
 before writing, previews the exact diff, and keeps a backup; save or discard
 unsaved edits first. **Previous backups** shows earlier copies across versions

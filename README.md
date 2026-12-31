@@ -58,11 +58,13 @@ also work. Navigating to a new view clears forward history.
 1. Choose a **staging folder** (mod versions and backups) and a **game folder**
    in the setup wizard. Neither may contain the other.
 2. Use **Add Mod** to import a mod, then review its ID, name, version, and
-   destinations. Staging does not change the game folder.
+   destinations. Successful staging returns to Library and does not change the game folder.
 3. Use **Deploy** in the Library. It applies immediately unless a conflict
    needs your decision.
 
-Use **Mod settings** in the Library to edit detected configuration files.
+Use **Mod settings** in the Library to edit detected configuration files, choose
+the primary file, or opt into automatic new defaults. The Library flags new
+defaults when they are available.
 See [mod configuration](docs/settings.md#mod-configuration) for editing,
 verified defaults, and backups.
 

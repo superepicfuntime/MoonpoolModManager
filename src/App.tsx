@@ -15,6 +15,7 @@ import { coalesce } from "@/lib/coalesce"
 import { errorMessage } from "@/lib/errors"
 import { AppUpdateCard, useAppUpdate } from "@/components/app-update"
 import { ErrorNotice } from "@/components/error-notice"
+import { Notice } from "@/components/notice"
 import { useImportDrop } from "@/lib/use-import-drop"
 import { FeedbackHost } from "@/components/feedback"
 import { getErrors, type ErrorHistoryItem } from "@/lib/history"
@@ -38,6 +39,7 @@ function App() {
   const [catalogRevision, setCatalogRevision] = useState(0)
   const [libraryRevision, setLibraryRevision] = useState(0)
   const [librarySearchRequest, setLibrarySearchRequest] = useState(0)
+  const [libraryNotice, setLibraryNotice] = useState<string | null>(null)
   const [settings, setSettings] = useState<Settings>({ stagingPath: null, gamePath: null })
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -353,6 +355,7 @@ function App() {
         <div className="min-w-0 bg-[radial-gradient(circle_at_top_right,color-mix(in_oklch,var(--theme-accent)_4%,transparent),transparent_28rem)]">
           <AppTopbar activeView={activeView} onNavigate={navigate} canGoBack={navigationHistory.back.length > 0} canGoForward={navigationHistory.forward.length > 0} onBack={goBack} onForward={goForward} onSearch={() => { navigate("library"); setLibrarySearchRequest((current) => current + 1) }} />
           <main className="mx-auto max-w-[1500px] px-8 pb-10 pt-7">
+            {libraryNotice && activeView === "library" && <Notice message={libraryNotice} summary={libraryNotice.split(". ")[0] + (libraryNotice.includes(". ") ? "." : "")} onDismiss={() => setLibraryNotice(null)} />}
             {activeView !== "settings" && <div className="mb-6 empty:hidden"><AppUpdateCard state={appUpdate} /></div>}
             {error && !wizard && !(activeView === "settings" && folderError) && (
               <ErrorNotice source={activeView === "settings" ? "Settings" : "Application"} message={error} onDismiss={() => { setError(null); setFolderError(null) }} className="mb-6" />
@@ -361,11 +364,11 @@ function App() {
               <div hidden={activeView !== "dashboard"}><DashboardView onNavigate={navigate} onSettingsSection={openSettings} settings={settings} setupAttention={setupAttention} viseUpdate={["newer","manual"].includes(updates[loaderId]?.comparison ?? "")} viseVersion={updates[loaderId]?.release?.tag ?? null} updateCount={Object.values(updates).filter((update) => update.comparison === "newer" || update.comparison === "manual").length + folderUpdateCount} checkingUpdates={checkingUpdates} updateError={updateError} updateChecks={updateChecks} onCheckUpdates={() => { void refreshUpdates(); void appUpdate.check() }} onUpdateChecks={() => void refreshUpdateChecks()} onCatalogChange={() => void refreshCatalogUpdates()} loading={loading} revision={catalogRevision} /></div>
             )}
             {visited.has("library") && <div hidden={activeView !== "library"}><LibraryView onOpenImport={(pending) => { setPendingImport(pending); navigate("add-mod") }} updates={updates} updateChecks={updateChecks} folderChanges={folderChanges} onFolderChanges={setFolderChanges} onUpdatesChecked={(results) => { setUpdates((current) => ({ ...current, ...results })); void refreshUpdateChecks() }} onUpdateChecks={() => void refreshUpdateChecks()} onCheckAppUpdates={() => void appUpdate.check()} onCatalogChange={() => void refreshCatalogUpdates("library")} revision={libraryRevision} searchRequest={librarySearchRequest} deployTarget={deployTarget} /></div>}
-            {activeView === "add-mod" && <AddModView key={discoveryUrl ?? "add"} initialRepository={discoveryUrl} stagingConfigured={Boolean(settings.stagingPath)} onSettings={() => openSettings("settings-folders")} onStaged={() => navigate("library")} onDeploy={(modId, version) => { navigate("library"); setDeployTarget((current) => ({ modId, version, request: (current?.request ?? 0) + 1 })) }} onCatalogChange={() => void refreshCatalogUpdates("external")} pendingImport={pendingImport} onPendingConsumed={consumePending} />}
+            {activeView === "add-mod" && <AddModView key={discoveryUrl ?? "add"} initialRepository={discoveryUrl} stagingConfigured={Boolean(settings.stagingPath)} onSettings={() => openSettings("settings-folders")} onStaged={(message) => { navigate("library"); if (message) setLibraryNotice(message) }} onDeploy={(modId, version) => { navigate("library"); setDeployTarget((current) => ({ modId, version, request: (current?.request ?? 0) + 1 })) }} onCatalogChange={() => void refreshCatalogUpdates("external")} pendingImport={pendingImport} onPendingConsumed={consumePending} />}
             {visited.has("discover") && <div hidden={activeView !== "discover"}><Suspense fallback={<p role="status" className="text-sm text-muted-foreground">Loading discovery...</p>}><DiscoverView onImport={(url) => { setDiscoveryUrl(url); navigate("add-mod") }} /></Suspense></div>}
             {visited.has("activity") && <div hidden={activeView !== "activity"}><Suspense fallback={<p role="status" className="text-sm text-muted-foreground">Loading activity...</p>}><ActivityView revision={catalogRevision} /></Suspense></div>}
             {visited.has("settings") && (
-              <div hidden={activeView !== "settings"}><Suspense fallback={<p role="status" className="text-sm text-muted-foreground">Loading settings...</p>}><SettingsView settings={settings} onSave={persistSettings} folderError={wizard ? null : folderError} onDismissFolderError={() => { setFolderError(null); setError(null) }} saving={saving} loading={loading} onOpenWizard={() => setWizard(true)} gameLaunch={gameLaunch} onSaveGameLaunch={persistGameLaunch} onCatalogChange={() => void refreshCatalogUpdates()} onUpdateChecks={() => void refreshUpdateChecks()} revision={catalogRevision} appUpdate={appUpdate} profiles={profiles} onProfilesChange={() => void refreshProfiles()} onSwitchProfile={(id) => void changeProfile(id)} switching={switching} section={settingsSection} /></Suspense></div>
+              <div hidden={activeView !== "settings"}><Suspense fallback={<p role="status" className="text-sm text-muted-foreground">Loading settings...</p>}><SettingsView settings={settings} onSave={persistSettings} folderError={wizard ? null : folderError} onDismissFolderError={() => { setFolderError(null); setError(null) }} saving={saving} loading={loading} onOpenWizard={() => setWizard(true)} gameLaunch={gameLaunch} onSaveGameLaunch={persistGameLaunch} onCatalogChange={() => void refreshCatalogUpdates()} onLibrary={(message) => { navigate("library"); if (message) setLibraryNotice(message) }} onUpdateChecks={() => void refreshUpdateChecks()} revision={catalogRevision} appUpdate={appUpdate} profiles={profiles} onProfilesChange={() => void refreshProfiles()} onSwitchProfile={(id) => void changeProfile(id)} switching={switching} section={settingsSection} /></Suspense></div>
             )}
           </main>
         </div>

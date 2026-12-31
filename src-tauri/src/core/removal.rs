@@ -248,6 +248,13 @@ impl Catalog {
                 "DELETE FROM settings WHERE key=?1",
                 [format!("mod_strategy:{mod_id}")],
             )?;
+            transaction.execute(
+                "DELETE FROM settings WHERE key IN (?1,?2)",
+                params![
+                    format!("mod_primary_config:{mod_id}"),
+                    format!("mod_auto_merge:{mod_id}")
+                ],
+            )?;
             transaction.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES ((SELECT id FROM active_profile), ?1, 'mod_removed', ?2)", params![mod_id, format!("Removed {name} ({mod_id}); backups were retained")])?;
             transaction.commit()?;
             Ok::<_, CoreError>(())

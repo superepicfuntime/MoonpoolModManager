@@ -9,6 +9,11 @@ export function getModSettings(modId: string, version: string): Promise<ModSetti
   return command("mod_settings", { modId, version })
 }
 
+export function getPreferredModSetting(modId: string): Promise<string | null> { return command("preferred_mod_setting", { modId }) }
+export function setPreferredModSetting(modId: string, path: string | null): Promise<void> { return command("set_preferred_mod_setting", { modId, path }) }
+export function getAutoMergeModSettings(modId: string): Promise<boolean> { return command("auto_merge_mod_settings", { modId }) }
+export function setAutoMergeModSettings(modId: string, enabled: boolean): Promise<void> { return command("set_auto_merge_mod_settings", { modId, enabled }) }
+
 export function saveModSetting(modId: string, version: string, path: string, content: string, expectedHash: string | null): Promise<ModSettingFile> {
   return command("save_mod_setting", { save: { modId, version, path, content, expectedHash } })
 }
