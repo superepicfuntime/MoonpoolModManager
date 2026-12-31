@@ -150,6 +150,16 @@ fn with_catalog<T>(
     operation(&catalog).map_err(report)
 }
 
+fn with_critical_catalog<T>(
+    state: &CatalogState,
+    operation: impl FnOnce(&Catalog) -> Result<T, CoreError>,
+) -> Result<T, CommandError> {
+    with_catalog(state, |catalog| {
+        let _critical = catalog.begin_critical_operation()?;
+        operation(catalog)
+    })
+}
+
 #[tauri::command(async)]
 pub fn get_settings(state: State<'_, CatalogState>) -> Result<Settings, CommandError> {
     with_catalog(&state, Catalog::settings)
@@ -168,12 +178,12 @@ pub fn save_profile(
     id: Option<i64>,
     input: ProfileInput,
 ) -> Result<DeploymentProfile, CommandError> {
-    with_catalog(&state, |catalog| catalog.save_profile(id, input))
+    with_critical_catalog(&state, |catalog| catalog.save_profile(id, input))
 }
 
 #[tauri::command(async)]
 pub fn remove_profile(state: State<'_, CatalogState>, id: i64) -> Result<(), CommandError> {
-    with_catalog(&state, |catalog| catalog.remove_profile(id))
+    with_critical_catalog(&state, |catalog| catalog.remove_profile(id))
 }
 
 #[tauri::command(async)]
@@ -246,7 +256,7 @@ pub fn import_catalog(
     path: String,
     confirm: bool,
 ) -> Result<(), CommandError> {
-    with_catalog(&state, |catalog| catalog.import_catalog(path, confirm))
+    with_critical_catalog(&state, |catalog| catalog.import_catalog(path, confirm))
 }
 
 #[tauri::command]
@@ -278,7 +288,7 @@ pub fn import_configuration(
     path: String,
     confirm: bool,
 ) -> Result<ImportConfigurationResult, CommandError> {
-    with_catalog(&state, |catalog| {
+    with_critical_catalog(&state, |catalog| {
         catalog.import_configuration(path, confirm)
     })
 }
@@ -298,7 +308,7 @@ pub fn set_strategy(
     state: State<'_, CatalogState>,
     strategy: String,
 ) -> Result<String, CommandError> {
-    with_catalog(&state, |catalog| catalog.set_strategy(strategy))
+    with_critical_catalog(&state, |catalog| catalog.set_strategy(strategy))
 }
 
 #[tauri::command(async)]
@@ -306,7 +316,7 @@ pub fn save_settings(
     state: State<'_, CatalogState>,
     settings: Settings,
 ) -> Result<Settings, CommandError> {
-    with_catalog(&state, |catalog| catalog.save_settings(settings))
+    with_critical_catalog(&state, |catalog| catalog.save_settings(settings))
 }
 
 #[tauri::command]
@@ -385,7 +395,7 @@ pub fn edit_mod(
     id: String,
     name: String,
 ) -> Result<(), CommandError> {
-    with_catalog(&state, |catalog| catalog.edit_mod(mod_id, id, name))
+    with_critical_catalog(&state, |catalog| catalog.edit_mod(mod_id, id, name))
 }
 
 #[tauri::command(async)]
@@ -398,7 +408,7 @@ pub fn mod_edit_data(
 
 #[tauri::command(async)]
 pub fn save_mod_edit(state: State<'_, CatalogState>, edit: ModEdit) -> Result<(), CommandError> {
-    with_catalog(&state, |catalog| catalog.save_mod_edit(edit))
+    with_critical_catalog(&state, |catalog| catalog.save_mod_edit(edit))
 }
 
 #[tauri::command(async)]
@@ -685,7 +695,7 @@ pub fn set_repository(
     mod_id: String,
     repository: Option<String>,
 ) -> Result<Option<String>, CommandError> {
-    with_catalog(&state, |catalog| catalog.set_repository(mod_id, repository))
+    with_critical_catalog(&state, |catalog| catalog.set_repository(mod_id, repository))
 }
 
 #[tauri::command(async)]
@@ -694,7 +704,7 @@ pub fn set_mod_source_url(
     mod_id: String,
     url: Option<String>,
 ) -> Result<Option<String>, CommandError> {
-    with_catalog(&state, |catalog| catalog.set_mod_source_url(mod_id, url))
+    with_critical_catalog(&state, |catalog| catalog.set_mod_source_url(mod_id, url))
 }
 
 #[tauri::command]
@@ -794,7 +804,7 @@ pub fn set_dependencies(
     version: String,
     dependencies: Vec<Dependency>,
 ) -> Result<(), CommandError> {
-    with_catalog(&state, |catalog| {
+    with_critical_catalog(&state, |catalog| {
         catalog.set_dependencies(mod_id, version, dependencies)
     })
 }
@@ -813,5 +823,5 @@ pub fn set_exclusions(
     mod_id: Option<String>,
     patterns: Vec<String>,
 ) -> Result<(), CommandError> {
-    with_catalog(&state, |catalog| catalog.set_exclusions(mod_id, patterns))
+    with_critical_catalog(&state, |catalog| catalog.set_exclusions(mod_id, patterns))
 }

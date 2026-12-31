@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { X } from "lucide-react"
 import { openUrl } from "@tauri-apps/plugin-opener"
 import { Button } from "@/components/ui/button"
@@ -7,44 +7,46 @@ import { Input } from "@/components/ui/input"
 import { ClearableSelect } from "@/components/ui/clearable-select"
 import { discoverMods, discoveryBrowserUrl, discoveryCategory, filterDiscovery, type DiscoveryFilters, type DiscoveryResult } from "@/lib/discovery"
 import { errorMessage } from "@/lib/errors"
-import { listMods } from "@/lib/imports"
+import { listMods, type CatalogMod } from "@/lib/imports"
 
 export function DiscoverView({ onImport }: { onImport: (url: string) => void }) {
   const [query, setQuery] = useState("")
   const [search, setSearch] = useState("")
-  const [requested, setRequested] = useState(false)
   const [request, setRequest] = useState(0)
   const [page, setPage] = useState(1)
   const [result, setResult] = useState<DiscoveryResult | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [filters, setFilters] = useState<DiscoveryFilters>({ source: "", category: "", sort: "source" })
   const [installed, setInstalled] = useState<Record<string, { version: string }>>({})
+  const installedRequest = useRef<Promise<CatalogMod[]> | null>(null)
+  const discoveryRequest = useRef<{ key: string; promise: Promise<DiscoveryResult> } | null>(null)
   useEffect(() => {
-    if (!requested) return
     let active = true
-    listMods().then((mods) => { if (active) setInstalled(Object.fromEntries(mods.filter((mod) => mod.repository || mod.sourceUrl).map((mod) => [(mod.repository ?? mod.sourceUrl ?? "").toLowerCase(), { version: mod.version }]))) }).catch((failure: unknown) => { if (active) setError(errorMessage(failure)) })
+    installedRequest.current ??= listMods()
+    installedRequest.current.then((mods) => { if (active) setInstalled(Object.fromEntries(mods.filter((mod) => mod.repository || mod.sourceUrl).map((mod) => [(mod.repository ?? mod.sourceUrl ?? "").toLowerCase(), { version: mod.version }]))) }).catch((failure: unknown) => { if (active) setError(errorMessage(failure)) })
     return () => { active = false }
-  }, [requested])
+  }, [])
   useEffect(() => {
-    if (!requested) return
     let active = true
+    const key = JSON.stringify([request, search, page, filters.source])
+    if (discoveryRequest.current?.key !== key) discoveryRequest.current = { key, promise: discoverMods(search, page, filters.source) }
     setLoading(true); setError(null)
-    discoverMods(search, page, filters.source).then((value) => { if (active) setResult(value) }).catch((failure: unknown) => { if (active) setError(errorMessage(failure)) }).finally(() => { if (active) setLoading(false) })
+    discoveryRequest.current.promise.then((value) => { if (active) setResult(value) }).catch((failure: unknown) => { if (active) setError(errorMessage(failure)) }).finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [requested, request, search, page, filters.source])
+  }, [request, search, page, filters.source])
   const items = filterDiscovery(result?.mods ?? [], filters, installed)
   const options = (key: "source" | "category") => key === "source" ? ["VISE", "GTA6Mods", "GTA6 Mods FR", "Git repositories"] : [...new Set([...(result?.mods ?? []).map((mod) => discoveryCategory(mod.category)), "Gameplay", "Interface", "Other", "Plugins", "Presets", "Scripts", "Textures", "Tools", "Tuning", "Vehicles"].filter(Boolean))].sort()
   return <div className="space-y-5">
     <Card className="border-white/7 bg-card/70"><CardHeader><CardTitle>Discover mods</CardTitle><CardDescription>Experimental. Results are not vetted or endorsed; verify mods before installing.</CardDescription></CardHeader><CardContent className="space-y-3">
-      <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); setPage(1); setSearch(query.trim()); setRequested(true); setRequest((current) => current + 1) }}><div className="relative min-w-0 flex-1"><Input aria-label="Search mod websites" placeholder="Search mods across supported websites" value={query} maxLength={100} onChange={(event) => setQuery(event.target.value)} className="pr-9" />{(query || search) && <Button type="button" size="icon-sm" variant="ghost" aria-label="Clear search" title="Clear search" className="absolute right-1 top-1/2 -translate-y-1/2" onClick={() => { setQuery(""); setSearch(""); setPage(1); setRequested(true); setRequest((current) => current + 1) }}><X /></Button>}</div><Button disabled={loading} type="submit">{loading ? "Searching..." : "Search"}</Button><Button variant="outline" disabled={loading} type="button" onClick={() => { setPage(1); setSearch(""); setRequested(true); setRequest((current) => current + 1) }}>Browse mods</Button></form>
+      <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); setPage(1); setSearch(query.trim()); setRequest((current) => current + 1) }}><div className="relative min-w-0 flex-1"><Input aria-label="Search mod websites" placeholder="Search mods across supported websites" value={query} maxLength={100} onChange={(event) => setQuery(event.target.value)} className="pr-9" />{(query || search) && <Button type="button" size="icon-sm" variant="ghost" aria-label="Clear search" title="Clear search" className="absolute right-1 top-1/2 -translate-y-1/2" onClick={() => { setQuery(""); setSearch(""); setPage(1); setRequest((current) => current + 1) }}><X /></Button>}</div><Button disabled={loading} type="submit">{loading ? "Searching..." : "Search"}</Button></form>
       <div className="flex flex-wrap gap-2">
-        <ClearableSelect aria-label="Filter by source" value={filters.source} clearLabel="Clear source filter" onClear={() => { setPage(1); setFilters({ ...filters, source: "" }); setRequested(true) }} onChange={(event) => { setPage(1); setFilters({ ...filters, source: event.target.value }); setRequested(true) }}><option value="">All sources</option>{options("source").map((value) => <option key={value}>{value}</option>)}</ClearableSelect>
+        <ClearableSelect aria-label="Filter by source" value={filters.source} clearLabel="Clear source filter" onClear={() => { setPage(1); setFilters({ ...filters, source: "" }) }} onChange={(event) => { setPage(1); setFilters({ ...filters, source: event.target.value }) }}><option value="">All sources</option>{options("source").map((value) => <option key={value}>{value}</option>)}</ClearableSelect>
         <ClearableSelect aria-label="Filter by category" value={filters.category} clearLabel="Clear category filter" onClear={() => setFilters({ ...filters, category: "" })} onChange={(event) => setFilters({ ...filters, category: event.target.value })}><option value="">All categories</option>{options("category").map((value) => <option key={value}>{value}</option>)}</ClearableSelect>
         <ClearableSelect aria-label="Sort discovery results" value={filters.sort} defaultValue="source" clearLabel="Reset discovery sort" onClear={() => setFilters({ ...filters, sort: "source" })} onChange={(event) => setFilters({ ...filters, sort: event.target.value })}><option value="source">Source order</option><option value="popular">Popularity</option><option value="name">Name</option><option value="added">Date added</option><option value="updated">Recently updated</option><option value="status">Installed status</option></ClearableSelect>
       </div>
     </CardContent></Card>
-    {!requested && <p className="text-sm text-muted-foreground">Search for mods or browse supported sources when you’re ready.</p>}
+    {loading && !result && <p role="status" className="text-sm text-muted-foreground">Loading mods...</p>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {result?.errors.map((failure) => <p key={failure} role="alert" className="text-sm text-amber-100">{failure}</p>)}
     {result && !loading && !items.length && <p role="status" className="text-sm text-muted-foreground">No mods found.</p>}

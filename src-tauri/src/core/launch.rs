@@ -26,6 +26,7 @@ pub struct GameLaunch {
     pub available: bool,
     pub running: bool,
     pub deploying: bool,
+    pub critical: bool,
     pub error: Option<String>,
 }
 
@@ -68,6 +69,7 @@ impl Catalog {
             available: target.is_some() && error.is_none(),
             running: target.as_deref().is_some_and(game_running),
             deploying: self.deployment_guard()?.is_none(),
+            critical: self.critical_guard()?.is_none(),
             target,
             arguments: saved.arguments,
             detected,
@@ -76,12 +78,14 @@ impl Catalog {
     }
 
     pub fn save_game_launch(&self, settings: GameLaunchSettings) -> Result<GameLaunch, CoreError> {
+        let critical = self.begin_critical_operation()?;
         let settings = validate_launch_settings(settings)?;
         let value = serde_json::to_string(&settings)
             .map_err(|error| CoreError::Catalog(error.to_string()))?;
         let connection = self.connect()?;
         let key = super::profiles::launch_key(super::profiles::active_id(&connection)?);
         connection.execute("INSERT INTO settings (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, value])?;
+        drop(critical);
         self.game_launch()
     }
 
@@ -90,6 +94,10 @@ impl Catalog {
         let _deployment = self.deployment_guard()?.ok_or_else(|| CoreError::InvalidPath {
             field: "game executable",
             message: "mods are currently being deployed; wait for deployment to finish before launching the game".into(),
+        })?;
+        let _critical = self.critical_guard()?.ok_or_else(|| CoreError::InvalidPath {
+            field: "game executable",
+            message: "a mod operation is in progress; wait for it to finish before launching the game".into(),
         })?;
         let target = launch.target.ok_or_else(|| CoreError::InvalidPath { field: "game executable", message: "configure a game executable in Settings or select a game folder containing a launcher".into() })?;
         validate_target(&target)?;
@@ -566,6 +574,28 @@ mod tests {
         drop(guard);
         assert!(!catalog.game_launch().unwrap().deploying);
         assert!(catalog.deployment_guard().unwrap().is_some());
+    }
+
+    #[test]
+    fn critical_operations_share_a_guard_and_block_launch_across_catalog_instances() {
+        let root = tempfile::tempdir().unwrap();
+        let path = catalog_path(&root.path().join("data"));
+        let catalog = Catalog::new(&path);
+        let other = Catalog::new(&path);
+        catalog.connect().unwrap();
+        assert!(!catalog.game_launch().unwrap().critical);
+        let first = catalog.begin_critical_operation().unwrap();
+        let second = other.begin_critical_operation().unwrap();
+        assert!(other.game_launch().unwrap().critical);
+        assert!(!other.game_launch().unwrap().deploying);
+        assert!(other.critical_guard().unwrap().is_none());
+        let error = other.launch_game().unwrap_err().to_string();
+        assert!(error.contains("mod operation is in progress"), "{error}");
+        drop(first);
+        assert!(other.game_launch().unwrap().critical);
+        drop(second);
+        assert!(!other.game_launch().unwrap().critical);
+        assert!(other.critical_guard().unwrap().is_some());
     }
 
     #[test]

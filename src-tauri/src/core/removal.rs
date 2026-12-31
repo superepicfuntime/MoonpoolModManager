@@ -75,6 +75,7 @@ impl Catalog {
                 "confirm cleanup before removing old staged versions".into(),
             ));
         }
+        let _critical = self.begin_critical_operation()?;
         let mut errors = Vec::new();
         for item in self.cleanup_usage()?.versions {
             if let Err(error) = self.remove_version(item.mod_id.clone(), item.version.clone(), true)
@@ -96,6 +97,7 @@ impl Catalog {
                 "confirm removal before deleting a staged version".into(),
             ));
         }
+        let _critical = self.begin_critical_operation()?;
         paths::id(&mod_id)?;
         paths::version(&version)?;
         let connection = self.connect()?;
@@ -193,6 +195,7 @@ impl Catalog {
                 "confirm removal before deleting staged versions".into(),
             ));
         }
+        let _critical = self.begin_critical_operation()?;
         paths::id(&mod_id)?;
         let connection = self.connect()?;
         let name = connection

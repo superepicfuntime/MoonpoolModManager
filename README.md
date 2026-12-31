@@ -70,7 +70,8 @@ verified defaults, and backups.
 
 Moonpool can import Git releases, supported mod websites, archives, local
 folders, and standalone files. The experimental Discovery page can prefill
-Add Mod; verify third-party publishers and files independently.
+Add Mod and loads default results on your first visit each session; verify
+third-party publishers and files independently.
 
 See [adding mods and supported sources](docs/mods.md#adding-mods) for import
 rules, exclusions, and source handling.
@@ -78,7 +79,8 @@ rules, exclusions, and source handling.
 ### Mod metadata
 
 Use `vmod.json` at the archive root for standard mods, or `vise.mod.json` for
-VISE packages. See [mod metadata](docs/mods.md#mod-metadata) for examples and
+VISE packages. `mods.json` is supported for script-only mods, not as a
+universal format. See [mod metadata](docs/mods.md#mod-metadata) for examples and
 supported dependency ranges.
 
 ## Deploying

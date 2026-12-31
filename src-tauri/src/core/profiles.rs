@@ -242,6 +242,7 @@ impl Catalog {
                 "wait for mod deployment to finish before switching profiles",
             ));
         }
+        let _critical = self.begin_critical_operation()?;
         let connection = self.connect()?;
         let current = active_id(&connection)?;
         if current == target {

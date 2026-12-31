@@ -397,6 +397,7 @@ impl Catalog {
         let _mod_deployment = self.begin_mod_deployment(&request.mod_id)?;
         let _operation = self.begin_operation()?;
         let _deployment = self.begin_deployment()?;
+        let _critical = self.begin_critical_operation()?;
         release_configs(&self.connect()?)?;
         let plan = self.plan_deployment(request.mod_id.clone(), request.version.clone())?;
         if plan.files.is_empty() {
@@ -987,6 +988,7 @@ impl Catalog {
         switching: bool,
     ) -> Result<(), CoreError> {
         paths::id(&mod_id)?;
+        let _critical = self.begin_critical_operation()?;
         let operation = self.begin_operation()?;
         let connection = self.connect()?;
         let latest: Option<(i64, bool)> = connection.query_row("SELECT v.id, EXISTS(SELECT 1 FROM deployments d WHERE d.profile_id=(SELECT id FROM active_profile) AND d.version_id=v.id AND d.status='disabled') FROM mod_versions v WHERE v.mod_id=?1 ORDER BY v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;

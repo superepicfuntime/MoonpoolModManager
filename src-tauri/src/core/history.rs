@@ -124,6 +124,7 @@ impl Catalog {
                 "confirm before rolling back deployed versions".into(),
             ));
         }
+        let _critical = self.begin_critical_operation()?;
         let candidates = self.rollback_candidates(mod_id)?;
         if candidates.is_empty() {
             return Err(CoreError::Deployment(

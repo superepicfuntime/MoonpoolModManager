@@ -5,6 +5,19 @@
 
 ## Active milestones/issues
 
+### 1.7.3
+
+- [x] Remove "Browse mods" button from Discovery.
+  - The initial mod load should run when navigating to the Discovery section
+    for the first time (per session).
+  - Pressing "Search" with an empty query (and no filters) already loads the
+    default results.
+- [x] Lock the launch game while any critical operations are in progress,
+  such as mod deployment (already implemented for some cases), rollback,
+  updates, or other modifications.
+- [x] Support `mods.json` for script-only mods with validation and clear fallback for missing or malformed entries.
+  - [x] Keep `mods.json` non-universal and non-preferred; retain `vmod.json` and `vise.mod.json` for other mod types.
+
 ### 1.7.2
 
 No active milestones for this version.

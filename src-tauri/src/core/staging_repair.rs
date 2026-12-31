@@ -78,6 +78,7 @@ impl Catalog {
         if !confirm {
             return Err(error("confirm staging reset before restoring files"));
         }
+        let _critical = self.begin_critical_operation()?;
         paths::id(&mod_id)?;
         paths::version(&version)?;
         let connection = self.connect()?;

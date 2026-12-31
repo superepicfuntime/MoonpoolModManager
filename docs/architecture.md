@@ -125,7 +125,8 @@ overrides visible. The same rule is applied when planning a deployment.
 VISE bundles use a separate filter that keeps only runtime files. The loader is
 identified by a catalog flag, so its mod ID can change.
 
-`vmod.json`, `mod.json`, `mods.json`, and `vise.mod.json` are recognized.
+`vmod.json` and `mod.json` are general metadata; `mods.json` is limited to
+script-only imports and `vise.mod.json` describes VISE packages.
 The shallowest metadata file wins; multiple files at the same depth are rejected.
 `vise.mod.json` also defines the `packages/<id>/` deployment layout. Linked
 semantic Git tags take precedence over an archive's packaging suffix; the
@@ -163,6 +164,14 @@ Planning is read-only. Applying or disabling deployed files then:
 A failure rolls back from the journal. Every connection also recovers pending
 journals, but only if it can take the operation lock. Otherwise the operation is
 still running, possibly in another thread or process, and must be left alone.
+
+Critical mod operations also hold a shared `.critical.lock` beside the
+catalog. Launch takes an exclusive lock, so it waits for no operation and
+reports a clear error while any window is modifying mods. Shared locks allow
+nested operations such as rollback, profile switching, and cleanup to call
+deployment or removal without deadlocking. Read-only checks and planning do
+not hold this lock. The frontend tracks mutation commands immediately; the
+backend lock covers other processes and is refreshed on focus and periodically.
 
 Configurations (`paths::config_for`) are always copied, never linked, and have no
 ownership record, so they are skipped when they exist, not verified, and left

@@ -14,7 +14,8 @@ publisher and mod independently before installing. Filter by source or unified
 category and sort by popularity, date, or installed update status when available.
 Known public Git repositories are included as an additional source; matching
 website and Git listings are grouped, and installed mods are identified.
-Discovery requests sources only after you search, browse, or select a source.
+Discovery loads default results on your first visit each session. Search with
+an empty query to reload them, or select a source to narrow the results.
 It is paginated; use the page controls to load more results. Curated
 Git results use repository previews and are not endorsements or affiliations.
 Site navigation and legal pages are excluded from GTA6 Mods FR results.
@@ -85,8 +86,9 @@ Supporting a website or checking a release does not mean Moonpool has vetted it.
 
 ### Mod metadata
 
-Use `vmod.json` at the archive root for a standard mod. `mod.json` and
-`mods.json` are also recognized; keep only one metadata file at the same
+Use `vmod.json` at the archive root for a standard mod. `mod.json` is also
+recognized. `mods.json` is supported for script-only mods; it is not a
+universal or preferred format. Keep only one metadata file at the same
 directory level.
 
 ```json
@@ -104,6 +106,9 @@ dependency IDs or objects such as `{"id":"example-base","range":">=1.0.0"}`.
 For VISE packages, use `vise.mod.json` instead: Moonpool maps its files to
 `packages/<id>/` and automatically marks VISE as a dependency when no explicit
 VISE dependency is present.
+Script-only `mods.json` can describe a single mod or a `mods` list. Entries
+are matched to script filenames or explicit IDs; a package with several
+matching entries asks you to choose the intended entry instead of guessing.
 
 ## Deploying
 

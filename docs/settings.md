@@ -40,8 +40,11 @@ and previews changes before restoring one.
 - **Launch Game** detects LARP, Vodka, and Tequila launchers near the game
   folder, or uses an executable or Steam URL that you choose. An open launcher
   does not mark the game as running; Moonpool checks its corresponding runner.
-  Launch is blocked while mods are actively deploying. It warns before launching
-  when mods are staged but not deployed; you can cancel or launch anyway.
+  Launch is blocked while mod operations are in progress, including deployment,
+  rollback, staging updates, profile switching, and configuration changes. This
+  also applies to operations from another Moonpool window. It warns before
+  launching when mods are staged but not deployed; you can cancel or launch
+  anyway.
 - **Deployment profiles** let you keep different mod selections for the same
   runner or use separate game folders. Create and manage profiles in Settings;
   switch from Settings or the sidebar. Switching asks for confirmation, disables

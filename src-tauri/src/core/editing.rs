@@ -357,6 +357,26 @@ impl Catalog {
                     "UPDATE mod_exclusions SET mod_id=?1 WHERE mod_id=?2 COLLATE NOCASE",
                     params![id, old],
                 )?;
+                transaction.execute(
+                    "UPDATE profile_selections SET mod_id=?1 WHERE mod_id=?2 COLLATE NOCASE",
+                    params![id, old],
+                )?;
+                transaction.execute(
+                    "UPDATE ownership_priority SET mod_id=?1 WHERE mod_id=?2 COLLATE NOCASE",
+                    params![id, old],
+                )?;
+                transaction.execute(
+                    "UPDATE ownership_priority SET overrider_mod_id=?1 WHERE overrider_mod_id=?2 COLLATE NOCASE",
+                    params![id, old],
+                )?;
+                transaction.execute(
+                    "UPDATE update_checks SET mod_id=?1 WHERE mod_id=?2 COLLATE NOCASE",
+                    params![id, old],
+                )?;
+                transaction.execute(
+                    "UPDATE error_history SET mod_id=?1 WHERE mod_id=?2 COLLATE NOCASE",
+                    params![id, old],
+                )?;
                 transaction.execute("UPDATE version_dependencies SET dependency_id=?1 WHERE dependency_id=?2 COLLATE NOCASE", params![id, old])?;
                 transaction.execute(
                     "UPDATE settings SET key=?1 WHERE key=?2",
@@ -833,6 +853,82 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|item| item.id == "OLD")
+        );
+    }
+
+    #[test]
+    fn renames_profile_selections_and_both_ownership_roles_without_foreign_key_failures() {
+        let (_root, catalog, staging) = setup();
+        seed(&catalog, &staging);
+        let connection = catalog.connect().unwrap();
+        connection.execute_batch("INSERT INTO version_files (id,version_id,relative_path,destination,sha256,size_bytes) VALUES (1,1,'plugins/a.asi','plugins/a.asi','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1),(2,2,'plugins/b.asi','plugins/b.asi','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1); INSERT INTO profiles (id,name) VALUES (2,'Second'); INSERT INTO profile_selections (profile_id,mod_id,version) VALUES (1,'old','1'),(2,'old','1'); INSERT INTO ownership_priority (profile_id,destination,mod_id,overrider_mod_id,version_file_id) VALUES (1,'plugins/a.asi','old','old',1),(1,'plugins/b.asi','addon','old',2); INSERT INTO update_checks (mod_id,checked_at,error) VALUES ('old','2026-01-01','old error'); INSERT INTO error_history (profile_id,mod_id,source,message) VALUES (1,'old','Library','old error');").unwrap();
+        drop(connection);
+        catalog
+            .edit_mod("old".into(), "new".into(), "New".into())
+            .unwrap();
+        let connection = catalog.connect().unwrap();
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT COUNT(*) FROM profile_selections WHERE mod_id='new'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            2
+        );
+        assert_eq!(connection.query_row("SELECT COUNT(*) FROM ownership_priority WHERE mod_id='new' AND overrider_mod_id='new'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(connection.query_row("SELECT COUNT(*) FROM ownership_priority WHERE mod_id='addon' AND overrider_mod_id='new'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT COUNT(*) FROM update_checks WHERE mod_id='new'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT COUNT(*) FROM error_history WHERE mod_id='new'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+        assert!(staging.join("new/1/payload/file").is_file());
+    }
+
+    #[test]
+    fn case_only_rename_preserves_profile_and_ownership_references() {
+        let (_root, catalog, staging) = setup();
+        seed(&catalog, &staging);
+        let connection = catalog.connect().unwrap();
+        connection.execute_batch("INSERT INTO version_files (id,version_id,relative_path,destination,sha256,size_bytes) VALUES (1,1,'plugins/a.asi','plugins/a.asi','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1); INSERT INTO profile_selections (profile_id,mod_id,version) VALUES (1,'old','1'); INSERT INTO ownership_priority (profile_id,destination,mod_id,overrider_mod_id,version_file_id) VALUES (1,'plugins/a.asi','old','old',1);").unwrap();
+        drop(connection);
+        catalog
+            .edit_mod("old".into(), "OLD".into(), "Old".into())
+            .unwrap();
+        let connection = catalog.connect().unwrap();
+        assert_eq!(
+            connection
+                .query_row("SELECT mod_id FROM profile_selections", [], |row| row
+                    .get::<_, String>(0))
+                .unwrap(),
+            "OLD"
+        );
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT mod_id || ':' || overrider_mod_id FROM ownership_priority",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+            "OLD:OLD"
         );
     }
 

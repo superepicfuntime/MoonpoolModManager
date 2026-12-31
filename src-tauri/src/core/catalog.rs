@@ -102,6 +102,41 @@ impl Catalog {
         }
     }
 
+    pub(super) fn critical_guard(&self) -> Result<Option<File>, CoreError> {
+        let lock = self.critical_lock()?;
+        // Status probes briefly take the same lock; retry to avoid false positives.
+        for attempt in 0..3 {
+            match lock.try_lock() {
+                Ok(()) => return Ok(Some(lock)),
+                Err(TryLockError::WouldBlock) if attempt < 2 => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(error)) => return Err(error.into()),
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn begin_critical_operation(&self) -> Result<File, CoreError> {
+        let lock = self.critical_lock()?;
+        lock.lock_shared()?;
+        Ok(lock)
+    }
+
+    fn critical_lock(&self) -> Result<File, CoreError> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut path = self.path.clone().into_os_string();
+        path.push(".critical.lock");
+        Ok(File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)?)
+    }
+
     pub(super) fn begin_deployment(&self) -> Result<File, CoreError> {
         let lock = self.deployment_guard()?;
         if let Some(lock) = lock {
