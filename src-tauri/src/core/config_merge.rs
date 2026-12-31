@@ -6,7 +6,7 @@ pub(super) fn supported(path: &str) -> bool {
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            ["ini", "cfg", "conf", "config", "txt"]
+            ["ini", "cfg", "conf", "config", "txt", "json"]
                 .iter()
                 .any(|known| extension.eq_ignore_ascii_case(known))
         })
@@ -36,6 +36,13 @@ struct Document {
 pub(super) fn merge(path: &str, current: &str, defaults: &str) -> Option<String> {
     if !supported(path) || current.contains('\0') || defaults.contains('\0') {
         return None;
+    }
+    if Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+    {
+        return merge_json(current, defaults);
     }
     let current_doc = parse(current);
     let defaults_doc = parse(defaults);
@@ -198,6 +205,68 @@ pub(super) fn merge(path: &str, current: &str, defaults: &str) -> Option<String>
     Some(output)
 }
 
+fn merge_json(current: &str, defaults: &str) -> Option<String> {
+    let mut current_value: serde_json::Value =
+        serde_json::from_str(current.trim_start_matches('\u{feff}')).ok()?;
+    let defaults: serde_json::Value =
+        serde_json::from_str(defaults.trim_start_matches('\u{feff}')).ok()?;
+    if !add_json_defaults(&mut current_value, &defaults) {
+        return Some(current.to_string());
+    }
+    let ending = if current.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let indent = current
+        .lines()
+        .find_map(|line| {
+            let whitespace = line
+                .chars()
+                .take_while(|character| *character == ' ' || *character == '\t')
+                .collect::<String>();
+            if whitespace.is_empty() {
+                None
+            } else {
+                Some(whitespace)
+            }
+        })
+        .unwrap_or_else(|| "  ".into());
+    let formatter = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
+    let mut bytes = Vec::new();
+    let mut serializer = serde_json::Serializer::with_formatter(&mut bytes, formatter);
+    serde::Serialize::serialize(&current_value, &mut serializer).ok()?;
+    let mut output = String::from_utf8(bytes).ok()?;
+    if ending == "\r\n" {
+        output = output.replace('\n', ending);
+    }
+    if current.ends_with('\n') {
+        output.push_str(ending);
+    }
+    if current.starts_with('\u{feff}') {
+        output.insert(0, '\u{feff}');
+    }
+    Some(output)
+}
+
+fn add_json_defaults(current: &mut serde_json::Value, defaults: &serde_json::Value) -> bool {
+    match (current, defaults) {
+        (serde_json::Value::Object(current), serde_json::Value::Object(defaults)) => {
+            let mut changed = false;
+            for (key, value) in defaults {
+                if let Some(existing) = current.get_mut(key) {
+                    changed |= add_json_defaults(existing, value);
+                } else {
+                    current.insert(key.clone(), value.clone());
+                    changed = true;
+                }
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
 fn parse(text: &str) -> Document {
     let lines = text
         .split_inclusive('\n')
@@ -321,7 +390,7 @@ mod tests {
             merge("mod.cfg", current, defaults).unwrap(),
             "value=custom\nunparsed line\nnew=2\n"
         );
-        assert!(merge("mod.json", current, defaults).is_none());
+        assert!(merge("mod.xml", current, defaults).is_none());
         assert_eq!(
             merge(
                 "mod.cfg",
@@ -341,5 +410,22 @@ mod tests {
             merge("mod.ini", current, defaults).unwrap(),
             "\u{feff}; new comment\nenabled=false\n"
         );
+    }
+
+    #[test]
+    fn merges_missing_json_keys_recursively_without_replacing_values() {
+        let current = "{\r\n\t\"mode\": \"custom\",\r\n\t\"nested\": {\"keep\": false},\r\n\t\"list\": [1]\r\n}\r\n";
+        let defaults =
+            r#"{"mode":"default","nested":{"keep":true,"new":2},"list":[2],"extra":true}"#;
+        let merged = merge("mod.json", current, defaults).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(value["mode"], "custom");
+        assert_eq!(value["nested"]["keep"], false);
+        assert_eq!(value["nested"]["new"], 2);
+        assert_eq!(value["list"], serde_json::json!([1]));
+        assert_eq!(value["extra"], true);
+        assert!(merged.contains("\r\n\t\"mode\""));
+        assert_eq!(merge("mod.json", &merged, defaults).unwrap(), merged);
+        assert!(merge("mod.json", "{ invalid", defaults).is_none());
     }
 }

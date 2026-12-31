@@ -79,7 +79,7 @@ const sources = [
 type AddModViewProps = {
   stagingConfigured: boolean
   onSettings: () => void
-  onStaged: () => void
+  onStaged: (message?: string) => void
   onDeploy: (modId: string, version: string) => void
   onCatalogChange: () => void
   pendingImport: PendingImport | null
@@ -326,6 +326,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       setInspection(null)
       setUpdatingModId(null)
       let deploymentError = false
+      let linkingError = false
       if (automatic) {
           try {
             const deployment = await deployUpdatedMod(result.id, result.version, true)
@@ -334,7 +335,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
           } catch (error) { deploymentError = true; setSuccess({ mod: result, state: "staged" }); setError(`Staged successfully, but deployment failed: ${errorMessage(error)}`) }
       }
       if (linkedRepository && inspection.source !== "folder") {
-        try { await setRepository(result.id, linkedRepository) } catch (error) { setError(`Staged successfully, but the repository could not be linked: ${errorMessage(error)}`) }
+        try { await setRepository(result.id, linkedRepository) } catch (error) { linkingError = true; setError(`Staged successfully, but the repository could not be linked: ${errorMessage(error)}`) }
       }
       if ((!linkedRepository || inspection.source === "folder") && !deploymentError) setError(null)
       onCatalogChange()
@@ -349,6 +350,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       setExcludedFiles({})
       setExcludedDirs({})
       setShowExcluded(false)
+      if (!deploymentError && !linkingError) onStaged(automatic ? `Deployed ${result.name} ${result.version}. Automatically deployed after updating.` : `Staged ${result.name} ${result.version}. It has not been deployed.`)
 
     } catch (error) {
       setError(errorMessage(error))
@@ -377,7 +379,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       {error && <ErrorNotice source="Add Mod" message={error} onDismiss={() => setError(null)} />}
       {pendingImport && !pendingFailed && <div role="status" className="rounded-xl border border-theme-accent/20 bg-theme-accent/8 px-4 py-3 text-sm text-theme-accent-soft">{pendingImport.source === "folder" ? "Inspecting changed folder files..." : pendingImport.asset ? "Downloading and inspecting the selected update..." : "Inspecting the selected update..."}</div>}
       {pendingFailed && pendingImport && <div className="flex gap-2"><Button variant="outline" onClick={() => { pendingRequest.current = null; setRetry((current) => current + 1) }}>Retry Download & Review</Button><Button variant="ghost" onClick={() => { pendingRequest.current = null; setPendingFailed(false); onPendingConsumed() }}>Cancel</Button></div>}
-      {success && <Notice persistent={success.state === "deploying"} summary={success.state === "deployed" ? `Deployed ${success.mod.name} ${success.mod.version}.` : success.state === "deploying" ? `Deploying ${success.mod.name} ${success.mod.version} automatically…` : `Staged ${success.mod.name} ${success.mod.version}.`} message={success.state === "deployed" ? `Deployed ${success.mod.name} ${success.mod.version} automatically after updating.` : success.state === "deploying" ? `Staged ${success.mod.name} ${success.mod.version}; deploying automatically now.` : `Staged ${success.mod.name} ${success.mod.version}. It has not been deployed.`} onDismiss={() => setSuccess(null)}><div className="flex gap-2"><Button variant="outline" onClick={onStaged}>View Library</Button>{success.state === "staged" && <Button disabled={deployingMods.has(success.mod.id.toLowerCase())} onClick={() => { if (!isModDeploying(success.mod.id)) onDeploy(success.mod.id, success.mod.version) }}>Deploy</Button>}</div></Notice>}
+      {success && <Notice persistent={success.state === "deploying"} summary={success.state === "deployed" ? `Deployed ${success.mod.name} ${success.mod.version}.` : success.state === "deploying" ? `Deploying ${success.mod.name} ${success.mod.version} automatically…` : `Staged ${success.mod.name} ${success.mod.version}.`} message={success.state === "deployed" ? `Deployed ${success.mod.name} ${success.mod.version} automatically after updating.` : success.state === "deploying" ? `Staged ${success.mod.name} ${success.mod.version}; deploying automatically now.` : `Staged ${success.mod.name} ${success.mod.version}. It has not been deployed.`} onDismiss={() => setSuccess(null)}><div className="flex gap-2"><Button variant="outline" onClick={() => onStaged()}>View Library</Button>{success.state === "staged" && <Button disabled={deployingMods.has(success.mod.id.toLowerCase())} onClick={() => { if (!isModDeploying(success.mod.id)) onDeploy(success.mod.id, success.mod.version) }}>Deploy</Button>}</div></Notice>}
       <p className="text-xs leading-relaxed text-muted-foreground">{modSafetyNotice}</p>
       {!stagingConfigured && <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.035] px-4 py-3"><p className="text-sm">Choose a staging folder before importing.</p><Button variant="outline" onClick={onSettings}>Open Settings</Button></div>}
       <div className="flex items-center justify-center gap-2">

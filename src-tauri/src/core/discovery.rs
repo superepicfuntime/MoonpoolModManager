@@ -1078,6 +1078,7 @@ mod tests {
             added_at: String::new(),
             loader: false,
             settings_available: None,
+            new_config_defaults: false,
         };
         let mut result = DiscoveryResult {
             mods,

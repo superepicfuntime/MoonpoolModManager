@@ -383,6 +383,20 @@ impl Catalog {
                     params![format!("mod_strategy:{id}"), format!("mod_strategy:{old}")],
                 )?;
                 transaction.execute(
+                    "UPDATE settings SET key=?1 WHERE key=?2",
+                    params![
+                        format!("mod_primary_config:{id}"),
+                        format!("mod_primary_config:{old}")
+                    ],
+                )?;
+                transaction.execute(
+                    "UPDATE settings SET key=?1 WHERE key=?2",
+                    params![
+                        format!("mod_auto_merge:{id}"),
+                        format!("mod_auto_merge:{old}")
+                    ],
+                )?;
+                transaction.execute(
                     "UPDATE history SET mod_id=?1 WHERE mod_id=?2 COLLATE NOCASE",
                     params![id, old],
                 )?;

@@ -124,7 +124,10 @@ matching entries asks you to choose the intended entry instead of guessing.
   Conflicts are grouped by mod. In deployment review, choose a winner for all
   files in a group, then override individual files if needed.
 - Configuration files are only deployed when they do not exist yet. After that
-  they are yours: Moonpool never overwrites, checks, or removes them.
+  they are yours: Moonpool never replaces existing values or removes them.
+  With automatic merging enabled for a mod, deployment adds only missing
+  options and comments from verified defaults and keeps a backup. You can
+  also merge manually in **Mod settings**; the Library flags new defaults.
   Older linked configurations are converted to independent copies the next time
   a mod is deployed, enabled, or a deployed mod is disabled.
 - Moonpool detects common configuration extensions and names such as

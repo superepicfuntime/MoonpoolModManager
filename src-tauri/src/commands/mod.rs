@@ -421,6 +421,44 @@ pub fn mod_settings(
 }
 
 #[tauri::command(async)]
+pub fn preferred_mod_setting(
+    state: State<'_, CatalogState>,
+    mod_id: String,
+) -> Result<Option<String>, CommandError> {
+    with_catalog(&state, |catalog| catalog.preferred_mod_setting(mod_id))
+}
+
+#[tauri::command(async)]
+pub fn set_preferred_mod_setting(
+    state: State<'_, CatalogState>,
+    mod_id: String,
+    path: Option<String>,
+) -> Result<(), CommandError> {
+    with_catalog(&state, |catalog| {
+        catalog.set_preferred_mod_setting(mod_id, path)
+    })
+}
+
+#[tauri::command]
+pub fn auto_merge_mod_settings(
+    state: State<'_, CatalogState>,
+    mod_id: String,
+) -> Result<bool, CommandError> {
+    with_catalog(&state, |catalog| catalog.auto_merge_mod_settings(mod_id))
+}
+
+#[tauri::command]
+pub fn set_auto_merge_mod_settings(
+    state: State<'_, CatalogState>,
+    mod_id: String,
+    enabled: bool,
+) -> Result<(), CommandError> {
+    with_catalog(&state, |catalog| {
+        catalog.set_auto_merge_mod_settings(mod_id, enabled)
+    })
+}
+
+#[tauri::command(async)]
 pub fn save_mod_setting(
     state: State<'_, CatalogState>,
     save: ModSettingSave,

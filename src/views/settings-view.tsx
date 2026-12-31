@@ -45,6 +45,7 @@ type SettingsViewProps = {
   gameLaunch: GameLaunch | null
   onSaveGameLaunch: (settings: GameLaunchSettings) => Promise<void>
   onCatalogChange: () => void
+  onLibrary: (message?: string) => void
   onUpdateChecks: () => void
   revision?: number
   appUpdate: AppUpdateState
@@ -55,7 +56,7 @@ type SettingsViewProps = {
   section: { id: string; request: number } | null
 }
 
-export function SettingsView({ settings, onSave, folderError, onDismissFolderError, saving, loading, onOpenWizard, gameLaunch, onSaveGameLaunch, onCatalogChange, onUpdateChecks, revision = 0, appUpdate, profiles, onProfilesChange, onSwitchProfile, switching, section }: SettingsViewProps) {
+export function SettingsView({ settings, onSave, folderError, onDismissFolderError, saving, loading, onOpenWizard, gameLaunch, onSaveGameLaunch, onCatalogChange, onLibrary, onUpdateChecks, revision = 0, appUpdate, profiles, onProfilesChange, onSwitchProfile, switching, section }: SettingsViewProps) {
   const [stagingPath, setStagingPath] = useState(settings.stagingPath ?? "")
   const [gamePath, setGamePath] = useState(settings.gamePath ?? "")
   const [pickerError, setPickerError] = useState<string | null>(null)
@@ -308,6 +309,7 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
       else setPickerError(null)
       setConfigurationMessage(`Rolled back ${result.applied.length} mod(s).`)
       onCatalogChange(); onProfilesChange()
+      if (!result.failures.length && result.applied.length) onLibrary(`Rolled back ${result.applied.length} mod(s).`)
     } catch (error) { setPickerError(errorMessage(error)) } finally { setRollbackBusy(false) }
   }
 

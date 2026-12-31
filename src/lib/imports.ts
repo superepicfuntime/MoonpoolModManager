@@ -44,6 +44,7 @@ export type CatalogMod = {
   addedAt: string
   loader: boolean
   settingsAvailable?: boolean | null
+  newConfigDefaults?: boolean
 }
 
 export type FolderUpdate = { path: string; version?: string | null; changed: string[]; added: string[]; removed: string[]; suggestedVersion: string | null; error: string | null }

@@ -162,6 +162,78 @@ impl Catalog {
         Ok(results)
     }
 
+    pub fn preferred_mod_setting(&self, mod_id: String) -> Result<Option<String>, CoreError> {
+        paths::id(&mod_id)?;
+        let connection = self.connect()?;
+        connection
+            .query_row(
+                "SELECT value FROM settings WHERE key=?1",
+                [format!("mod_primary_config:{mod_id}")],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(CoreError::from)
+    }
+
+    pub fn set_preferred_mod_setting(
+        &self,
+        mod_id: String,
+        path: Option<String>,
+    ) -> Result<(), CoreError> {
+        paths::id(&mod_id)?;
+        let connection = self.connect()?;
+        if let Some(path) = &path {
+            paths::relative(path)?;
+            let mut versions =
+                connection.prepare("SELECT version FROM mod_versions WHERE mod_id=?1")?;
+            let versions = versions
+                .query_map([&mod_id], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut known = false;
+            for version in versions {
+                if config_file(&connection, &mod_id, &version, path).is_ok() {
+                    known = true;
+                    break;
+                }
+            }
+            if !known {
+                return Err(error("choose a configuration file belonging to this mod"));
+            }
+        }
+        if let Some(path) = path {
+            connection.execute("INSERT INTO settings (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![format!("mod_primary_config:{mod_id}"), path])?;
+        } else {
+            connection.execute(
+                "DELETE FROM settings WHERE key=?1",
+                [format!("mod_primary_config:{mod_id}")],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn auto_merge_mod_settings(&self, mod_id: String) -> Result<bool, CoreError> {
+        paths::id(&mod_id)?;
+        auto_merge(&self.connect()?, &mod_id)
+    }
+
+    pub fn set_auto_merge_mod_settings(
+        &self,
+        mod_id: String,
+        enabled: bool,
+    ) -> Result<(), CoreError> {
+        paths::id(&mod_id)?;
+        let connection = self.connect()?;
+        if enabled {
+            connection.execute("INSERT INTO settings (key,value) VALUES (?1,'true') ON CONFLICT(key) DO UPDATE SET value=excluded.value", [format!("mod_auto_merge:{mod_id}")])?;
+        } else {
+            connection.execute(
+                "DELETE FROM settings WHERE key=?1",
+                [format!("mod_auto_merge:{mod_id}")],
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn save_mod_setting(&self, save: ModSettingSave) -> Result<ModSettingFile, CoreError> {
         paths::id(&save.mod_id)?;
         paths::version(&save.version)?;
@@ -407,6 +479,101 @@ pub(super) fn settings_available(
             Ok(None)
         }
     }
+}
+
+pub(super) fn new_defaults(
+    connection: &Connection,
+    id: &str,
+    version: &str,
+) -> Result<bool, CoreError> {
+    let context = context(connection, id, version)?;
+    let Some(game) = &context.game else {
+        return Ok(false);
+    };
+    let files = config_files(connection, id, version)?;
+    for file in files {
+        if !config_merge::supported(&file.path) {
+            continue;
+        }
+        let Some((_, current)) = read_text(&safe_target(game, &file.destination)?)? else {
+            continue;
+        };
+        let default = if let Some(text) = staged_default(&context, &file)? {
+            Some(text)
+        } else {
+            let archive = archive_root(&context)?;
+            default_content(&context, &file, archive.as_ref().map(|dir| dir.path()))?
+        };
+        if let Some(default) = default
+            && config_merge::merge(&file.path, &current, &default)
+                .is_some_and(|merged| merged != current)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn auto_merge(connection: &Connection, id: &str) -> Result<bool, CoreError> {
+    let value: Option<String> = connection
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            [format!("mod_auto_merge:{id}")],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(value.as_deref() == Some("true"))
+}
+
+pub(super) fn merge_deployed(
+    connection: &Connection,
+    id: &str,
+    version: &str,
+) -> Result<Vec<String>, CoreError> {
+    if !auto_merge(connection, id)? {
+        return Ok(Vec::new());
+    }
+    let context = context(connection, id, version)?;
+    let Some(staging) = &context.staging else {
+        return Ok(Vec::new());
+    };
+    let mut merged_files = Vec::new();
+    for file in config_files(connection, id, version)? {
+        if !config_merge::supported(&file.path) {
+            continue;
+        }
+        let Some(game) = &context.game else { continue };
+        let target = safe_target(game, &file.destination)?;
+        let Some((hash, current)) = read_text(&target)? else {
+            continue;
+        };
+        let default = if let Some(text) = staged_default(&context, &file)? {
+            Some(text)
+        } else {
+            let archive = archive_root(&context)?;
+            default_content(&context, &file, archive.as_ref().map(|dir| dir.path()))?
+        };
+        let Some(default) = default else { continue };
+        let Some(merged) = config_merge::merge(&file.path, &current, &default) else {
+            continue;
+        };
+        if merged == current {
+            continue;
+        }
+        if read_text(&target)?
+            .as_ref()
+            .is_none_or(|(actual, _)| actual != &hash)
+        {
+            return Err(error(format!(
+                "{} changed before merging; retry deployment",
+                file.path
+            )));
+        }
+        backup(staging, id, version, &file.path, &target)?;
+        write_text(&target, &merged)?;
+        merged_files.push(file.path);
+    }
+    Ok(merged_files)
 }
 
 fn context(connection: &Connection, id: &str, version: &str) -> Result<Context, CoreError> {
@@ -780,7 +947,7 @@ fn merge_content(
 ) -> Result<(String, String), CoreError> {
     if !config_merge::supported(&file.path) {
         return Err(error(
-            "automatic merging supports INI/CFG text configurations only",
+            "automatic merging supports INI/CFG text and JSON configurations only",
         ));
     }
     let game = context
@@ -1197,6 +1364,121 @@ mod tests {
         assert_eq!(
             catalog.list_mods().unwrap()[0].settings_available,
             Some(true)
+        );
+    }
+
+    #[test]
+    fn primary_config_and_auto_merge_are_preserved_per_mod() {
+        let (root, catalog, _, game) = setup();
+        stage(&catalog, &root.path().join("source"));
+        assert!(
+            catalog
+                .set_preferred_mod_setting("sample".into(), Some("plugins/sample.asi".into()))
+                .is_err()
+        );
+        catalog
+            .set_preferred_mod_setting("sample".into(), Some("plugins/sample.ini".into()))
+            .unwrap();
+        assert_eq!(
+            catalog
+                .preferred_mod_setting("sample".into())
+                .unwrap()
+                .as_deref(),
+            Some("plugins/sample.ini")
+        );
+        assert!(!catalog.auto_merge_mod_settings("sample".into()).unwrap());
+        catalog
+            .set_auto_merge_mod_settings("sample".into(), true)
+            .unwrap();
+        assert!(catalog.auto_merge_mod_settings("sample".into()).unwrap());
+        deploy(&catalog);
+        fs::create_dir_all(game.join("plugins/sample")).unwrap();
+        fs::write(game.join("plugins/sample/generated.ini"), "generated").unwrap();
+        catalog
+            .set_preferred_mod_setting("sample".into(), Some("plugins/sample/generated.ini".into()))
+            .unwrap();
+        catalog
+            .set_preferred_mod_setting("sample".into(), None)
+            .unwrap();
+        assert!(
+            catalog
+                .preferred_mod_setting("sample".into())
+                .unwrap()
+                .is_none()
+        );
+        catalog
+            .set_auto_merge_mod_settings("sample".into(), false)
+            .unwrap();
+        assert!(!catalog.auto_merge_mod_settings("sample".into()).unwrap());
+        catalog
+            .set_auto_merge_mod_settings("sample".into(), true)
+            .unwrap();
+        catalog
+            .set_preferred_mod_setting("sample".into(), Some("plugins/sample.ini".into()))
+            .unwrap();
+        catalog
+            .edit_mod("sample".into(), "renamed".into(), "Sample".into())
+            .unwrap();
+        assert_eq!(
+            catalog
+                .preferred_mod_setting("renamed".into())
+                .unwrap()
+                .as_deref(),
+            Some("plugins/sample.ini")
+        );
+        assert!(catalog.auto_merge_mod_settings("renamed".into()).unwrap());
+    }
+
+    #[test]
+    fn opt_in_deployment_merges_missing_defaults_and_badges_pending_changes() {
+        let (root, catalog, staging, game) = setup();
+        let source = root.path().join("source");
+        stage(&catalog, &source);
+        deploy(&catalog);
+        fs::write(game.join("plugins/sample.ini"), "enabled=false\n").unwrap();
+        stage_version(
+            &catalog,
+            &source,
+            "2",
+            b"enabled=true\n; added comment\nnew=2\n",
+        );
+        assert!(catalog.list_mods().unwrap()[0].new_config_defaults);
+        catalog
+            .apply_deployment(ApplyRequest {
+                mod_id: "sample".into(),
+                version: "2".into(),
+                resolutions: vec![],
+            })
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(game.join("plugins/sample.ini")).unwrap(),
+            "enabled=false\n"
+        );
+        assert!(catalog.list_mods().unwrap()[0].new_config_defaults);
+        catalog
+            .set_auto_merge_mod_settings("sample".into(), true)
+            .unwrap();
+        catalog
+            .apply_deployment(ApplyRequest {
+                mod_id: "sample".into(),
+                version: "2".into(),
+                resolutions: vec![],
+            })
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(game.join("plugins/sample.ini")).unwrap(),
+            "enabled=false\n; added comment\nnew=2\n"
+        );
+        assert!(!catalog.list_mods().unwrap()[0].new_config_defaults);
+        assert_eq!(
+            fs::read_dir(staging.join(".modmanager/config-backups/sample/2/plugins/sample.ini"))
+                .unwrap()
+                .count(),
+            1
+        );
+        assert_eq!(
+            fs::read_to_string(staging.join("sample/2/payload/plugins/sample.ini")).unwrap(),
+            "enabled=true\n; added comment\nnew=2\n"
         );
     }
 

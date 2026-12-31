@@ -919,6 +919,16 @@ impl Catalog {
             } else {
                 "mod_disabled"
             };
+            if enabled {
+                let merged = super::mod_settings::merge_deployed(
+                    &transaction,
+                    &request.mod_id,
+                    &request.version,
+                )?;
+                if !merged.is_empty() {
+                    transaction.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES ((SELECT id FROM active_profile), ?1, 'mod_settings_merged', ?2)", params![request.mod_id, format!("Added new configuration defaults and comments: {}", merged.join(", "))])?;
+                }
+            }
             transaction.execute(
                 "INSERT INTO history (profile_id, mod_id, action, detail) VALUES ((SELECT id FROM active_profile), ?1, ?2, ?3)",
                 params![

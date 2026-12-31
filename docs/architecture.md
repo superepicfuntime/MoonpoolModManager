@@ -27,9 +27,13 @@ changing input behavior. Automatic update deployment reserves the mod through
 planning and applying so a manual action cannot race it.
 Configuration editing is text-only; syntax highlighting is independent of
 file mutations and preserves the original text.
-`core/config_merge.rs` performs additive INI/CFG merges by section and key.
+`core/config_merge.rs` performs additive INI/CFG merges by section and key and
+recursively adds missing JSON object keys without replacing existing values.
 Existing values and comments are never replaced; merge writes reuse the
 mod-settings backup and stale-hash checks.
+Per-mod primary file and automatic merge choices are stored in `settings`.
+Deployment calls the same additive merge only when opted in and records a
+backup and history entry; the Library checks verified defaults for a badge.
 Configuration backup paths retain each file's relative path and UUID; legacy
 UUID-plus-basename backups are listed only when the basename is unambiguous.
 `similar` provides line diffs for merge and backup previews without modifying files.

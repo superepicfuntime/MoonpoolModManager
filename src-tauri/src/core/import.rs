@@ -157,6 +157,8 @@ pub struct CatalogMod {
     pub loader: bool,
     #[serde(default)]
     pub settings_available: Option<bool>,
+    #[serde(default)]
+    pub new_config_defaults: bool,
 }
 
 #[derive(Default)]
@@ -979,6 +981,7 @@ impl Catalog {
                         paths::config_for(destination, file.config_override)
                     })
             })),
+            new_config_defaults: false,
         })
     }
 
@@ -1003,6 +1006,7 @@ impl Catalog {
                 source_url: row.get(7)?,
                 loader: row.get(8)?,
                 settings_available: None,
+                new_config_defaults: false,
             })
         })?;
         let mut mods = rows
@@ -1015,6 +1019,17 @@ impl Catalog {
                 &mod_item.version,
                 mod_item.status == "enabled",
             )?;
+            let deployed: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=(SELECT id FROM active_profile) AND v.mod_id=?1 AND d.status='enabled')", [&mod_item.id], |row| row.get(0))?;
+            if deployed && mod_item.settings_available == Some(true) {
+                match super::mod_settings::new_defaults(connection, &mod_item.id, &mod_item.version)
+                {
+                    Ok(value) => mod_item.new_config_defaults = value,
+                    Err(error) => log::warn!(
+                        "could not check configuration defaults for {}: {error}",
+                        mod_item.id
+                    ),
+                }
+            }
         }
         Ok(mods)
     }
