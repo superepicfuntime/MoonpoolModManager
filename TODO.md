@@ -17,6 +17,10 @@ See [CHANGELOG.md](CHANGELOG.md) for released and historical version notes.
 Keep recent unpublished work and roadmap-only items here; do not repeat
 released changelog entries.
 
+### 1.7.5
+
+- [x] Excluded VISE runtime data from mod configuration discovery and overrides.
+
 ### 1.7.4
 
 - [x] Returned to Library after successful adds and profile rollbacks; Library actions

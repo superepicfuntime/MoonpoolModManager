@@ -157,6 +157,18 @@ impl Catalog {
             for item in destinations {
                 paths::relative(&item.path)?;
                 if item.config_override == Some(Some(true))
+                    && (paths::vise_runtime_data(&item.path)
+                        || item
+                            .destination
+                            .as_deref()
+                            .is_some_and(paths::vise_runtime_data))
+                {
+                    return Err(invalid(format!(
+                        "{} is VISE runtime data, not a configuration file",
+                        item.path
+                    )));
+                }
+                if item.config_override == Some(Some(true))
                     && (paths::is_manifest(&item.path)
                         || item.destination.as_deref().is_some_and(paths::is_manifest))
                 {

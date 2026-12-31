@@ -248,15 +248,26 @@ pub fn is_manifest(path: &str) -> bool {
     is_metadata(path) || name == "vise-bundle.json" || name.starts_with("manifest.")
 }
 
+pub fn vise_runtime_data(path: &str) -> bool {
+    let lower = path.replace('\\', "/").to_ascii_lowercase();
+    let parts = lower.split('/').collect::<Vec<_>>();
+    matches!(
+        parts.as_slice(),
+        ["scripts", ".data", ..] | ["bin", "scripts", ".data", ..]
+    )
+}
+
 pub fn is_config(path: &str) -> bool {
     let lower = path.replace('\\', "/").to_ascii_lowercase();
     let parts = lower.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|part| {
-        matches!(
-            *part,
-            "profiles" | "locales" | "localization" | "translations" | "i18n"
-        )
-    }) || is_metadata(path)
+    if vise_runtime_data(path)
+        || parts.iter().any(|part| {
+            matches!(
+                *part,
+                "profiles" | "locales" | "localization" | "translations" | "i18n"
+            )
+        })
+        || is_metadata(path)
     {
         return false;
     }
@@ -308,7 +319,7 @@ pub fn is_config(path: &str) -> bool {
 }
 
 pub fn config_for(destination: &str, override_value: Option<bool>) -> bool {
-    override_value.unwrap_or_else(|| is_config(destination))
+    !vise_runtime_data(destination) && override_value.unwrap_or_else(|| is_config(destination))
 }
 
 #[cfg(test)]
@@ -357,7 +368,12 @@ mod tests {
         assert!(!is_config("plugins/vise-menu/locales/en.json"));
         assert!(!is_config("packages/foo/vise.mod.json"));
         assert!(!is_config("mods/scripts/foo/manifest.ini"));
+        assert!(!is_config("scripts/.data/sample/settings.json"));
+        assert!(!is_config("bin/scripts/.data/sample.ini"));
+        assert!(is_config("scripts/.data-other/sample.ini"));
+        assert!(is_config("plugins/.data/sample.ini"));
         assert!(config_for("plugins/data.bin", Some(true)));
+        assert!(!config_for("scripts/.data/sample.ini", Some(true)));
         assert!(!config_for("plugins/foo.ini", Some(false)));
         assert!(config_for("plugins/foo.ini", None));
     }

@@ -1000,16 +1000,19 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await mock({ picked: "D:\\mods\\new", inspectionFiles: [
         { path: "plugins/rv_config.txt", destination: "plugins/rv_config.txt", suggestedDestination: null, size: 10, sha256: "a", metadata: false, optional: false, autoExcluded: false, exclusionReason: null },
         { path: "plugins/data.bin", destination: "plugins/data.bin", suggestedDestination: null, size: 10, sha256: "b", metadata: false, optional: false, autoExcluded: false, exclusionReason: null },
+        { path: "scripts/.data/sample.ini", destination: "scripts/.data/sample.ini", suggestedDestination: null, size: 10, sha256: "c", metadata: false, optional: false, autoExcluded: false, exclusionReason: null },
       ] })
       await page.getByRole("button", { name: /Local folder/ }).click()
       await button("Choose folder").click()
       const auto = page.getByRole("checkbox", { name: "Configuration file: plugins/rv_config.txt" })
       const manual = page.getByRole("checkbox", { name: "Configuration file: plugins/data.bin" })
+      const runtime = page.getByRole("checkbox", { name: "Configuration file: scripts/.data/sample.ini" })
       check(await auto.isChecked(), "RV Life config is detected")
       check(!await manual.isChecked(), "arbitrary file is not automatically a config")
+      check(!await runtime.isChecked() && await runtime.isDisabled(), "VISE runtime data cannot be selected as configuration")
       await manual.check()
       await button("Stage mod").click()
-      equal((await calls("stage_import"))[0].request.destinations.map((item) => [item.path, item.configOverride]), [["plugins/rv_config.txt", null], ["plugins/data.bin", true]], "automatic and manual config decisions")
+      equal((await calls("stage_import"))[0].request.destinations.map((item) => [item.path, item.configOverride]), [["plugins/rv_config.txt", null], ["plugins/data.bin", true], ["scripts/.data/sample.ini", null]], "automatic and manual config decisions exclude VISE runtime data")
     },
     async "config overrides can be changed in the mod editor"() {
       await mock({ editDestinations: { base: { "1.0.0": [

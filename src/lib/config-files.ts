@@ -4,9 +4,14 @@ export function isManifest(path: string): boolean {
   return ["vmod.json", "mod.json", "vise.mod.json", "mods.json", "vise-bundle.json"].includes(name) || name.startsWith("manifest.")
 }
 
+export function isViseRuntimeData(path: string): boolean {
+  const parts = path.replace(/\\/g, "/").toLowerCase().split("/")
+  return (parts[0] === "scripts" && parts[1] === ".data") || (parts[0] === "bin" && parts[1] === "scripts" && parts[2] === ".data")
+}
+
 export function automaticConfig(path: string): boolean {
   const parts = path.replace(/\\/g, "/").toLowerCase().split("/")
-  if (isManifest(path) || parts.some((part) => ["profiles", "locales", "localization", "translations", "i18n"].includes(part))) return false
+  if (isViseRuntimeData(path) || isManifest(path) || parts.some((part) => ["profiles", "locales", "localization", "translations", "i18n"].includes(part))) return false
   const name = parts[parts.length - 1] ?? ""
   if ([".ini", ".cfg", ".conf", ".config", ".toml", ".yaml", ".yml"].some((extension) => name.endsWith(extension))) return true
   const named = ["config", "setting", "preference"].some((word) => name.includes(word))
@@ -17,5 +22,5 @@ export function automaticConfig(path: string): boolean {
 }
 
 export function configFile(path: string, override?: boolean | null): boolean {
-  return override ?? automaticConfig(path)
+  return !isViseRuntimeData(path) && (override ?? automaticConfig(path))
 }

@@ -64,7 +64,8 @@ also work. Navigating to a new view clears forward history.
 
 Use **Mod settings** in the Library to edit detected configuration files, choose
 the primary file, or opt into automatic new defaults. The Library flags new
-defaults when they are available.
+defaults when they are available. VISE runtime data under `scripts/.data/` is
+never linked as mod configuration.
 See [mod configuration](docs/settings.md#mod-configuration) for editing,
 verified defaults, and backups.
 
