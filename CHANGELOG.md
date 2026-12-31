@@ -1,11 +1,17 @@
 # Changelog
 
-Current work: [1.7.4](#174) · Latest published: [1.7.3](#173) ·
+Current work: [1.7.5](#175) · Latest published: [1.7.4](#174) ·
 [First release](#100)
 
-## 1.7.4
+## 1.7.5
 
 <!-- Release status: Unreleased; current working version. -->
+
+- Exclude VISE-generated `scripts/.data/` files from mod configuration discovery and manual
+  configuration overrides, including `bin/scripts/.data/` layouts. Matching mod IDs no longer
+  cause runtime data to appear in Mod settings.
+
+## 1.7.4
 
 - Return to Library after successful imports and profile rollbacks while preserving success feedback.
 - Choose a primary configuration file to open in Mod settings.

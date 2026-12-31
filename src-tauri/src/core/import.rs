@@ -787,6 +787,17 @@ impl Catalog {
             let exclusion_override = destination.is_some() && file.auto_excluded;
             let explicit_exclusion = entry.is_some_and(|entry| entry.exclude);
             if entry.is_some_and(|entry| entry.config_override == Some(true))
+                && (paths::vise_runtime_data(&file.path)
+                    || destination
+                        .as_ref()
+                        .is_some_and(|path| paths::vise_runtime_data(&path.to_string_lossy())))
+            {
+                return Err(invalid(format!(
+                    "{} is VISE runtime data, not a configuration file",
+                    file.path
+                )));
+            }
+            if entry.is_some_and(|entry| entry.config_override == Some(true))
                 && (paths::is_manifest(&file.path)
                     || destination
                         .as_ref()

@@ -26,7 +26,8 @@ default can be restored from a verified archive or staged copy; Moonpool asks
 before replacing an existing game file and keeps a backup in staging. Common
 configuration files are detected automatically; **Edit** can mark other files as
 configuration. Newly generated game configuration is recognized when its name
-or containing folder matches the mod ID. UTF-8 text up to 1 MB is supported.
+or containing folder matches the mod ID. VISE runtime data under
+`scripts/.data/` is never linked as mod configuration. UTF-8 text up to 1 MB is supported.
 Syntax colors cover INI/CFG, JSON, TOML, YAML, and XML; unknown text stays plain.
 Configuration editing is text-only, with syntax highlighting where supported.
 The Library keeps **Mod settings** visible but disabled when no configuration

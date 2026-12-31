@@ -720,6 +720,9 @@ fn scan_generated(
             .map_err(|_| error("generated configuration is outside the game folder"))?
             .to_string_lossy()
             .replace('\\', "/");
+        if paths::vise_runtime_data(&relative) {
+            continue;
+        }
         if metadata.is_dir() {
             if depth < 2 {
                 scan_generated(&entry.path(), game, id, claimed, files, depth + 1)?;
@@ -1359,11 +1362,63 @@ mod tests {
             Some(false)
         );
         deploy(&catalog);
+        fs::create_dir_all(game.join("scripts/.data/sample")).unwrap();
+        fs::write(game.join("scripts/.data/sample/settings.json"), "{}").unwrap();
+        assert_eq!(
+            catalog.list_mods().unwrap()[0].settings_available,
+            Some(false)
+        );
         fs::create_dir_all(game.join("plugins/sample")).unwrap();
         fs::write(game.join("plugins/sample/generated.ini"), "generated").unwrap();
         assert_eq!(
             catalog.list_mods().unwrap()[0].settings_available,
             Some(true)
+        );
+    }
+
+    #[test]
+    fn vise_runtime_data_is_never_linked_as_generated_configuration() {
+        let (root, catalog, _, game) = setup();
+        stage(&catalog, &root.path().join("source"));
+        deploy(&catalog);
+        for directory in ["scripts/.data/sample", "bin/scripts/.data/sample"] {
+            fs::create_dir_all(game.join(directory)).unwrap();
+            fs::write(game.join(directory).join("settings.json"), "{}").unwrap();
+            fs::write(game.join(directory).join("sample.ini"), "runtime").unwrap();
+        }
+        fs::create_dir_all(game.join("scripts/.data-other")).unwrap();
+        fs::write(game.join("scripts/.data-other/sample.ini"), "allowed").unwrap();
+        let files = catalog.mod_settings("sample".into(), "1".into()).unwrap();
+        assert_eq!(files.len(), 2);
+        assert!(
+            files
+                .iter()
+                .any(|file| file.path == "scripts/.data-other/sample.ini")
+        );
+        for path in [
+            "scripts/.data/sample/settings.json",
+            "bin/scripts/.data/sample/sample.ini",
+        ] {
+            assert!(
+                catalog
+                    .set_preferred_mod_setting("sample".into(), Some(path.into()))
+                    .is_err()
+            );
+            assert!(
+                catalog
+                    .save_mod_setting(ModSettingSave {
+                        mod_id: "sample".into(),
+                        version: "1".into(),
+                        path: path.into(),
+                        content: "bad".into(),
+                        expected_hash: None
+                    })
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(game.join("scripts/.data/sample/settings.json")).unwrap(),
+            "{}"
         );
     }
 

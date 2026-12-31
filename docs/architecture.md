@@ -22,6 +22,8 @@ It reads deployed copies without modifying immutable staging, verifies archive
 or staged defaults against stored hashes, and saves explicit text changes with
 backups and hash conflict detection. Generated game configuration is linked only
 when its filename or parent matches the mod ID and no other mod claims it.
+`paths::vise_runtime_data` excludes `scripts/.data/` and `bin/scripts/.data/`
+from generated discovery and explicit configuration overrides.
 The native configuration text editor overlays lightweight syntax colors without
 changing input behavior. Automatic update deployment reserves the mod through
 planning and applying so a manual action cannot race it.
