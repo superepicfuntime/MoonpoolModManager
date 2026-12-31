@@ -806,6 +806,20 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await dialog().getByRole("heading", { name: "Update: Active Mod" }).waitFor()
       check(await button("Download & Review", dialog()).isVisible(), "release and asset selection remain accessible")
     },
+    async "Library release review imports a manually downloaded update under its existing ID"() {
+      await library()
+      await mock({ picked: "D:\\mods\\download.zip", inspectionIdentity: { id: "different-id", name: "Different Name" }, editDependencies: { active: { "1.0.0": [{ id: "base", range: null }] } } })
+      await button("Edit", row("Active Mod")).click()
+      await button("Review releases", dialog()).click()
+      await button("Import downloaded file", dialog()).click()
+      await seen("Updating existing Library mod: Active Mod.")
+      equal(await page.getByRole("textbox", { name: "Mod ID", exact: true }).inputValue(), "active", "explicit update context wins over archive ID")
+      equal(await page.getByLabel("Dependency 1 mod ID").inputValue(), "base", "existing dependency is preserved")
+      await button("Stage mod").click()
+      await seen("Deployed Active Mod 1.1.0.")
+      equal((await calls("stage_import"))[0].request.id, "active", "manual update is staged under the existing ID")
+      equal((await calls("stage_import"))[0].request.dependencies, [{ id: "base", range: null }], "manual update retains dependencies")
+    },
     async "a second deployment for the same mod is blocked while automatic deployment is active"() {
       await library()
       await mock({ delays: { apply_deployment: 900 } })
@@ -962,6 +976,24 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Stage mod").click()
       equal((await calls("stage_import"))[0].request.sourceUrl, "https://example.com/mod", "manual URL saved atomically")
       await row("New Mod").getByRole("link").waitFor()
+    },
+    async "manual downloads from a checked source reuse Library identity and dependencies"() {
+      const source = "https://vise.website/mod/example"
+      await mock({ mods: [{ id: "custom-id", name: "Existing Mod", version: "1.0.0", source: "archive", status: "staged", repository: null, sourceUrl: source, addedAt: "2026-01-01", loader: false }], repositoryRelease: { tag: "2.0.0", name: "Release", url: source, assets: [] }, picked: "D:\\mods\\download.zip", inspectionIdentity: { id: "different-archive-id", name: "Different Archive Name" }, editDependencies: { "custom-id": { "1.0.0": [{ id: "base", range: ">=1.0.0" }] } } })
+      await button("Add Mod", page.getByRole("navigation")).click()
+      await page.getByRole("textbox", { name: "Git repository or mod page URL" }).fill(source)
+      await button("Check stable release").click()
+      await button("Import downloaded file").click()
+      await seen("Updating existing Library mod: Existing Mod.")
+      equal(await page.getByRole("textbox", { name: "Mod ID", exact: true }).inputValue(), "custom-id", "checked source reuses the existing ID")
+      equal(await page.getByRole("textbox", { name: "Version", exact: true }).inputValue(), "2.0.0", "checked version is used")
+      equal(await page.getByLabel("Dependency 1 mod ID").inputValue(), "base", "previous dependencies are reused")
+      await button("Stage mod").click()
+      await seen("Mod Library")
+      equal((await calls("stage_import"))[0].request.id, "custom-id", "stages under existing ID")
+      equal((await calls("stage_import"))[0].request.dependencies, [{ id: "base", range: ">=1.0.0" }], "dependencies stay attached")
+      equal((await calls("set_repository")).length, 0, "website is not linked as a Git repository")
+      equal(await row("Existing Mod").count(), 1, "no duplicate Library row")
     },
     async "third-party mod safety notice is visible without blocking import"() {
       await button("Add Mod", page.getByRole("navigation")).click()

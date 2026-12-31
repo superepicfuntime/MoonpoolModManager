@@ -657,6 +657,9 @@ fn page_git(html: &str) -> Option<String> {
 
 fn liberty_filename_version(filename: &str) -> Option<String> {
     let stem = std::path::Path::new(filename).file_stem()?.to_str()?;
+    if let Some((_, version)) = super::paths::hyphenated_filename_version(stem) {
+        return Some(version);
+    }
     let pattern =
         Regex::new(r"(?i)(?:^|[-_])v?(\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?)(?:[-_.]|$)")
             .ok()?;
@@ -956,6 +959,10 @@ mod tests {
         assert_eq!(
             liberty_filename_version("example_1.2.3.zip"),
             Some("1.2.3".into())
+        );
+        assert_eq!(
+            liberty_filename_version("example-0-1-2_1797788365.zip"),
+            Some("0.1.2".into())
         );
         assert_eq!(
             liberty_filename_version("fair-races_1797788365_502038.zip"),

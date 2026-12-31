@@ -688,7 +688,7 @@ impl Catalog {
         fs::remove_dir_all(root).map_err(|error| import_io(error, "discard the import"))
     }
 
-    pub fn stage_import(&self, request: StageRequest) -> Result<CatalogMod, CoreError> {
+    pub fn stage_import(&self, mut request: StageRequest) -> Result<CatalogMod, CoreError> {
         let _critical = self.begin_critical_operation()?;
         let staging = self.staging()?;
         let root = self.import_root(&request.token)?;
@@ -702,6 +702,16 @@ impl Catalog {
             return Err(invalid("that mod ID is reserved for manager folders"));
         }
         let mut connection = self.connect()?;
+        if let Some(id) = connection
+            .query_row(
+                "SELECT id FROM mods WHERE id=?1 COLLATE NOCASE",
+                [&request.id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            request.id = id;
+        }
         let loader_id = loader_id(&connection)?;
         let source_url = manual_source_url(request.source_url.clone())?;
         let previous_url = connection
@@ -976,13 +986,18 @@ impl Catalog {
         let loader = inspection.loader
             || request.id == "vise"
             || loader_id.as_deref() == Some(request.id.as_str());
+        let repository = connection.query_row(
+            "SELECT repository FROM mods WHERE id=?1",
+            [&request.id],
+            |row| row.get::<_, Option<String>>(0),
+        )?;
         Ok(CatalogMod {
             id: request.id,
             name: request.name,
             version: request.version,
             source: source_name(inspection.source).into(),
             status: "staged".into(),
-            repository: None,
+            repository,
             source_url: saved_url,
             added_at,
             loader,
@@ -1773,16 +1788,32 @@ fn infer_identity(name: &str, folder: bool) -> Identity {
         regex::Regex::new(r"(?i)(?:^|[-_ ])v?(\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?|\d+)$")
             .ok();
     let capture = pattern.as_ref().and_then(|pattern| pattern.captures(stem));
-    let version = capture
+    let conventional_version = capture
         .as_ref()
         .and_then(|capture| capture.get(1))
         .map(|value| paths::without_package_suffix(value.as_str()).to_owned());
-    let base = capture
+    let hyphenated =
+        paths::hyphenated_filename_version(stem).filter(|(range, _)| range.end == stem.len());
+    let version = hyphenated
         .as_ref()
-        .and_then(|capture| capture.get(0))
-        .map(|value| stem[..value.start()].trim_end_matches(['-', '_', ' ']))
-        .filter(|base| !base.is_empty())
-        .unwrap_or(stem);
+        .map(|(_, version)| version.clone())
+        .or(conventional_version);
+    let base = if hyphenated.is_some()
+        && capture.as_ref().is_none_or(|capture| {
+            capture
+                .get(1)
+                .is_none_or(|value| !value.as_str().contains('.'))
+        }) {
+        hyphenated.as_ref().map(|(range, _)| range.clone())
+    } else {
+        capture
+            .as_ref()
+            .and_then(|capture| capture.get(0))
+            .map(|value| value.range())
+    }
+    .map(|range| stem[..range.start].trim_end_matches(['-', '_', ' ']))
+    .filter(|base| !base.is_empty())
+    .unwrap_or(stem);
     let mut words = String::new();
     let chars = base.chars().collect::<Vec<_>>();
     for (index, character) in chars.iter().enumerate() {
@@ -3152,6 +3183,107 @@ mod tests {
         request.destinations[0].exclude = true;
         catalog.stage_import(request).unwrap();
         assert_eq!(catalog.list_mods().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn infers_hyphenated_archive_versions_without_losing_plus_names() {
+        for (filename, id, name, version) in [
+            (
+                "Adrenaline-Plus-0-1-2.zip",
+                "adrenaline-plus",
+                "Adrenaline Plus",
+                "0.1.2",
+            ),
+            ("Trunk-Plus-0-1-1.zip", "trunk-plus", "Trunk Plus", "0.1.1"),
+            (
+                "Zombix-Plus-0-1-2.zip",
+                "zombix-plus",
+                "Zombix Plus",
+                "0.1.2",
+            ),
+            ("Example-v1_2_3-VISE.zip", "example", "Example", "1.2.3"),
+            ("Example-1-2-3-rc2.zip", "example", "Example", "1.2.3-rc2"),
+            (
+                "Example-1-2-3-windows-x64.zip",
+                "example",
+                "Example",
+                "1.2.3",
+            ),
+        ] {
+            let identity = infer_identity(filename, false);
+            assert_eq!(identity.id.as_deref(), Some(id), "{filename}");
+            assert_eq!(identity.name.as_deref(), Some(name), "{filename}");
+            assert_eq!(identity.version.as_deref(), Some(version), "{filename}");
+        }
+        let (root, catalog, _, _) = setup();
+        for (filename, id, name, version) in [
+            (
+                "Adrenaline-Plus-0-1-2.zip",
+                "adrenaline-plus",
+                "Adrenaline Plus",
+                "0.1.2",
+            ),
+            ("Trunk-Plus-0-1-1.zip", "trunk-plus", "Trunk Plus", "0.1.1"),
+            (
+                "Zombix-Plus-0-1-2.zip",
+                "zombix-plus",
+                "Zombix Plus",
+                "0.1.2",
+            ),
+        ] {
+            let source = root.path().join(filename);
+            archive(&source, &[("plugins/sample.asi", b"mod")]);
+            let inspection = catalog
+                .inspect_import(source.to_string_lossy().into(), SourceKind::Archive)
+                .unwrap();
+            assert_eq!(inspection.id.as_deref(), Some(id));
+            assert_eq!(inspection.name.as_deref(), Some(name));
+            assert_eq!(inspection.version.as_deref(), Some(version));
+        }
+    }
+
+    #[test]
+    fn manual_case_variant_reuses_mod_and_dependency_tracking() {
+        let (root, catalog, _, _) = setup();
+        for (filename, version) in [("first.zip", "1"), ("second.zip", "2")] {
+            let source = root.path().join(filename);
+            archive(&source, &[("plugins/sample.asi", b"mod")]);
+            let inspection = catalog
+                .inspect_import(source.to_string_lossy().into(), SourceKind::Archive)
+                .unwrap();
+            let mut request = request(
+                &inspection,
+                if version == "1" { "sample" } else { "SAMPLE" },
+                "Sample",
+                version,
+            );
+            if version == "2" {
+                request.dependencies = vec![crate::core::dependencies::Dependency {
+                    id: "BASE".into(),
+                    range: None,
+                }];
+            }
+            let staged = catalog.stage_import(request).unwrap();
+            assert_eq!(staged.id, "sample");
+        }
+        assert_eq!(catalog.list_mods().unwrap().len(), 1);
+        assert_eq!(
+            catalog.dependencies("sample".into(), "2".into()).unwrap()[0].id,
+            "BASE"
+        );
+        assert!(catalog.dependency_issues().unwrap().contains_key("sample"));
+        let base = root.path().join("base.zip");
+        archive(&base, &[("plugins/base.asi", b"base")]);
+        let inspection = catalog
+            .inspect_import(base.to_string_lossy().into(), SourceKind::Archive)
+            .unwrap();
+        catalog
+            .stage_import(request(&inspection, "base", "Base", "1"))
+            .unwrap();
+        assert_eq!(
+            catalog.dependency_issues().unwrap()["sample"][0].status,
+            "unavailable"
+        );
     }
 
     #[test]

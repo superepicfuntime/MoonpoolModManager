@@ -45,6 +45,7 @@
     editExclusions: {},
     versionLists: {},
     inspectionMetadata: null,
+    inspectionIdentity: null,
     inspectionVersion: "2.0.0",
     loaderVersion: "2.0.0",
     folders: { folder: { path: "D:\\mods\\folder", version: "1.0.0", changed: ["folder.asi"], added: [], removed: [], suggestedVersion: "1.0.0-1", error: null } },
@@ -147,7 +148,7 @@
     preview_mod_setting_backup: () => ({ lines: [{ kind: "removed", text: "enabled=false", oldLine: 1, newLine: null }, { kind: "added", text: "enabled=true", oldLine: null, newLine: 1 }], additions: 1, removals: 1 }),
     restore_mod_setting_backup: ({ request }) => { const item = state.modSettings[request.modId].find((item) => item.path === request.path); if (!request.confirm) throw { code: "mock", message: "confirmation required" }; return Object.assign(item, { content: "enabled=true", hash: "restored", exists: true }) },
     save_mod_edit: ({ edit }) => { Object.assign(find(edit.modId), { id: edit.id, name: edit.name, repository: edit.repository, sourceUrl: edit.sourceUrl }) },
-    inspect_import: ({ path, source }) => ({ token: "token", source, originalName: path.split("\\").pop(), sourcePath: path, id: "new-mod", name: "New Mod", version: state.inspectionVersion, loader: false, dependencies: [], metadata: state.inspectionMetadata, files: state.inspectionFiles ?? [
+    inspect_import: ({ path, source }) => ({ token: "token", source, originalName: path.split("\\").pop(), sourcePath: path, id: state.inspectionIdentity?.id ?? "new-mod", name: state.inspectionIdentity?.name ?? "New Mod", version: state.inspectionVersion, loader: false, dependencies: [], metadata: state.inspectionMetadata, files: state.inspectionFiles ?? [
       { path: "plugins/new.asi", destination: "plugins/new.asi", suggestedDestination: null, size: 10, sha256: "a", metadata: false, optional: false, autoExcluded: false, exclusionReason: null },
       { path: "docs/readme.txt", destination: null, suggestedDestination: null, size: 5, sha256: "b", metadata: false, optional: true, autoExcluded: true, automatic: true, exclusionReason: "documentation" },
     ] }),

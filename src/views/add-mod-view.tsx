@@ -41,6 +41,7 @@ import { parseExclusions } from "@/lib/exclusions"
 import { modSafetyNotice } from "@/lib/mod-safety"
 import { deployUpdatedMod, updateDeploymentMessage } from "@/lib/update-deployment"
 import { isModDeploying, subscribeModDeployments } from "@/lib/deployment"
+import { manualImportMod } from "@/lib/manual-import"
 
 type SourceId = SourceKind | "github"
 
@@ -120,6 +121,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
   const [pendingFailed, setPendingFailed] = useState(false)
   const [retry, setRetry] = useState(0)
   const [updatingModId, setUpdatingModId] = useState<string | null>(null)
+  const [checkedSource, setCheckedSource] = useState<{ url: string; repository: string | null } | null>(null)
   const idConflict = modIdConflict(id, knownMods, updatingModId ?? undefined)
 
   useEffect(() => {
@@ -157,6 +159,47 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
     if (!mod) return undefined
     const data = await getModEditData(mod.id)
     return { dependencies: data.dependencies[mod.version] ?? [], exclusions: data.exclusions, destinations: data.destinations[mod.version] ?? [] }
+  }
+
+  async function reviewImport(result: Inspection, source?: { url: string; repository: string | null } | null) {
+    const mods = await listMods()
+    setKnownMods(mods)
+    const existing = manualImportMod(result, mods, source ?? undefined)
+    inspectionToken.current = result.token
+    setInspection(result)
+    setUpdatingModId(existing?.id ?? null)
+    setId(existing?.id ?? result.id ?? "")
+    setName(existing?.name ?? result.name ?? "")
+    setVersion(importVersion(result.version, source ? release?.tag ?? linkedVersion : null))
+    await applyDecisions(result, existing?.id ?? result.id)
+    return existing
+  }
+
+  async function useExisting(mod: CatalogMod) {
+    if (!inspection) return
+    setUpdatingModId(mod.id); setId(mod.id); setName(mod.name)
+    await applyDecisions(inspection, mod.id)
+  }
+
+  async function pickManual() {
+    setSource("archive")
+    setBusy(true)
+    try {
+      const selection = await open({ title: "Choose downloaded mod archive", multiple: false, filters: [{ name: "Mod archives", extensions: ["zip", "vmod", "7z", "rar"] }] })
+      if (typeof selection !== "string") return
+      const result = await inspectImport(selection, "archive")
+      const existing = await reviewImport(result, checkedSource)
+      if (checkedSource) applyCheckedSource(existing)
+      setError(null); setExcludedDirs({})
+    } catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
+  }
+
+  function applyCheckedSource(existing?: CatalogMod) {
+    if (!checkedSource) return
+    const git = checkedSource.repository ?? (isWebSource(checkedSource.url) ? null : checkedSource.url)
+    setLinkedRepository(git)
+    setLinkedVersion(release?.tag ?? null)
+    if (isWebSource(checkedSource.url) && !git) setManualLink(existing?.sourceUrl ?? checkedSource.url)
   }
 
   useEffect(() => () => {
@@ -200,9 +243,9 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       if (pendingImport.source) setSource(pendingImport.source)
       await applyDecisions(result, pendingImport.modId ?? result.id)
       setExcludedDirs({})
-      setLinkedRepository(pendingImport.repository || null)
+      setLinkedRepository(pendingImport.repository && !isWebSource(pendingImport.repository) ? pendingImport.repository : null)
       setLinkedVersion(pendingImport.source === "folder" ? null : pendingImport.version)
-      setManualLink(pendingImport.sourceUrl ?? "")
+      setManualLink(pendingImport.sourceUrl ?? (isWebSource(pendingImport.repository) ? pendingImport.repository : ""))
       // Consuming the import deactivates this effect, so the finally below would skip this.
       setBusy(false)
       setError(null)
@@ -223,6 +266,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
         const result = await checkRepository(cleaned)
         if (request !== repositoryRequest.current) return
         setRelease(result)
+        setCheckedSource(result ? { url: cleaned, repository: result.repository ?? null } : null)
         if (!result) setError("No stable release found, or the repository is unavailable.")
         else setError(null)
         return
@@ -236,13 +280,8 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       if (typeof selection !== "string") return
       setBusy(true)
       const result = await inspectImport(selection, source)
-      inspectionToken.current = result.token
-      setInspection(result)
-      setUpdatingModId(null)
-      setId(result.id ?? "")
-      setName(result.name ?? "")
-      setVersion(result.version ?? "")
-      await applyDecisions(result, result.id)
+      const existing = await reviewImport(result, checkedSource)
+      if (checkedSource) applyCheckedSource(existing)
       setError(null)
       setExcludedDirs({})
     } catch (error) {
@@ -259,17 +298,13 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
         const input = cleanRepositoryInput(repository)
         const path = await downloadGithub(release?.repository ?? input, asset.id, asset.name)
         const result = await inspectImport(path, releaseAssetSource(asset.name))
-        inspectionToken.current = result.token
-        setInspection(result)
-        setUpdatingModId(null)
-        setId(result.id ?? "")
-        setName(result.name ?? "")
+        const existing = await reviewImport(result, { url: input, repository: release?.repository ?? null })
         setVersion(importVersion(result.version, release?.tag))
-        await applyDecisions(result, result.id)
         setError(null)
         setLinkedRepository(release?.repository ?? (isWebSource(input) ? null : input))
         if (isWebSource(input) && !release?.repository) setManualLink(input)
         setLinkedVersion(release?.tag ?? null)
+        if (existing && isWebSource(input) && !release?.repository) setManualLink(existing.sourceUrl ?? input)
       } catch (error) {
         setError(errorMessage(error))
       } finally { setBusy(false) }
@@ -290,6 +325,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       setLinkedRepository(null)
       setLinkedVersion(null)
       setManualLink("")
+      setCheckedSource(null)
       setDependencyText("")
       setModExclusions(null)
       setMetadataChangesList([])
@@ -320,7 +356,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       inspectionToken.current = null
       if (selectedAsset.current) rememberReleaseAsset(result.id, selectedAsset.current)
       selectedAsset.current = null
-      const previous = updatingModId ? knownMods.find((mod) => mod.id === updatingModId) : undefined
+      const previous = updatingModId && updatingModId.toLowerCase() === id.trim().toLowerCase() ? knownMods.find((mod) => mod.id === updatingModId) : undefined
       const automatic = previous?.status === "enabled"
       setSuccess({ mod: result, state: automatic ? "deploying" : "staged" })
       setInspection(null)
@@ -432,7 +468,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
             })}
           </div>
 
-          {source === "github" && <div className="mt-5 space-y-4"><label className="block space-y-1 text-xs"><span>Git repository or mod page URL</span><Input value={repository} onChange={(event) => { repositoryRequest.current++; setRepositoryValue(event.target.value); setRelease(null) }} placeholder="owner/repo or https://vise.website/mod/example" /></label>{release && <GithubRelease key={release.url} release={release} busy={busy} onDownload={(asset, explicit) => void download(asset, explicit)} />}</div>}
+          {source === "github" && <div className="mt-5 space-y-4"><label className="block space-y-1 text-xs"><span>Git repository or mod page URL</span><Input value={repository} onChange={(event) => { repositoryRequest.current++; setRepositoryValue(event.target.value); setRelease(null); setCheckedSource(null) }} placeholder="owner/repo or https://vise.website/mod/example" /></label>{release && <GithubRelease key={release.url} release={release} busy={busy} onDownload={(asset, explicit) => void download(asset, explicit)} onManual={() => void pickManual()} />}</div>}
 
           {(source !== "github" || !release) && <div className="mt-6 flex items-start gap-3 rounded-xl border border-sky-300/10 bg-sky-300/[0.035] p-4">
             <Info className="mt-0.5 size-4 shrink-0 text-sky-200" />
@@ -464,11 +500,12 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
         </CardHeader>
         <CardContent className="space-y-5">
           <div className="grid gap-3 md:grid-cols-3">
-            <label className="space-y-1 text-xs"><span>Mod ID</span><Input value={id} onChange={(event) => setId(event.target.value)} placeholder="example-mod" /></label>
+            <label className="space-y-1 text-xs"><span>Mod ID</span><Input value={id} onChange={(event) => { setId(event.target.value); if (updatingModId && event.target.value.trim().toLowerCase() !== updatingModId.toLowerCase()) setUpdatingModId(null) }} placeholder="example-mod" /></label>
             <label className="space-y-1 text-xs"><span>Display name</span><Input value={name} onChange={(event) => setName(event.target.value)} placeholder="Example Mod" /></label>
             <label className="space-y-1 text-xs"><span>Version</span><Input value={version} onChange={(event) => setVersion(event.target.value)} placeholder="1.0.0" /></label>
           </div>
-          {idConflict && <p role="status" className="text-xs text-amber-100">A mod with this ID already exists: {idConflict.name}. Use a different ID for a new mod, or stage a new version for the existing mod.</p>}
+          {idConflict && <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-amber-100"><p>A mod with this ID already exists: {idConflict.name}. Use a different ID for a new mod, or stage a new version for the existing mod.</p><Button size="xs" variant="outline" onClick={() => void useExisting(idConflict)}>Use existing mod</Button></div>}
+          {updatingModId && <p role="status" className="text-xs text-theme-accent-soft">Updating existing Library mod: {name}. Its earlier file decisions and dependencies are reused.</p>}
           {inspection.source !== "folder" && !linkedRepository && <label className="block space-y-1 text-xs"><span>Manual source URL (optional)</span><Input aria-label="Manual source URL" value={manualLink} onChange={(event) => setManualLink(event.target.value)} placeholder="https://example.com/mod-page" /><span className="text-muted-foreground">A link to the mod page. Supported mod websites can also be checked for updates.</span></label>}
           {inspection.source === "folder" && inspection.id === null && inspection.name === null && <p className="text-xs text-theme-accent-soft">This folder has no reliable mod identity. Enter a mod ID and display name before staging.</p>}
           {metadataChangesList.length > 0 && <p role="status" className="text-xs text-theme-accent-soft">Metadata changed: {metadataChangesList.join(", ")}. Review before staging.</p>}

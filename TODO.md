@@ -17,6 +17,12 @@ See [CHANGELOG.md](CHANGELOG.md) for released and historical version notes.
 Keep recent unpublished work and roadmap-only items here; do not repeat
 released changelog entries.
 
+### 1.7.6
+
+- [x] Integrated manually downloaded checked mods with existing Library entries and dependencies,
+  including case-insensitive IDs and unique display-name matching to avoid duplicates.
+- [x] Parses hyphenated versions and preserves names and IDs for "Adrenaline-Plus-0-1-2.zip", "Trunk-Plus-0-1-1.zip", and "Zombix-Plus-0-1-2.zip".
+
 ### 1.7.5
 
 - [x] Excluded VISE runtime data from mod configuration discovery and overrides.

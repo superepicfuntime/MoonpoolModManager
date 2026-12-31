@@ -10,6 +10,24 @@ pub fn without_package_suffix(value: &str) -> &str {
         .unwrap_or(value)
 }
 
+pub(super) fn hyphenated_filename_version(stem: &str) -> Option<(std::ops::Range<usize>, String)> {
+    let pattern = regex::Regex::new(
+        r"(?i)(?:^|[-_ ])v?(\d{1,3})[-_](\d{1,3})[-_](\d{1,3})([-+][a-z][0-9a-z.-]*)?(?:$|[-_.])",
+    )
+    .ok()?;
+    let capture = pattern.captures(stem)?;
+    let end = capture.get(4).or_else(|| capture.get(3))?.end();
+    let suffix = capture.get(4).map_or("", |value| value.as_str());
+    let version = format!(
+        "{}.{}.{}{}",
+        &capture[1],
+        &capture[2],
+        &capture[3],
+        without_package_suffix(suffix)
+    );
+    Some((capture.get(0)?.start()..end, version))
+}
+
 pub(super) fn mod_name_key(value: &str) -> String {
     value
         .chars()

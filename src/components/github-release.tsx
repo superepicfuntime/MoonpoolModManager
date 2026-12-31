@@ -9,9 +9,10 @@ type GithubReleaseProps = {
   busy: boolean
   preferred?: ReleaseAsset
   onDownload: (asset: ReleaseAsset, explicit?: boolean) => void
+  onManual?: () => void
 }
 
-export function GithubRelease({ release, busy, preferred, onDownload }: GithubReleaseProps) {
+export function GithubRelease({ release, busy, preferred, onDownload, onManual }: GithubReleaseProps) {
   const supported = release.assets.filter((asset) => asset.supported)
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const selected = preferredReleaseAsset(supported, selectedId) ?? preferred
@@ -25,6 +26,6 @@ export function GithubRelease({ release, busy, preferred, onDownload }: GithubRe
       <span className="shrink-0 text-xs text-theme-accent-soft">{selected?.id === asset.id ? "Selected" : "Select"}</span>
     </button>)}
     {website && supported.length === 1 && <p className="text-xs text-muted-foreground">{supported[0].name}{supported[0].size > 0 ? ` · ${supported[0].size.toLocaleString()} bytes` : ""}</p>}
-    {supported.length > 0 && <div className="flex justify-end"><Button size="sm" variant="outline" disabled={busy || !selected} onClick={() => { if (selected) onDownload(selected, selectedId === selected.id) }}>Download & Review</Button></div>}
+    {(supported.length > 0 || onManual) && <div className="flex flex-wrap justify-end gap-2">{supported.length > 0 && <Button size="sm" variant="outline" disabled={busy || !selected} onClick={() => { if (selected) onDownload(selected, selectedId === selected.id) }}>Download & Review</Button>}{onManual && <Button size="sm" variant="outline" disabled={busy} onClick={onManual}>Import downloaded file</Button>}</div>}
   </div>
 }
