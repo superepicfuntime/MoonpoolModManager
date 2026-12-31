@@ -165,6 +165,7 @@ impl Catalog {
     pub fn save_mod_setting(&self, save: ModSettingSave) -> Result<ModSettingFile, CoreError> {
         paths::id(&save.mod_id)?;
         paths::version(&save.version)?;
+        let _critical = self.begin_critical_operation()?;
         let connection = self.connect()?;
         let context = context(&connection, &save.mod_id, &save.version)?;
         let file = config_file(&connection, &save.mod_id, &save.version, &save.path)?;
@@ -218,6 +219,7 @@ impl Catalog {
         if !reset.confirm {
             return Err(error("confirm before restoring default configuration"));
         }
+        let _critical = self.begin_critical_operation()?;
         let connection = self.connect()?;
         let context = context(&connection, &reset.mod_id, &reset.version)?;
         let file = config_file(&connection, &reset.mod_id, &reset.version, &reset.path)?;
@@ -241,6 +243,7 @@ impl Catalog {
         if !merge.confirm {
             return Err(error("confirm before merging new default settings"));
         }
+        let _critical = self.begin_critical_operation()?;
         let connection = self.connect()?;
         let context = context(&connection, &merge.mod_id, &merge.version)?;
         let file = config_file(&connection, &merge.mod_id, &merge.version, &merge.path)?;
@@ -346,6 +349,7 @@ impl Catalog {
         if !request.confirm {
             return Err(error("confirm before restoring a configuration backup"));
         }
+        let _critical = self.begin_critical_operation()?;
         let connection = self.connect()?;
         let context = context(&connection, &request.mod_id, &request.version)?;
         let file = config_file(

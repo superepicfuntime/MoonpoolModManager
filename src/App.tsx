@@ -23,6 +23,7 @@ import { latestError, readErrorCursor, unreadErrors } from "@/lib/error-attentio
 import { ask } from "@tauri-apps/plugin-dialog"
 import { getOwnershipConflicts, isDeploymentActive, subscribeDeploymentActivity } from "@/lib/deployment"
 import { getDependencyIssues } from "@/lib/dependencies"
+import { isCriticalOperationActive, subscribeCriticalOperations } from "@/lib/critical-operations"
 
 const ActivityView = lazy(() => import("@/views/activity-view").then((module) => ({ default: module.ActivityView })))
 const SetupWizard = lazy(() => import("@/components/setup-wizard").then((module) => ({ default: module.SetupWizard })))
@@ -59,6 +60,7 @@ function App() {
   const [gameLaunch, setGameLaunch] = useState<GameLaunch | null>(null)
   const [launching, setLaunching] = useState(false)
   const [deploying, setDeploying] = useState(false)
+  const [critical, setCritical] = useState(false)
   const [profiles, setProfiles] = useState<DeploymentProfile[]>([])
   const [switching, setSwitching] = useState(false)
   const [deployTarget, setDeployTarget] = useState<DeployTarget | null>(null)
@@ -195,10 +197,12 @@ function App() {
     const refresh = () => getGameLaunch().then((value) => { if (active) setGameLaunch(value) }).catch((error: unknown) => { if (active) setError(errorMessage(error)) })
     void refresh()
     const timer = window.setInterval(() => void refresh(), 3000)
-    return () => { active = false; window.clearInterval(timer) }
+    window.addEventListener("focus", refresh)
+    return () => { active = false; window.clearInterval(timer); window.removeEventListener("focus", refresh) }
   }, [settings.gamePath])
 
   useEffect(() => subscribeDeploymentActivity(setDeploying), [])
+  useEffect(() => subscribeCriticalOperations(setCritical), [])
 
   useEffect(() => {
     let active = true
@@ -324,6 +328,7 @@ function App() {
 
   async function startGame() {
     if (isDeploymentActive() || deploying || gameLaunch?.deploying) { setError("Mods are currently being deployed. Wait for deployment to finish before launching the game."); return }
+    if (isCriticalOperationActive() || critical || gameLaunch?.critical) { setError("A mod operation is in progress. Wait for it to finish before launching the game."); return }
     setLaunching(true)
     try {
       const mods = await listMods()
@@ -336,6 +341,7 @@ function App() {
       if (unresolved.length) warnings.push(`${unresolved.length} unresolved ownership conflict(s)`)
       if (warnings.length && !await ask(`Deployed mods have issues: ${warnings.join("; ")}. Launch anyway?`, { title: "Launch with mod issues?", kind: "warning", okLabel: "Launch anyway", cancelLabel: "Cancel" })) return
       if (isDeploymentActive()) { setError("Mods are currently being deployed. Wait for deployment to finish before launching the game."); return }
+      if (isCriticalOperationActive()) { setError("A mod operation is in progress. Wait for it to finish before launching the game."); return }
       await launchGame(); setGameLaunch(await getGameLaunch()); setError(null)
     } catch (error) { setError(errorMessage(error)) } finally { setLaunching(false) }
   }
@@ -343,7 +349,7 @@ function App() {
   return (
     <FeedbackHost slot><div className="dark min-h-screen bg-background text-foreground" {...importDrop.handlers}>
       <div className="grid min-h-screen grid-cols-[248px_minmax(0,1fr)]">
-        <AppSidebar activeView={activeView} onNavigate={navigate} settings={settings} updateCount={Object.values(updates).filter((update) => update.comparison === "newer" || update.comparison === "manual").length + folderUpdateCount} checkingUpdates={checkingUpdates} pendingDeployments={pendingDeployments} newErrors={newErrors} gameAvailable={Boolean(gameLaunch?.available)} gameRunning={Boolean(gameLaunch?.running)} launching={launching} deploying={deploying || Boolean(gameLaunch?.deploying)} profiles={profiles} switching={switching} onSwitchProfile={(id) => void changeProfile(id)} onLaunch={() => void startGame()} />
+        <AppSidebar activeView={activeView} onNavigate={navigate} settings={settings} updateCount={Object.values(updates).filter((update) => update.comparison === "newer" || update.comparison === "manual").length + folderUpdateCount} checkingUpdates={checkingUpdates} pendingDeployments={pendingDeployments} newErrors={newErrors} gameAvailable={Boolean(gameLaunch?.available)} gameRunning={Boolean(gameLaunch?.running)} launching={launching} deploying={deploying || Boolean(gameLaunch?.deploying)} critical={critical || Boolean(gameLaunch?.critical)} profiles={profiles} switching={switching} onSwitchProfile={(id) => void changeProfile(id)} onLaunch={() => void startGame()} />
         <div className="min-w-0 bg-[radial-gradient(circle_at_top_right,color-mix(in_oklch,var(--theme-accent)_4%,transparent),transparent_28rem)]">
           <AppTopbar activeView={activeView} onNavigate={navigate} canGoBack={navigationHistory.back.length > 0} canGoForward={navigationHistory.forward.length > 0} onBack={goBack} onForward={goForward} onSearch={() => { navigate("library"); setLibrarySearchRequest((current) => current + 1) }} />
           <main className="mx-auto max-w-[1500px] px-8 pb-10 pt-7">

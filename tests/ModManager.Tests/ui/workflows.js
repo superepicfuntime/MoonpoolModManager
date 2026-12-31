@@ -36,7 +36,8 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal(await calls("discover_mods"), [], "startup does not request discovery")
       await button("Discovery").click()
       await seen("Experimental. Results are not vetted or endorsed; verify mods before installing.")
-      equal(await calls("discover_mods"), [], "opening discovery does not request sources")
+      await seen("No mods found.")
+      equal(await calls("discover_mods"), [{ query: "", page: 1, source: "" }], "opening discovery requests defaults once")
       await page.getByRole("textbox", { name: "Search mod websites" }).fill("casino")
       await button("Search").click()
       await seen("Diamond Casino")
@@ -53,10 +54,17 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await page.getByRole("main").getByRole("button", { name: "Add Mod", exact: true }).last().click()
       equal(await page.getByRole("textbox", { name: "Git repository or mod page URL" }).inputValue(), "https://vise.website/mod/diamond-casino", "discovered URL prefilled")
     },
-    async "discovery can explicitly browse without a search"() {
+    async "discovery loads once per session and empty search reloads defaults"() {
       await button("Discovery").click()
-      await button("Browse mods").click()
-      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "discover_mods" && call.args.query === ""))
+      await seen("No mods found.")
+      equal(await button("Browse mods").count(), 0, "browse button was removed")
+      equal(await calls("discover_mods"), [{ query: "", page: 1, source: "" }], "initial request is not duplicated")
+      await button("Library").click()
+      await button("Discovery").click()
+      equal(await calls("discover_mods"), [{ query: "", page: 1, source: "" }], "returning does not repeat the initial request")
+      await button("Search").click()
+      await page.waitForFunction(() => window.__MOCK__.calls.filter((call) => call.name === "discover_mods").length === 2)
+      equal((await calls("discover_mods"))[1], { query: "", page: 1, source: "" }, "explicit empty search reloads defaults")
     },
     async "discovery search can be cleared and resets to default results"() {
       await button("Discovery").click()
@@ -105,6 +113,46 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal(await calls("launch_game"), [], "deployment does not launch the game")
       await seen("Applied Base Mod 1.0.0.")
       check(await button("Launch Game").isEnabled(), "game launch is restored after deployment")
+    },
+    async "launch is blocked during rollback and restored after completion"() {
+      await library()
+      await mock({ delays: { rollback_mods: 900 }, rollbackCandidates: [{ modId: "active", name: "Active Mod", current: "1.0.0", previous: "0.9.0" }] })
+      await button("Versions", row("Active Mod")).click()
+      await button("Roll back to previous", dialog()).click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "rollback_mods"))
+      await seen("Mod operations...")
+      check(await page.locator('button[title="Wait for mod operations to finish before launching"]').isDisabled(), "rollback blocks launch")
+      equal(await calls("launch_game"), [], "rollback does not launch")
+      await seen("Rolled back Active Mod to 0.9.0.")
+      check(await button("Launch Game").isEnabled(), "launch is restored after rollback")
+    },
+    async "failed critical operations restore launch and preserve the error"() {
+      await library()
+      await mock({ delays: { rollback_mods: 400 }, failures: { rollback_mods: "rollback failed" }, rollbackCandidates: [{ modId: "active", name: "Active Mod", current: "1.0.0", previous: "0.9.0" }] })
+      await button("Versions", row("Active Mod")).click()
+      await button("Roll back to previous", dialog()).click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "rollback_mods"))
+      await seen("Mod operations...")
+      await seen("rollback failed", dialog())
+      await page.waitForFunction(() => !document.querySelector('[title="Wait for mod operations to finish before launching"]'))
+      check(await dialog().isVisible(), "failure remains available in the versions dialog")
+    },
+    async "launch is blocked during staging and by another window's critical operation"() {
+      await mock({ delays: { stage_import: 900 }, repositoryRelease: { tag: "v1.0.0", name: "Release", url: "https://github.com/owner/new/releases/v1.0.0", prerelease: false, assets: [{ id: 1, name: "mod.zip", url: "https://github.com/owner/new/mod.zip", size: 10, supported: true, reason: null }] } })
+      await button("Add Mod", page.getByRole("navigation")).click()
+      await page.getByRole("textbox", { name: "Git repository or mod page URL" }).fill("https://github.com/owner/new")
+      await button("Check stable release").click()
+      await button("Download & Review").click()
+      await button("Stage mod").click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "stage_import"))
+      await seen("Mod operations...")
+      check(await button("Launch Game").isDisabled(), "staging blocks launch")
+      await page.waitForFunction(() => !document.querySelector('[title="Wait for mod operations to finish before launching"]'))
+      check(await button("Launch Game").isEnabled(), "launch is restored after staging")
+      await mock({ launchCritical: true })
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      await page.waitForFunction(() => document.querySelector('[title="Wait for mod operations to finish before launching"]'))
+      check(await button("Launch Game").isDisabled(), "another window's operation blocks launch")
     },
     async "top-bar search focuses, filters and clears"() {
       await button("Search library").click()

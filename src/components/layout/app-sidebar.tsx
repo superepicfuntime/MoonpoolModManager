@@ -41,6 +41,7 @@ type AppSidebarProps = {
   gameRunning: boolean
   launching: boolean
   deploying: boolean
+  critical: boolean
   profiles: DeploymentProfile[]
   switching: boolean
   onSwitchProfile: (id: number) => void
@@ -59,6 +60,7 @@ export function AppSidebar({
   gameRunning,
   launching,
   deploying,
+  critical,
   profiles,
   switching,
   onSwitchProfile,
@@ -105,7 +107,7 @@ export function AppSidebar({
       </nav>
 
       <div className="mt-auto px-2">
-        <div className="relative"><FeedbackSlot /><Button variant="outline" className="mb-4 h-16 w-full justify-start gap-3 rounded-xl border-white/7 bg-white/[0.025] px-3 text-sm hover:bg-white/[0.045]" disabled={!gameAvailable || launching || gameRunning || deploying} aria-label={deploying ? "Launch Game" : undefined} title={deploying ? "Wait for mod deployment to finish before launching" : gameRunning ? "The game is already running" : gameAvailable ? "Launch GTA VI" : "Configure a game executable in Settings"} onClick={onLaunch}><Play className="size-6 text-theme-accent" />{deploying ? "Deploying mods..." : gameRunning ? "Game Running" : launching ? "Launching..." : "Launch Game"}</Button></div>
+        <div className="relative"><FeedbackSlot /><Button variant="outline" className="mb-4 h-16 w-full justify-start gap-3 rounded-xl border-white/7 bg-white/[0.025] px-3 text-sm hover:bg-white/[0.045]" disabled={!gameAvailable || launching || gameRunning || deploying || critical} aria-label={deploying || critical ? "Launch Game" : undefined} title={deploying ? "Wait for mod deployment to finish before launching" : critical ? "Wait for mod operations to finish before launching" : gameRunning ? "The game is already running" : gameAvailable ? "Launch GTA VI" : "Configure a game executable in Settings"} onClick={onLaunch}><Play className="size-6 text-theme-accent" />{deploying ? "Deploying mods..." : critical ? "Mod operations..." : gameRunning ? "Game Running" : launching ? "Launching..." : "Launch Game"}</Button></div>
         <Separator className="mb-4 bg-white/6" />
         <button
           className="w-full rounded-xl border border-white/7 bg-white/[0.025] p-3 text-left transition-colors hover:bg-white/[0.045]"

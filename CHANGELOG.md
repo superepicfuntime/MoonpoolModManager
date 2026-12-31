@@ -1,7 +1,19 @@
 # Changelog
 
-Latest version: [1.7.2](#172) · Previous published: [1.7.0](#170) ·
+Current work: [1.7.3](#173) · Latest published: [1.7.2](#172) ·
 [First release](#100)
+
+## 1.7.3
+
+<!-- Release status: Unreleased; current working version. -->
+
+- Support `mods.json` for script-only imports with validation and explicit fallback; keep it separate from general and VISE package metadata.
+- Load default Discovery results on the first visit each session and remove the
+  Browse mods button; searching with an empty query still reloads defaults.
+- Block game launch during critical mod operations, including rollback, staging
+  updates, profile switching, and configuration changes, across Moonpool windows.
+- Fix mod ID edits failing with a foreign-key error when profile selections or
+  ownership priorities reference the mod.
 
 ## 1.7.2
 

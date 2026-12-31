@@ -687,6 +687,7 @@ impl Catalog {
     }
 
     pub fn stage_import(&self, request: StageRequest) -> Result<CatalogMod, CoreError> {
+        let _critical = self.begin_critical_operation()?;
         let staging = self.staging()?;
         let root = self.import_root(&request.token)?;
         let inspection: Inspection = serde_json::from_slice(
@@ -1925,19 +1926,149 @@ fn read_metadata(root: &Path, files: &[ImportFile]) -> Result<Metadata, CoreErro
         return Ok(Metadata::default());
     };
     let depth = first.path.matches('/').count();
+    let preferred = found
+        .iter()
+        .filter(|file| {
+            file.path.matches('/').count() == depth
+                && !file.path.to_ascii_lowercase().ends_with("mods.json")
+        })
+        .collect::<Vec<_>>();
+    if preferred.len() > 1 {
+        return Err(invalid(
+            "multiple metadata files found at the same level; keep only the intended manifest",
+        ));
+    }
+    if preferred.len() == 1 {
+        return parse_metadata_files(root, preferred[0], files);
+    }
     if found
         .iter()
         .filter(|file| file.path.matches('/').count() == depth)
         .count()
         > 1
+        && preferred.is_empty()
     {
         return Err(invalid(
-            "multiple metadata files found at the same level; keep only the intended manifest",
+            "multiple mods.json metadata files found at the same level; keep only the intended manifest",
         ));
     }
+    parse_metadata_files(root, first, files)
+}
+
+fn parse_metadata_files(
+    root: &Path,
+    first: &ImportFile,
+    files: &[ImportFile],
+) -> Result<Metadata, CoreError> {
     let contents = fs::read(root.join(paths::relative(&first.path)?))?;
-    let mut metadata: Metadata = serde_json::from_slice(&contents)
-        .map_err(|error| invalid(format!("invalid {}: {error}", first.path)))?;
+    let script_manifest = first.path.to_ascii_lowercase().ends_with("mods.json");
+    let mut metadata: Metadata = if script_manifest {
+        if files.iter().any(|file| {
+            !file.metadata
+                && Path::new(&file.path)
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| {
+                        ["asi", "dll", "so"]
+                            .iter()
+                            .any(|native| extension.eq_ignore_ascii_case(native))
+                    })
+        }) {
+            return Err(invalid(format!(
+                "invalid {}: mods.json is for script-only mods; use vmod.json or vise.mod.json for native mods",
+                first.path
+            )));
+        }
+        let value: serde_json::Value = serde_json::from_slice(&contents)
+            .map_err(|error| invalid(format!("invalid {}: {error}", first.path)))?;
+        if !value.is_object() {
+            return Err(invalid(format!(
+                "invalid {}: expected a script mod object or a mods array",
+                first.path
+            )));
+        }
+        if let Some(entries) = value.get("mods") {
+            if !entries.is_array() {
+                return Err(invalid(format!(
+                    "invalid {}: mods must be an array",
+                    first.path
+                )));
+            }
+            let mods: Vec<serde_json::Value> = serde_json::from_value(entries.clone())
+                .map_err(|error| invalid(format!("invalid {}: {error}", first.path)))?;
+            if mods.is_empty() {
+                return Err(invalid(format!("invalid {}: mods is empty", first.path)));
+            }
+            let mut matching = Vec::new();
+            for (index, entry) in mods.iter().enumerate() {
+                if !entry.is_object() {
+                    return Err(invalid(format!(
+                        "invalid {}: mods[{index}] must be an object",
+                        first.path
+                    )));
+                }
+                let id = entry.get("id").and_then(serde_json::Value::as_str);
+                let file = entry
+                    .get("file")
+                    .or_else(|| entry.get("entry"))
+                    .and_then(serde_json::Value::as_str);
+                if id.is_none() && file.is_none() {
+                    return Err(invalid(format!(
+                        "invalid {}: mods[{index}] needs an id or file",
+                        first.path
+                    )));
+                }
+                if let Some(id) = id {
+                    paths::id(id)?;
+                }
+                if let Some(file) = file {
+                    paths::relative(file)?;
+                }
+                let parent = Path::new(&first.path).parent().unwrap_or(Path::new(""));
+                let script = |name: &str| {
+                    let Ok(path) = paths::relative(name) else {
+                        return false;
+                    };
+                    let target = parent.join(&path);
+                    files.iter().any(|file| {
+                        paths::relative(&file.path)
+                            .ok()
+                            .is_some_and(|candidate| candidate == target)
+                            && target
+                                .extension()
+                                .and_then(|extension| extension.to_str())
+                                .is_some_and(|extension| {
+                                    ["luau", "lua"]
+                                        .iter()
+                                        .any(|script| extension.eq_ignore_ascii_case(script))
+                                })
+                    })
+                };
+                if file.is_some_and(script)
+                    || id.is_some_and(|id| {
+                        script(&format!("{id}.luau")) || script(&format!("{id}.lua"))
+                    })
+                {
+                    matching.push(entry.clone());
+                }
+            }
+            if matching.len() != 1 {
+                return Err(invalid(format!(
+                    "invalid {}: {} matching script entries; use a single matching entry or select a script-only package",
+                    first.path,
+                    matching.len()
+                )));
+            }
+            serde_json::from_value(matching.remove(0))
+                .map_err(|error| invalid(format!("invalid {}: {error}", first.path)))?
+        } else {
+            serde_json::from_value(value)
+                .map_err(|error| invalid(format!("invalid {}: {error}", first.path)))?
+        }
+    } else {
+        serde_json::from_slice(&contents)
+            .map_err(|error| invalid(format!("invalid {}: {error}", first.path)))?
+    };
     metadata.found = true;
     if let Some(patterns) = &metadata.exclusions {
         metadata.exclusions = Some(super::exclusions::normalize(patterns.clone())?);
@@ -2713,6 +2844,65 @@ mod tests {
                 .files
                 .iter()
                 .all(|file| file.destination.is_none())
+        );
+    }
+
+    #[test]
+    fn script_only_mods_json_selects_matching_entries_and_rejects_native_packages() {
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("scripts-mod");
+        fs::create_dir_all(source.join("scripts")).unwrap();
+        fs::write(source.join("scripts/main.luau"), b"script").unwrap();
+        fs::write(source.join("mods.json"), br#"{"mods":[{"id":"other","version":"1"},{"id":"sample","name":"Sample","version":"2","file":"scripts/main.luau"}]}"#).unwrap();
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Folder)
+            .unwrap();
+        assert_eq!(inspection.id.as_deref(), Some("sample"));
+        assert_eq!(inspection.version.as_deref(), Some("2"));
+        fs::write(source.join("plugins.asi"), b"native").unwrap();
+        assert!(
+            catalog
+                .inspect_import(source.to_str().unwrap().into(), SourceKind::Folder)
+                .unwrap_err()
+                .to_string()
+                .contains("script-only")
+        );
+    }
+
+    #[test]
+    fn script_metadata_prefers_general_manifest_and_reports_invalid_entries() {
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("scripts-mod");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("mods.json"), br#"{"mods":[]}"#).unwrap();
+        assert!(
+            catalog
+                .inspect_import(source.to_str().unwrap().into(), SourceKind::Folder)
+                .unwrap_err()
+                .to_string()
+                .contains("empty")
+        );
+        fs::write(
+            source.join("vmod.json"),
+            br#"{"id":"preferred","version":"3"}"#,
+        )
+        .unwrap();
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Folder)
+            .unwrap();
+        assert_eq!(inspection.id.as_deref(), Some("preferred"));
+        fs::remove_file(source.join("vmod.json")).unwrap();
+        fs::write(
+            source.join("mods.json"),
+            br#"{"mods":[{"id":"broken","file":"../escape.luau"}]}"#,
+        )
+        .unwrap();
+        assert!(
+            catalog
+                .inspect_import(source.to_str().unwrap().into(), SourceKind::Folder)
+                .unwrap_err()
+                .to_string()
+                .contains("unsafe relative")
         );
     }
 
