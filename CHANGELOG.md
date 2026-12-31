@@ -13,6 +13,9 @@ Current work: [1.7.6](#176) · Latest published: [1.7.5](#175) ·
 - Infer hyphenated archive versions without losing mod names: `Adrenaline-Plus-0-1-2.zip`,
   `Trunk-Plus-0-1-1.zip`, and `Zombix-Plus-0-1-2.zip` now parse as `0.1.2`, `0.1.1`,
   and `0.1.2`, respectively.
+- Carry existing configuration values into the new default template instead of mixing old
+  and new layouts and comments. Settings absent from the new INI template are preserved
+  separately; JSON retains the new template's key order.
 
 ## 1.7.5
 

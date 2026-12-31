@@ -14,9 +14,12 @@ the default file order. The Library shows a **New configuration defaults**
 badge when a deployed mod has new options or comments in a newer staged or
 deployed version. Enable **Automatically merge new defaults on deployment**
 in Mod settings to add them on deployment; this is opt-in per mod. Existing
-values are kept, and a backup is made before writing. You can also preview and
+values are carried into the new default template; its order, layout, and comments
+are kept. INI/CFG settings absent from the new template are preserved separately
+and clearly marked. A backup is made before writing. You can also preview and
 merge manually. INI/CFG text (including `.conf`, `.config`, and detected `.txt`)
-and valid JSON are supported; JSON merges missing object keys recursively.
+and valid JSON are supported; JSON carries values recursively and retains the
+new template's key order.
 TOML, YAML and XML remain editable but require manual merging.
 
 Use **Mod settings** in the Library to edit detected configuration files for
@@ -32,8 +35,8 @@ Syntax colors cover INI/CFG, JSON, TOML, YAML, and XML; unknown text stays plain
 Configuration editing is text-only, with syntax highlighting where supported.
 The Library keeps **Mod settings** visible but disabled when no configuration
 is detected.
-For INI/CFG text and JSON files, **Merge new defaults** adds missing settings and comments
-from a verified default without replacing existing values or comments. It asks
+For INI/CFG text and JSON files, **Merge new defaults** carries existing values
+into the verified new template without mixing in old comments or layout. It asks
 before writing, previews the exact diff, and keeps a backup; save or discard
 unsaved edits first. **Previous backups** shows earlier copies across versions
 and previews changes before restoring one.

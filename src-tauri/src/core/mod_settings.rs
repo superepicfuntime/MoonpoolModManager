@@ -19,6 +19,8 @@ pub struct ModSettingFile {
     pub default_available: bool,
     pub merge_supported: bool,
     pub merge_available: bool,
+    #[serde(default)]
+    pub merge_issue: Option<String>,
     pub content: Option<String>,
     pub default_content: Option<String>,
     pub hash: Option<String>,
@@ -136,12 +138,25 @@ impl Catalog {
                 .as_ref()
                 .map(|(_, text)| text.clone())
                 .or_else(|| default.clone());
-            let merge_available = match (&current, &default) {
+            let merged = match (&current, &default) {
                 (Some((_, current)), Some(default)) => {
                     config_merge::merge(&file.path, current, default)
-                        .is_some_and(|merged| merged != *current)
                 }
-                _ => false,
+                _ => None,
+            };
+            let merge_available = merged.as_ref().is_some_and(|merged| {
+                current
+                    .as_ref()
+                    .is_some_and(|(_, current)| merged != current)
+            });
+            let merge_issue = if current.is_some()
+                && default.is_some()
+                && config_merge::supported(&file.path)
+                && merged.is_none()
+            {
+                Some("This configuration could not be merged safely; review duplicate keys or invalid syntax manually.".into())
+            } else {
+                None
             };
             results.push(ModSettingFile {
                 path: file.path.clone(),
@@ -153,6 +168,7 @@ impl Catalog {
                 default_available: default.is_some(),
                 merge_supported: config_merge::supported(&file.path),
                 merge_available,
+                merge_issue,
                 content: text,
                 default_content: default,
                 hash: current.map(|(hash, _)| hash),
@@ -555,6 +571,10 @@ pub(super) fn merge_deployed(
         };
         let Some(default) = default else { continue };
         let Some(merged) = config_merge::merge(&file.path, &current, &default) else {
+            log::warn!(
+                "could not automatically merge configuration {} for {id}: duplicate keys or invalid syntax",
+                file.path
+            );
             continue;
         };
         if merged == current {
@@ -1593,7 +1613,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             merged.content.as_deref(),
-            Some("enabled=false\r\n; added option\r\ncount=2\r\n")
+            Some("enabled=false\n; added option\ncount=2\n")
         );
         assert!(!merged.merge_available);
         assert_eq!(

@@ -91,7 +91,7 @@ function LibraryRow({ mod, busy, updates, updateChecks, folderChanges, verificat
         {dependencies.length > 0 && <StatusIndicator icon={GitBranch} label="Dependency Issue" detail={dependencies.map((warning) => `${warning.id}: ${warning.detail}`).join("\n")} className={warningBadge} />}
         {conflicts[mod.id] && <StatusIndicator icon={Files} label="Overlapping file ownership" detail="Another mod claims a destination. Open Conflicts & Dependencies to review it." className={warningBadge} />}
         {hasUpdate && <StatusIndicator icon={Download} label="Update Available" detail={folder && folderChanged ? folderSummary(folder) : undefined} className={updateBadge} />}
-        {mod.newConfigDefaults && <StatusIndicator icon={Settings2} label="New configuration defaults" detail="New options or comments are available. Open Mod settings to review or merge them." className={updateBadge} />}
+        {mod.newConfigDefaults && <StatusIndicator icon={Settings2} label="New configuration defaults" detail="A new configuration template is available. Open Mod settings to review or carry over your values." className={updateBadge} />}
         {check?.error && <StatusIndicator icon={CircleAlert} label="Update check failed" detail={`${updateCheckLabel(check)}\n${check.error}`} className={warningBadge} />}
         {folder?.error && <StatusIndicator icon={FolderX} label="Source folder unavailable" detail={folder.error} className={warningBadge} />}
       </div>

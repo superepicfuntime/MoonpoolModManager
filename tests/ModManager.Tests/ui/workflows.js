@@ -210,7 +210,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await seen("count=2", dialog())
       equal(await calls("merge_mod_setting"), [], "merge requires confirmation")
       await button("Confirm merge", dialog()).click()
-      await seen("New settings and comments were added; your existing values were kept.", dialog())
+      await seen("Existing values were carried into the new configuration template.", dialog())
       equal(await dialog().getByRole("textbox", { name: "Configuration text" }).inputValue(), "enabled=false\n; new option\ncount=2", "user value is preserved")
     },
     async "mod settings select a primary file and opt into automatic defaults"() {
