@@ -20,6 +20,8 @@ pub struct ModSettingFile {
     pub merge_supported: bool,
     pub merge_available: bool,
     #[serde(default)]
+    pub new_settings_available: bool,
+    #[serde(default)]
     pub merge_issue: Option<String>,
     pub content: Option<String>,
     pub default_content: Option<String>,
@@ -53,6 +55,16 @@ pub struct ModSettingPreview {
     pub lines: Vec<ModSettingDiffLine>,
     pub additions: usize,
     pub removals: usize,
+    #[serde(default)]
+    pub new_settings: Option<Vec<ModSettingValue>>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModSettingValue {
+    pub section: Option<String>,
+    pub key: String,
+    pub value: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -158,6 +170,13 @@ impl Catalog {
             } else {
                 None
             };
+            let new_settings_available = match (&current, &default) {
+                (Some((_, current)), Some(default)) => {
+                    config_merge::new_settings(&file.path, current, default)
+                        .is_some_and(|values| !values.is_empty())
+                }
+                _ => false,
+            };
             results.push(ModSettingFile {
                 path: file.path.clone(),
                 destination: file.destination,
@@ -168,6 +187,7 @@ impl Catalog {
                 default_available: default.is_some(),
                 merge_supported: config_merge::supported(&file.path),
                 merge_available,
+                new_settings_available,
                 merge_issue,
                 content: text,
                 default_content: default,
@@ -335,7 +355,7 @@ impl Catalog {
         let connection = self.connect()?;
         let context = context(&connection, &merge.mod_id, &merge.version)?;
         let file = config_file(&connection, &merge.mod_id, &merge.version, &merge.path)?;
-        let (current, merged) = merge_content(&context, &file, merge.expected_hash.as_deref())?;
+        let (current, merged, _) = merge_content(&context, &file, merge.expected_hash.as_deref())?;
         self.save_mod_setting(ModSettingSave {
             mod_id: merge.mod_id,
             version: merge.version,
@@ -355,7 +375,7 @@ impl Catalog {
         let connection = self.connect()?;
         let context = context(&connection, &mod_id, &version)?;
         let file = config_file(&connection, &mod_id, &version, &path)?;
-        let (hash, merged) = merge_content(&context, &file, expected_hash.as_deref())?;
+        let (hash, _, new_settings) = merge_content(&context, &file, expected_hash.as_deref())?;
         let current = read_text(&safe_target(
             context
                 .game
@@ -369,7 +389,12 @@ impl Catalog {
                 "this configuration changed outside Moonpool; reopen it before merging",
             ));
         }
-        Ok(diff(&current.1, &merged))
+        Ok(ModSettingPreview {
+            lines: Vec::new(),
+            additions: 0,
+            removals: 0,
+            new_settings: Some(new_settings),
+        })
     }
 
     pub fn mod_setting_backups(
@@ -521,8 +546,8 @@ pub(super) fn new_defaults(
             default_content(&context, &file, archive.as_ref().map(|dir| dir.path()))?
         };
         if let Some(default) = default
-            && config_merge::merge(&file.path, &current, &default)
-                .is_some_and(|merged| merged != current)
+            && config_merge::new_settings(&file.path, &current, &default)
+                .is_some_and(|values| !values.is_empty())
         {
             return Ok(true);
         }
@@ -967,7 +992,7 @@ fn merge_content(
     context: &Context,
     file: &ConfigFile,
     expected: Option<&str>,
-) -> Result<(String, String), CoreError> {
+) -> Result<(String, String, Vec<ModSettingValue>), CoreError> {
     if !config_merge::supported(&file.path) {
         return Err(error(
             "automatic merging supports INI/CFG text and JSON configurations only",
@@ -993,7 +1018,16 @@ fn merge_content(
         .ok_or_else(|| error("no verified default is available for this configuration"))?;
     let merged = config_merge::merge(&file.path, &current.1, &default)
         .ok_or_else(|| error("no safe configuration merge is available"))?;
-    Ok((current.0, merged))
+    let values = config_merge::new_settings(&file.path, &current.1, &default)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(section, key, value)| ModSettingValue {
+            section,
+            key,
+            value,
+        })
+        .collect();
+    Ok((current.0, merged, values))
 }
 
 fn diff(current: &str, next: &str) -> ModSettingPreview {
@@ -1023,6 +1057,7 @@ fn diff(current: &str, next: &str) -> ModSettingPreview {
         lines,
         additions,
         removals,
+        new_settings: None,
     }
 }
 
@@ -1570,6 +1605,20 @@ mod tests {
     }
 
     #[test]
+    fn layout_only_changes_are_mergeable_but_do_not_flag_new_values() {
+        let (root, catalog, _, game) = setup();
+        let source = root.path().join("source");
+        stage(&catalog, &source);
+        deploy(&catalog);
+        fs::write(game.join("plugins/sample.ini"), "enabled=false\n").unwrap();
+        stage_version(&catalog, &source, "2", b"; new layout\n\nenabled=true\n");
+        let file = &catalog.mod_settings("sample".into(), "2".into()).unwrap()[0];
+        assert!(file.merge_available);
+        assert!(!file.new_settings_available);
+        assert!(!catalog.list_mods().unwrap()[0].new_config_defaults);
+    }
+
+    #[test]
     fn merge_adds_verified_defaults_without_replacing_user_values() {
         let (root, catalog, staging, game) = setup();
         let source = root.path().join("source");
@@ -1591,6 +1640,18 @@ mod tests {
             .unwrap();
         let file = &catalog.mod_settings("sample".into(), "2".into()).unwrap()[0];
         assert!(file.merge_available);
+        assert!(file.new_settings_available);
+        let preview = catalog
+            .preview_mod_setting_merge(
+                "sample".into(),
+                "2".into(),
+                file.path.clone(),
+                file.hash.clone(),
+            )
+            .unwrap();
+        assert_eq!(preview.new_settings.as_ref().unwrap().len(), 1);
+        assert_eq!(preview.new_settings.as_ref().unwrap()[0].key, "count");
+        assert_eq!(preview.new_settings.as_ref().unwrap()[0].value, "2");
         assert!(
             catalog
                 .merge_mod_setting(ModSettingReset {

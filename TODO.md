@@ -17,6 +17,11 @@ See [CHANGELOG.md](CHANGELOG.md) for released and historical version notes.
 Keep recent unpublished work and roadmap-only items here; do not repeat
 released changelog entries.
 
+### 1.7.7
+
+- [x] Highlighted only new configuration settings and values; added an explicit, backed-up
+  option to replace saved values with new defaults.
+
 ### 1.7.6
 
 - [x] Integrated manually downloaded checked mods with existing Library entries and dependencies,

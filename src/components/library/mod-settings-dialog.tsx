@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Modal } from "@/components/ui/modal"
 import { ErrorNotice } from "@/components/error-notice"
 import { ConfigEditor } from "@/components/library/config-editor"
-import { ConfigDiff } from "@/components/library/config-diff"
+import { ConfigDiff, ConfigNewSettings } from "@/components/library/config-diff"
 import { getAutoMergeModSettings, getModSettingBackups, getModSettings, getPreferredModSetting, mergeModSetting, previewModSettingBackup, previewModSettingMerge, resetModSetting, restoreModSettingBackup, saveModSetting, setAutoMergeModSettings, setPreferredModSetting, type ModSettingBackup, type ModSettingFile, type ModSettingPreview } from "@/lib/mod-settings"
 import { errorMessage } from "@/lib/errors"
 import type { CatalogMod } from "@/lib/imports"
@@ -23,6 +23,7 @@ export function ModSettingsDialog({ mod, onClose, onChange }: { mod: CatalogMod;
   const [notice, setNotice] = useState<string | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
   const [confirmMerge, setConfirmMerge] = useState(false)
+  const [useNewDefaults, setUseNewDefaults] = useState(false)
   const [mergePreview, setMergePreview] = useState<ModSettingPreview | null>(null)
   const [backupOpen, setBackupOpen] = useState(false)
   const [backups, setBackups] = useState<ModSettingBackup[]>([])
@@ -61,7 +62,7 @@ export function ModSettingsDialog({ mod, onClose, onChange }: { mod: CatalogMod;
     setDraft(next.content ?? ""); clearReviews(); setError(null)
   }
 
-  function clearReviews() { setConfirmReset(false); setConfirmMerge(false); setMergePreview(null); setBackupOpen(false); setBackups([]); setBackupSelected(null); setBackupPreview(null); setConfirmBackup(false) }
+  function clearReviews() { setConfirmReset(false); setConfirmMerge(false); setUseNewDefaults(false); setMergePreview(null); setBackupOpen(false); setBackups([]); setBackupSelected(null); setBackupPreview(null); setConfirmBackup(false) }
 
   async function setPrimary() {
     if (!file) return
@@ -94,8 +95,8 @@ export function ModSettingsDialog({ mod, onClose, onChange }: { mod: CatalogMod;
     if (!file || !confirmMerge) return
     setBusy(true); setError(null)
     try {
-      const next = await mergeModSetting(mod.id, mod.version, file.path, file.hash, true)
-      update(next); setNotice(next.content === file.content ? "No configuration changes were needed." : "Existing values were carried into the new configuration template.")
+      const next = useNewDefaults ? await resetModSetting(mod.id, mod.version, file.path, file.hash, true) : await mergeModSetting(mod.id, mod.version, file.path, file.hash, true)
+      update(next); setNotice(useNewDefaults ? "New default configuration applied; previous values are available in backups." : next.content === file.content ? "No configuration changes were needed." : "Existing values were carried into the new configuration template.")
       onChange()
     } catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
   }
@@ -103,7 +104,10 @@ export function ModSettingsDialog({ mod, onClose, onChange }: { mod: CatalogMod;
   async function previewMerge() {
     if (!file) return
     setBusy(true); setError(null)
-    try { setMergePreview(await previewModSettingMerge(mod.id, mod.version, file.path, file.hash)); setConfirmMerge(true) }
+    try {
+      if (file.mergeIssue) { setMergePreview(null); setUseNewDefaults(true); setConfirmMerge(true); return }
+      setMergePreview(await previewModSettingMerge(mod.id, mod.version, file.path, file.hash)); setUseNewDefaults(false); setConfirmMerge(true)
+    }
     catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
   }
 
@@ -139,7 +143,7 @@ export function ModSettingsDialog({ mod, onClose, onChange }: { mod: CatalogMod;
         <p className="text-xs text-muted-foreground">Carries existing values into the new template, keeping its layout and comments. INI/CFG text and JSON are supported; other formats require manual review.</p>
         <label className="flex flex-wrap items-center gap-2 text-sm">Configuration <select aria-label="Configuration file" value={selected} disabled={busy || !files.length} onChange={(event) => void choose(event.target.value)} className="h-8 max-w-full rounded-lg border border-input bg-card px-2 text-xs disabled:cursor-not-allowed disabled:opacity-50">{!files.length && <option value="">No configuration files</option>}{files.map((item) => <option key={item.path} value={item.path}>{item.path}</option>)}</select></label>
         {files.length > 1 && file && <Button size="sm" variant="outline" disabled={busy} onClick={() => void setPrimary()}>{preferred === file.path ? "Clear primary configuration" : "Set as primary configuration"}</Button>}
-        {file?.mergeAvailable && <p role="status" className="text-sm text-theme-accent-soft">New configuration defaults or comments are available for this file.</p>}
+        {file?.newSettingsAvailable && <p role="status" className="text-sm text-theme-accent-soft">New configuration settings are available for this file.</p>}
         {file && <>
           <p className="break-all text-xs text-muted-foreground">Game path: {file.destination} · {file.exists ? "Existing game file" : "Not yet in game folder"} · {file.defaultAvailable ? "Verified default available" : "No verified default available"}</p>
           {file.issue && <p role="status" className="text-sm text-amber-200">{file.issue}</p>}
@@ -149,10 +153,10 @@ export function ModSettingsDialog({ mod, onClose, onChange }: { mod: CatalogMod;
         <label className="block space-y-1 text-xs"><span>Configuration text</span><ConfigEditor path={file?.path ?? ""} value={draft} disabled={!file?.editable || busy || file.content === null} onChange={(value) => { setDraft(value); setNotice(null) }} /></label>
         {file && <>
           {confirmReset && <div className="space-y-2 rounded-lg border border-amber-300/25 p-3 text-sm"><p>Replace this game configuration with its verified default? A backup is kept in staging.</p><div className="flex gap-2"><Button variant="destructive" disabled={busy} onClick={() => void reset()}>Confirm restore</Button><Button variant="outline" disabled={busy} onClick={() => setConfirmReset(false)}>Cancel</Button></div></div>}
-          {confirmMerge && <div className="space-y-2 rounded-lg border border-theme-accent/25 p-3 text-sm"><p>Use the new verified template and carry over existing values? Its layout and comments are kept; settings absent from the template are preserved separately. A backup is kept in staging.</p>{mergePreview && <ConfigDiff preview={mergePreview} />}<div className="flex gap-2"><Button disabled={busy} onClick={() => void merge()}>Confirm merge</Button><Button variant="outline" disabled={busy} onClick={() => setConfirmMerge(false)}>Cancel</Button></div></div>}
+          {confirmMerge && <div className="space-y-2 rounded-lg border border-theme-accent/25 p-3 text-sm"><p>Choose how to apply the new verified configuration. A backup is kept in staging.</p><div className="flex flex-wrap gap-2"><Button size="sm" variant={useNewDefaults ? "outline" : "default"} aria-pressed={!useNewDefaults} disabled={busy || Boolean(file.mergeIssue)} onClick={() => setUseNewDefaults(false)}>Keep my values</Button><Button size="sm" variant={useNewDefaults ? "default" : "outline"} aria-pressed={useNewDefaults} disabled={busy} onClick={() => setUseNewDefaults(true)}>Use new defaults instead</Button></div><p className="text-xs text-muted-foreground">{useNewDefaults ? "This replaces your current values with the new defaults. You can restore them from Previous backups." : "Existing values are carried into the new template. Its layout and comments are kept; settings absent from the template are preserved separately."}</p>{mergePreview && (mergePreview.newSettings ? <ConfigNewSettings settings={mergePreview.newSettings} /> : <ConfigDiff preview={mergePreview} />)}<div className="flex gap-2"><Button disabled={busy} onClick={() => void merge()}>{useNewDefaults ? "Confirm replace" : "Confirm merge"}</Button><Button variant="outline" disabled={busy} onClick={() => setConfirmMerge(false)}>Cancel</Button></div></div>}
           {backupOpen && <div className="space-y-2 rounded-lg border border-white/10 p-3 text-sm"><p className="font-medium">Previous configuration backups</p>{backupLoading ? <p role="status" className="text-xs text-muted-foreground">Loading backups…</p> : backups.length ? <div className="max-h-40 space-y-1 overflow-auto">{backups.map((backup) => <Button key={backup.id} size="sm" variant={backupSelected?.id === backup.id ? "outline" : "ghost"} className="w-full justify-start" disabled={busy || changed} onClick={() => void selectBackup(backup)}>{new Date(backup.createdAt * 1000).toLocaleString()} · {backup.version} · {backup.size.toLocaleString()} bytes</Button>)}</div> : <p className="text-xs text-muted-foreground">No earlier backups were found for this configuration.</p>}{backupPreview && <ConfigDiff preview={backupPreview} />}{backupSelected && backupPreview && <div className="flex gap-2"><Button disabled={busy || changed} onClick={() => setConfirmBackup(true)}>Restore this backup</Button>{confirmBackup && <Button variant="destructive" disabled={busy || changed} onClick={() => void restoreBackup()}>Confirm restore</Button>}</div>}</div>}
         </>}
-        <div className="flex flex-wrap gap-2"><Button disabled={!file?.editable || !changed || busy || file.content === null} onClick={() => void save()}>Save configuration</Button><Button variant="outline" disabled={!file?.editable || !file.defaultAvailable || busy} onClick={() => setConfirmReset(true)}>Restore defaults</Button><Button variant="outline" disabled={!file?.editable || !file.mergeAvailable || changed || busy} title={file?.mergeIssue ?? (!file?.mergeSupported ? "Automatic merging supports INI/CFG text and JSON configurations." : changed ? "Save or discard your edits before merging." : !file.defaultAvailable ? "No verified default is available." : !file.mergeAvailable ? "No configuration changes were detected." : "Preview the new template with your existing values carried over.")} onClick={() => void previewMerge()}>Merge new defaults</Button><Button variant="outline" disabled={!file?.editable || changed || busy} title={changed ? "Save or discard your edits before restoring a backup." : "Browse earlier copies of this configuration."} onClick={() => void openBackups()}>Previous backups</Button></div>
+        <div className="flex flex-wrap gap-2"><Button disabled={!file?.editable || !changed || busy || file.content === null} onClick={() => void save()}>Save configuration</Button><Button variant="outline" disabled={!file?.editable || !file.defaultAvailable || busy} onClick={() => setConfirmReset(true)}>Restore defaults</Button><Button variant="outline" disabled={!file?.editable || (!file.mergeAvailable && !file.mergeIssue) || changed || busy} title={file?.mergeIssue ?? (!file?.mergeSupported ? "Automatic merging supports INI/CFG text and JSON configurations." : changed ? "Save or discard your edits before merging." : !file.defaultAvailable ? "No verified default is available." : !file.mergeAvailable ? "No configuration changes were detected." : "Preview the new template with your existing values carried over.")} onClick={() => void previewMerge()}>Merge new defaults</Button><Button variant="outline" disabled={!file?.editable || changed || busy} title={changed ? "Save or discard your edits before restoring a backup." : "Browse earlier copies of this configuration."} onClick={() => void openBackups()}>Previous backups</Button></div>
       </>}
     </div>
   </Modal>

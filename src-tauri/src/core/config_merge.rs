@@ -26,6 +26,109 @@ pub(super) fn merge(path: &str, current: &str, defaults: &str) -> Option<String>
     merge_text(current, defaults)
 }
 
+pub(super) fn new_settings(
+    path: &str,
+    current: &str,
+    defaults: &str,
+) -> Option<Vec<(Option<String>, String, String)>> {
+    if !supported(path) || current.contains('\0') || defaults.contains('\0') {
+        return None;
+    }
+    if Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+    {
+        let current: serde_json::Value =
+            serde_json::from_str(current.trim_start_matches('\u{feff}')).ok()?;
+        let defaults: serde_json::Value =
+            serde_json::from_str(defaults.trim_start_matches('\u{feff}')).ok()?;
+        let mut result = Vec::new();
+        json_settings(&current, &defaults, &mut Vec::new(), &mut result);
+        return Some(result);
+    }
+    let current = parse(current)?;
+    let template = parse(defaults)?;
+    let mut result = Vec::new();
+    let mut section = String::new();
+    for line in defaults.lines() {
+        if let Some(name) = header(line) {
+            section = name.to_ascii_lowercase();
+        }
+        if let Some((key, _, _, _, _)) = assignment(line) {
+            let lower = key.to_ascii_lowercase();
+            if current
+                .get(&section)
+                .is_some_and(|section| section.entries.iter().any(|entry| entry.key == lower))
+            {
+                continue;
+            }
+            let (_, value, _, _, _) = value_parts(line)?;
+            let name = template
+                .get(&section)
+                .and_then(|section| section.header.as_deref())
+                .and_then(header)
+                .map(str::to_string);
+            result.push((name, key.to_string(), value.to_string()));
+        }
+    }
+    Some(result)
+}
+
+fn json_settings(
+    current: &serde_json::Value,
+    defaults: &serde_json::Value,
+    section: &mut Vec<String>,
+    result: &mut Vec<(Option<String>, String, String)>,
+) {
+    let (serde_json::Value::Object(current), serde_json::Value::Object(defaults)) =
+        (current, defaults)
+    else {
+        return;
+    };
+    for (key, value) in defaults {
+        match current.get(key) {
+            Some(existing) => {
+                section.push(key.clone());
+                json_settings(existing, value, section, result);
+                section.pop();
+            }
+            None => json_new(key, value, section, result),
+        }
+    }
+}
+
+fn json_new(
+    key: &str,
+    value: &serde_json::Value,
+    section: &mut Vec<String>,
+    result: &mut Vec<(Option<String>, String, String)>,
+) {
+    if let serde_json::Value::Object(object) = value
+        && !object.is_empty()
+    {
+        section.push(key.to_string());
+        for (key, value) in object {
+            json_new(key, value, section, result);
+        }
+        section.pop();
+    } else {
+        let value = match value {
+            serde_json::Value::String(value) => value.clone(),
+            _ => value.to_string(),
+        };
+        result.push((
+            if section.is_empty() {
+                None
+            } else {
+                Some(section.join("."))
+            },
+            key.to_string(),
+            value,
+        ));
+    }
+}
+
 fn merge_json(current: &str, defaults: &str) -> Option<String> {
     let current: serde_json::Value =
         serde_json::from_str(current.trim_start_matches('\u{feff}')).ok()?;
@@ -423,6 +526,38 @@ mod tests {
             "value = \"text ; still value\" ; publisher\nurl=https://example.com/a\n"
         );
         assert!(merge("mod.ini", "value=one\nvalue=two\n", "value=default\n").is_none());
+    }
+
+    #[test]
+    fn lists_only_new_settings_in_template_order() {
+        let current = "[General]\nEnabled=false\nOld=custom\n";
+        let defaults = "[General]\n; comment\nCount=2\nEnabled=true\nMode=auto\n[New]\nFlag=true\n";
+        assert_eq!(
+            new_settings("mod.ini", current, defaults).unwrap(),
+            vec![
+                (Some("General".into()), "Count".into(), "2".into()),
+                (Some("General".into()), "Mode".into(), "auto".into()),
+                (Some("New".into()), "Flag".into(), "true".into())
+            ]
+        );
+        assert!(
+            new_settings(
+                "mod.ini",
+                "Enabled=false\n",
+                "; template comment\nEnabled=true\n"
+            )
+            .unwrap()
+            .is_empty()
+        );
+        let current = r#"{"mode":"custom","nested":{"keep":false}}"#;
+        let defaults = r#"{"nested":{"keep":true,"new":2},"extra":{"flag":true},"mode":"default"}"#;
+        assert_eq!(
+            new_settings("mod.json", current, defaults).unwrap(),
+            vec![
+                (Some("nested".into()), "new".into(), "2".into()),
+                (Some("extra".into()), "flag".into(), "true".into())
+            ]
+        );
     }
 
     #[test]

@@ -204,17 +204,41 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
     },
     async "mod settings merge missing defaults only after confirmation"() {
       await library()
-      await mock({ modSettings: { active: [{ path: "plugins/active.ini", destination: "plugins/active.ini", exists: true, editable: true, defaultAvailable: true, mergeSupported: true, mergeAvailable: true, content: "enabled=false", defaultContent: "enabled=true\n; new option\ncount=2", hash: "original", issue: null }] } })
+      await mock({ modSettings: { active: [{ path: "plugins/active.ini", destination: "plugins/active.ini", exists: true, editable: true, defaultAvailable: true, mergeSupported: true, mergeAvailable: true, newSettingsAvailable: true, content: "enabled=false", defaultContent: "enabled=true\n; new option\ncount=2", hash: "original", issue: null }] } })
       await button("Mod settings", row("Active Mod")).click()
       await button("Merge new defaults", dialog()).click()
-      await seen("count=2", dialog())
+      await seen("count", dialog())
+      await seen("2", dialog())
+      equal(await dialog().getByRole("table").getByText("enabled").count(), 0, "copied values are not shown as changes")
       equal(await calls("merge_mod_setting"), [], "merge requires confirmation")
       await button("Confirm merge", dialog()).click()
       await seen("Existing values were carried into the new configuration template.", dialog())
       equal(await dialog().getByRole("textbox", { name: "Configuration text" }).inputValue(), "enabled=false\n; new option\ncount=2", "user value is preserved")
     },
+    async "mod settings can replace current values with the new defaults explicitly"() {
+      await library()
+      await mock({ modSettings: { active: [{ path: "plugins/active.ini", destination: "plugins/active.ini", exists: true, editable: true, defaultAvailable: true, mergeSupported: true, mergeAvailable: true, newSettingsAvailable: true, content: "enabled=false", defaultContent: "enabled=true\ncount=2", hash: "original", issue: null }] } })
+      await button("Mod settings", row("Active Mod")).click()
+      await button("Merge new defaults", dialog()).click()
+      await button("Use new defaults instead", dialog()).click()
+      await seen("This replaces your current values with the new defaults. You can restore them from Previous backups.", dialog())
+      equal(await calls("reset_mod_setting"), [], "replacement requires confirmation")
+      await button("Confirm replace", dialog()).click()
+      await seen("New default configuration applied; previous values are available in backups.", dialog())
+      equal(await dialog().getByRole("textbox", { name: "Configuration text" }).inputValue(), "enabled=true\ncount=2", "new defaults replace user values explicitly")
+      equal(await calls("merge_mod_setting"), [], "replacement does not call merge")
+    },
+    async "mod settings offer replacement when an unsafe configuration cannot be merged"() {
+      await library()
+      await mock({ modSettings: { active: [{ path: "plugins/active.ini", destination: "plugins/active.ini", exists: true, editable: true, defaultAvailable: true, mergeSupported: true, mergeAvailable: false, mergeIssue: "This configuration could not be merged safely.", content: "enabled=false", defaultContent: "enabled=true", hash: "original", issue: null }] } })
+      await button("Mod settings", row("Active Mod")).click()
+      await button("Merge new defaults", dialog()).click()
+      check(await button("Keep my values", dialog()).isDisabled(), "unsafe transfer is not offered")
+      await button("Confirm replace", dialog()).click()
+      equal((await calls("reset_mod_setting"))[0].reset.confirm, true, "unsafe config can still be explicitly replaced")
+    },
     async "mod settings select a primary file and opt into automatic defaults"() {
-      const file = (path) => ({ path, destination: path, exists: true, editable: true, defaultAvailable: true, mergeSupported: true, mergeAvailable: true, content: path, defaultContent: path, hash: "original", issue: null })
+      const file = (path) => ({ path, destination: path, exists: true, editable: true, defaultAvailable: true, mergeSupported: true, mergeAvailable: true, newSettingsAvailable: true, content: path, defaultContent: path, hash: "original", issue: null })
       await mock({ modSettings: { active: [file("plugins/active.ini"), file("plugins/other.ini")] }, preferredSettings: { active: "plugins/other.ini" }, configBadges: { active: true } })
       await library()
       await page.getByRole("img", { name: "New configuration defaults" }).waitFor()
@@ -227,7 +251,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal((await calls("set_preferred_mod_setting"))[1], { modId: "active", path: "plugins/active.ini" }, "primary can be changed")
       await dialog().getByRole("checkbox", { name: "Automatically merge new defaults on deployment" }).check()
       equal((await calls("set_auto_merge_mod_settings"))[0], { modId: "active", enabled: true }, "automatic merge is opt-in")
-      await seen("New configuration defaults or comments are available for this file.", dialog())
+      await seen("New configuration settings are available for this file.", dialog())
     },
     async "mod settings preview and restore earlier backups"() {
       await library()
