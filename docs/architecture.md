@@ -38,6 +38,9 @@ mod-settings backup and stale-hash checks.
 Per-mod primary file and automatic merge choices are stored in `settings`.
 Deployment calls the same template transfer only when opted in and records a
 backup and history entry; the Library checks verified defaults for a badge.
+Merge previews list only new setting names and values; backup previews retain
+the full text diff. Users can explicitly replace saved values with the verified
+new template instead of carrying them over.
 Configuration backup paths retain each file's relative path and UUID; legacy
 UUID-plus-basename backups are listed only when the basename is unambiguous.
 `similar` provides line diffs for merge and backup previews without modifying files.

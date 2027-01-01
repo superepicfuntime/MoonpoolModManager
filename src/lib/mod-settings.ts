@@ -1,8 +1,9 @@
 import { command } from "@/lib/settings"
 
-export type ModSettingFile = { path: string; destination: string; exists: boolean; editable: boolean; defaultAvailable: boolean; mergeSupported?: boolean; mergeAvailable?: boolean; mergeIssue?: string | null; content: string | null; defaultContent: string | null; hash: string | null; issue: string | null }
+export type ModSettingFile = { path: string; destination: string; exists: boolean; editable: boolean; defaultAvailable: boolean; mergeSupported?: boolean; mergeAvailable?: boolean; newSettingsAvailable?: boolean; mergeIssue?: string | null; content: string | null; defaultContent: string | null; hash: string | null; issue: string | null }
 export type ModSettingDiffLine = { kind: "context" | "added" | "removed"; text: string; oldLine: number | null; newLine: number | null }
-export type ModSettingPreview = { lines: ModSettingDiffLine[]; additions: number; removals: number }
+export type ModSettingValue = { section: string | null; key: string; value: string }
+export type ModSettingPreview = { lines: ModSettingDiffLine[]; additions: number; removals: number; newSettings?: ModSettingValue[] | null }
 export type ModSettingBackup = { id: string; version: string; createdAt: number; size: number; hash: string }
 
 export function getModSettings(modId: string, version: string): Promise<ModSettingFile[]> {

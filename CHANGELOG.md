@@ -1,11 +1,18 @@
 # Changelog
 
-Current work: [1.7.6](#176) · Latest published: [1.7.5](#175) ·
+Current work: [1.7.7](#177) · Latest published: [1.7.6](#176) ·
 [First release](#100)
 
-## 1.7.6
+## 1.7.7
 
 <!-- Release status: Unreleased; current working version. -->
+
+- Highlight only new configuration settings and their values in merge previews; omit copied
+  values and layout changes from the preview.
+- Let users explicitly replace saved values with the new defaults from the merge dialog,
+  with confirmation and a backup. Keep existing values by default.
+
+## 1.7.6
 
 - Integrate manually downloaded checked mods into existing Library entries and preserve their
   dependencies and file decisions. Add an import option to Add Mod and Library release review;

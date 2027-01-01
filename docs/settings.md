@@ -11,7 +11,7 @@ See the [documentation index](README.md) for other topics, or return to the
 When several files are detected, select **Set as primary configuration** to
 open that file initially. Select **Clear primary configuration** to return to
 the default file order. The Library shows a **New configuration defaults**
-badge when a deployed mod has new options or comments in a newer staged or
+badge when a deployed mod has new settings in a newer staged or
 deployed version. Enable **Automatically merge new defaults on deployment**
 in Mod settings to add them on deployment; this is opt-in per mod. Existing
 values are carried into the new default template; its order, layout, and comments
@@ -37,7 +37,10 @@ The Library keeps **Mod settings** visible but disabled when no configuration
 is detected.
 For INI/CFG text and JSON files, **Merge new defaults** carries existing values
 into the verified new template without mixing in old comments or layout. It asks
-before writing, previews the exact diff, and keeps a backup; save or discard
+before writing and previews only new settings and their values; copied values and
+layout changes are not highlighted. Choose **Use new defaults instead** to replace
+your saved values outright, or keep the default **Keep my values** choice. A backup
+is kept in either case; save or discard
 unsaved edits first. **Previous backups** shows earlier copies across versions
 and previews changes before restoring one.
 
