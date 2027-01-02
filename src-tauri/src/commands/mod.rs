@@ -643,6 +643,21 @@ pub fn clear_errors(state: State<'_, CatalogState>) -> Result<(), CommandError> 
 }
 
 #[tauri::command(async)]
+pub fn clear_error(state: State<'_, CatalogState>, id: i64) -> Result<(), CommandError> {
+    with_catalog(&state, |catalog| catalog.clear_error(id))
+}
+
+#[tauri::command(async)]
+pub fn import_compat(state: State<'_, CatalogState>, path: String) -> Result<String, CommandError> {
+    with_catalog(&state, |catalog| catalog.import_compat(path))
+}
+
+#[tauri::command(async)]
+pub fn compat_folder(state: State<'_, CatalogState>) -> Result<String, CommandError> {
+    with_catalog(&state, Catalog::compat_folder)
+}
+
+#[tauri::command(async)]
 pub fn get_dashboard(state: State<'_, CatalogState>) -> Result<DashboardSummary, CommandError> {
     with_catalog(&state, Catalog::dashboard)
 }

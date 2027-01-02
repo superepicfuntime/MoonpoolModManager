@@ -29,6 +29,8 @@ pub struct DiscoveryMod {
     pub runners: Vec<String>,
     #[serde(default)]
     pub linux_only: bool,
+    #[serde(default)]
+    pub dependencies: Vec<super::dependencies::Dependency>,
 }
 
 #[derive(Debug, Serialize)]
@@ -195,7 +197,9 @@ fn enrich_repositories(client: &Client, mods: &mut Vec<DiscoveryMod>) {
                 ));
             }
             for (item, job) in jobs {
-                if let Ok(Ok((summary, thumbnail, runners, linux_only))) = job.join() {
+                if let Ok(Ok((summary, thumbnail, runners, linux_only, dependencies))) = job.join()
+                {
+                    item.dependencies = dependencies;
                     item.runners = super::platform::merge_runners(&item.runners, &runners);
                     if item.sources.len() == 1 {
                         item.linux_only |= linux_only;
@@ -220,7 +224,13 @@ fn enrich_repositories(client: &Client, mods: &mut Vec<DiscoveryMod>) {
     mods.retain(|item| !item.linux_only);
 }
 
-type RepositoryDetails = (Option<String>, Option<String>, Vec<String>, bool);
+type RepositoryDetails = (
+    Option<String>,
+    Option<String>,
+    Vec<String>,
+    bool,
+    Vec<super::dependencies::Dependency>,
+);
 
 fn repository_details(client: &Client, repo: &str) -> Result<RepositoryDetails, CoreError> {
     let url = format!("https://raw.githubusercontent.com/{repo}/HEAD/README.md");
@@ -230,7 +240,7 @@ fn repository_details(client: &Client, repo: &str) -> Result<RepositoryDetails, 
         .send()
         .map_err(error)?;
     if !response.status().is_success() {
-        return Ok((None, None, Vec::new(), false));
+        return Ok((None, None, Vec::new(), false, Vec::new()));
     }
     let mut content = String::new();
     use std::io::Read;
@@ -244,6 +254,7 @@ fn repository_details(client: &Client, repo: &str) -> Result<RepositoryDetails, 
         thumbnail,
         super::platform::runners(&content),
         super::platform::linux_only(&content),
+        super::dependencies::requirements(&content),
     ))
 }
 
@@ -771,6 +782,7 @@ fn repositories(query: &str) -> Vec<DiscoveryMod> {
             installed_status: None,
             runners: super::platform::runners(&format!("{name} {summary}")),
             linux_only: super::platform::linux_only(&format!("{name} {summary}")),
+            dependencies: Vec::new(),
         }
     })
     .collect()
@@ -805,6 +817,15 @@ fn merge(mods: &mut Vec<DiscoveryMod>) {
             }
             if existing.repository.is_none() {
                 existing.repository = item.repository;
+            }
+            for dependency in item.dependencies {
+                if !existing
+                    .dependencies
+                    .iter()
+                    .any(|old| old.id.eq_ignore_ascii_case(&dependency.id))
+                {
+                    existing.dependencies.push(dependency);
+                }
             }
             if existing.source == "Git repositories" && !item.summary.is_empty() {
                 existing.summary = item.summary;
@@ -985,6 +1006,7 @@ fn gta6mods_fr(client: &Client, query: &str) -> Result<Vec<DiscoveryMod>, CoreEr
             installed_status: None,
             runners: Vec::new(),
             linux_only: false,
+            dependencies: Vec::new(),
         });
     }
     if found.is_empty() && html.contains("Just a moment") {
@@ -1254,6 +1276,7 @@ fn vise(client: &Client, query: &str, page: usize) -> Result<(Vec<DiscoveryMod>,
                         name,
                         field(item, "summary").unwrap_or_default()
                     )),
+                    dependencies: Vec::new(),
                 })
             })
             .collect(),
@@ -1333,6 +1356,7 @@ fn gta6mods(
                         name,
                         field(item, "description").unwrap_or_default()
                     )),
+                    dependencies: Vec::new(),
                 })
             })
             .collect(),
@@ -1418,6 +1442,7 @@ fn sixmods_items(data: Value) -> Result<(Vec<DiscoveryMod>, bool), CoreError> {
                         title,
                         field(item, "summary").unwrap_or_default()
                     )),
+                    dependencies: Vec::new(),
                 })
             })
             .collect(),
@@ -1489,6 +1514,7 @@ mod tests {
             installed_status: None,
             runners: Vec::new(),
             linux_only: false,
+            dependencies: Vec::new(),
         });
         merge(&mut mods);
         assert_eq!(mods.len(), 1);
@@ -1556,6 +1582,7 @@ mod tests {
             installed_status: None,
             runners: Vec::new(),
             linux_only: false,
+            dependencies: Vec::new(),
         };
         let extension = DiscoveryMod {
             id: "extension".into(),

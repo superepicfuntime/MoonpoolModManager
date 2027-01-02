@@ -1,6 +1,6 @@
 import { command } from "./settings.ts"
 
-export type Dependency = { id: string; range: string | null }
+export type Dependency = { id: string; range: string | null; optional?: boolean }
 export type DependencySuggestion = { modId: string; name: string; version: string; status: string }
 export type DependencyWarning = { id: string; range: string | null; status: "missing" | "disabled" | "unavailable" | "incompatible" | "manual"; detail: string; suggestions?: DependencySuggestion[] }
 
@@ -25,13 +25,13 @@ export function setDependencies(modId: string, version: string, dependencies: De
 }
 
 export function formatDependencies(dependencies: Dependency[]): string {
-  return dependencies.map((dependency) => dependency.range ? `${dependency.id}|${dependency.range}` : dependency.id).join("\n")
+  return dependencies.map((dependency) => `${dependency.id}|${dependency.range ?? ""}${dependency.optional ? "|optional" : ""}`).join("\n")
 }
 
 export function parseDependencies(text: string): Dependency[] {
   return text.split("\n").map((line) => line.trim()).filter((line) => line && line !== "|").map((line) => {
-    const [id, ...range] = line.split("|")
-    return { id: id.trim(), range: range.join("|").trim() || null }
+    const [id, range, optional] = line.split("|")
+    return { id: id.trim(), range: range?.trim() || null, ...(optional==="optional" ? {optional:true} : {}) }
   })
 }
 

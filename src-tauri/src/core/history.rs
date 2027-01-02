@@ -224,6 +224,14 @@ impl Catalog {
         )?;
         Ok(())
     }
+
+    pub fn clear_error(&self, id: i64) -> Result<(), CoreError> {
+        self.connect()?.execute(
+            "DELETE FROM error_history WHERE id=?1 AND profile_id=(SELECT id FROM active_profile)",
+            [id],
+        )?;
+        Ok(())
+    }
 }
 
 pub(super) fn versions(

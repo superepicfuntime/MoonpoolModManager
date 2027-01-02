@@ -44,6 +44,8 @@ export function clearErrors(): Promise<void> {
   return command<void>("clear_errors")
 }
 
+export function clearError(id:number): Promise<void> { return command<void>("clear_error",{id}) }
+
 export function getDashboard(): Promise<DashboardSummary> {
   return command<DashboardSummary>("get_dashboard")
 }

@@ -6,7 +6,10 @@ export type UpdateResult = { repository: string; release: Release | null; compar
 export type UpdateCheck = { checkedAt: string; error: string | null }
 export type GithubAuthStatus = { available: boolean; authenticated: boolean; login: string | null; source: string | null }
 export const unsupportedUpdateMessage = "This source does not publish a version; check it manually."
-export function unsupportedUpdate(message: string): boolean { return message === unsupportedUpdateMessage || message.includes("does not list a mod version") }
+export function unsupportedUpdate(message: string): boolean {
+  const text=message.toLowerCase()
+  return text===unsupportedUpdateMessage.toLowerCase() || text.includes("does not list a mod version") || text.includes("automatic update checking is not supported") || text.includes("browser interaction") || text.includes("cloudflare") || text.includes("just a moment") || text.includes("requires sign-in") || text.includes("requires browser") || text.includes("429") || text.includes("403") || text.includes("503") || text.includes("rate limit") || text.includes("too many requests") || text.includes("mod website did not return html")
+}
 export function githubAuthStatus(): Promise<GithubAuthStatus> { return command<GithubAuthStatus>("github_auth_status") }
 export function githubLogin(): Promise<GithubAuthStatus> { return command<GithubAuthStatus>("github_auth_login") }
 export function githubLogout(): Promise<GithubAuthStatus> { return command<GithubAuthStatus>("github_auth_logout") }
@@ -62,6 +65,21 @@ export function cleanRepositoryInput(value: string): string {
     if (parts.length > 2 && !["releases", "issues", "pulls", "actions", "wiki", "tree", "blob", "commit", "commits", "compare", "tags", "discussions", "projects", "security"].includes(parts[2])) return trimmed
     return `${parts[0]}/${parts[1].replace(/\.git$/, "")}`
   } catch { return trimmed }
+}
+
+export function repositoryFromSource(value: string): string | null {
+  const text=value.trim()
+  try {
+    const url=new URL(text)
+    if (url.protocol!=="https:" || url.username || url.password) return null
+    const host=url.hostname.toLowerCase()
+    if (!["github.com","www.github.com","gitlab.com","codeberg.org","gitea.com","git.gtahub.st"].includes(host) && !host.startsWith("gitlab.") && !host.startsWith("gitea.") && !host.startsWith("forgejo.")) return null
+    const parts=url.pathname.split("/").filter(Boolean)
+    if (parts.length<2) return null
+    if (host==="github.com" || host==="www.github.com") return cleanRepositoryInput(text).includes("/") ? cleanRepositoryInput(text) : null
+    if (host==="gitlab.com" || host.startsWith("gitlab.")) { const project=parts.join("/").split("/-/")[0].replace(/\.git$/,""); return project.split("/").length>=2 ? `https://${host}/${project}` : null }
+    return `https://${host}/${parts[0]}/${parts[1].replace(/\.git$/,"")}`
+  } catch { return null }
 }
 
 export function sourceLabel(repository: string | null, fallback?: string): string {

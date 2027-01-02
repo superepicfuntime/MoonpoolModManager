@@ -2729,6 +2729,7 @@ mod tests {
                 vec![crate::core::dependencies::Dependency {
                     id: "missing".into(),
                     range: Some(">=1.0.0".into()),
+                    optional: false,
                 }],
             )
             .unwrap();

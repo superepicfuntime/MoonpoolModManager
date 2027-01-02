@@ -83,6 +83,9 @@ Supporting a website or checking a release does not mean Moonpool has vetted it.
   and prefers a linked Git repository when available. It follows redirects and
   links between supported websites to find the original source. VISE descriptions
   are also searched for a public Git repository when no source URL is provided.
+  Known Git URLs entered as a manual source are linked automatically.
+  Rate limits, browser challenges, and sources without a published version stay
+  quiet during automatic checks; explicit checks still show their details.
   If that repository has no usable releases, Moonpool falls back to the website.
 - Public downloads are supported. If a site requires a browser challenge or
   sign-in, download there and import the archive yourself. If a page does not
@@ -139,6 +142,14 @@ runtime filenames or explicit IDs; if several entries match, Moonpool warns
 and leaves the identity for review instead of guessing.
 
 ## Deploying
+
+Compatibility files can supply optional asset choices and declarative file rules.
+Built-in rules are bundled with Moonpool; custom rules can be imported in
+Settings or added manually to AppData `moonpoolmodmanager/compat`. Optional
+dependencies are retained but do not produce missing-dependency warnings.
+Third-party install scripts are not executed.
+The bundled Epilogue VI rule offers its optional Extended Home Life plugin and
+excludes release documentation and images from deployment.
 
 - Moonpool hard links files when both folders share a volume and copies them
   otherwise. You can require hard links, copies, or symbolic links globally or

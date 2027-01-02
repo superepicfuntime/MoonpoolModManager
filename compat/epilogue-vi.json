@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "id": "epilogue-vi",
+  "name": "Epilogue VI",
+  "excludes": ["**/images/**", "**/docs/**", "**/source/**", "**/src/**", "**/library/**", "**/README*", "**/LICENSE*"],
+  "dependencies": [{"id":"vise","range":">=1.2.0"}],
+  "options": [
+    {"id":"extended-home","name":"Extended Home Life","description":"Optional native library; choose the Windows version when offered.","default":false,"files":["**/optional/**/epilogue*.dll","**/optional/**/epilogue*.asi","**/optional/**/epilogue*.so","optional/epilogue*.asi","optional/epilogue*.so"],"destinations":{"optional/epilogue_vi_home.asi":"plugins/epilogue_vi_home.asi"}}
+  ]
+}

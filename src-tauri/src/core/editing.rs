@@ -195,13 +195,28 @@ impl Catalog {
                 }
             }
         }
-        let repository = edit
+        let mut repository = edit
             .repository
             .as_deref()
             .filter(|value| !value.trim().is_empty())
             .map(super::git_sources::normalize_repository)
             .transpose()?;
-        let source_url = super::import::manual_source_url(edit.source_url)?;
+        let mut source_url = super::import::manual_source_url(edit.source_url)?;
+        if let Some(detected) = source_url
+            .as_deref()
+            .and_then(super::git_sources::repository_from_source)
+        {
+            if repository
+                .as_ref()
+                .is_some_and(|value| !value.eq_ignore_ascii_case(&detected))
+            {
+                return Err(invalid(
+                    "choose either the Git repository or the manual source URL, not conflicting repositories",
+                ));
+            }
+            repository = Some(detected);
+            source_url = None;
+        }
         let folder_path = edit.folder_path.map(validate_folder_source).transpose()?;
         if repository.is_some() && source_url.is_some() {
             return Err(invalid(
@@ -492,7 +507,7 @@ impl Catalog {
                         [version_id],
                     )?;
                     for dependency in changed {
-                        transaction.execute("INSERT INTO version_dependencies (version_id,dependency_id,range) VALUES (?1,?2,?3)", params![version_id, dependency.id, dependency.range])?;
+                        transaction.execute("INSERT INTO version_dependencies (version_id,dependency_id,range,optional) VALUES (?1,?2,?3,?4)", params![version_id, dependency.id, dependency.range,dependency.optional])?;
                     }
                 }
                 for (version, changed) in destinations {
@@ -1067,6 +1082,7 @@ mod tests {
                     vec![Dependency {
                         id: dependency.into(),
                         range: None,
+                        optional: false,
                     }],
                 )]),
                 exclusions: vec!["plugins/new/**".into()],

@@ -10,7 +10,7 @@ import { formatDependencies, parseDependencies } from "@/lib/dependencies"
 import { errorMessage } from "@/lib/errors"
 import { parseExclusions } from "@/lib/exclusions"
 import { getModEditData, modIdConflict, saveModEdit, type CatalogMod, type DeploymentDestination, type ModEditData } from "@/lib/imports"
-import { cleanRepositoryInput } from "@/lib/github"
+import { cleanRepositoryInput, repositoryFromSource } from "@/lib/github"
 import { ErrorNotice } from "@/components/error-notice"
 import { Notice } from "@/components/notice"
 import { automaticConfig, configFile, isManifest, isViseRuntimeData } from "@/lib/config-files"
@@ -94,8 +94,10 @@ export function EditModDialog({ mod, mods, cache, busy, error, notice, onBusy, o
     if (!data) return
     onBusy(true)
     try {
-      const saved = { ...mod, id: id.trim(), name: name.trim(), repository: cleanRepositoryInput(repository) || null, sourceUrl: manualLink.trim() || null }
+      const detected=repositoryFromSource(manualLink)
+      const saved = { ...mod, id: id.trim(), name: name.trim(), repository: cleanRepositoryInput(repository) || detected || null, sourceUrl: manualLink.trim() && !detected ? manualLink.trim() : null }
       setRepository(saved.repository ?? "")
+      setManualLink(saved.sourceUrl ?? "")
       const nextFolder = folderPath.trim() || null
       const parsedExclusions = parseExclusions(exclusions)
       await saveModEdit({
@@ -181,7 +183,7 @@ export function EditModDialog({ mod, mods, cache, busy, error, notice, onBusy, o
             {onReviewUpdate && <Button variant="outline" disabled={busy} onClick={() => onReviewUpdate(mod)}>Review releases</Button>}
           </div>
         </div>
-        <p className="text-xs text-muted-foreground">Choose either a Git repository or a manual source URL. Clear one to use the other. Supported mod websites can also be checked for updates.</p>
+        <p className="text-xs text-muted-foreground">Git URLs entered as a manual source are linked automatically. Supported mod websites can also be checked for updates.</p>
       </section>
       <section id="edit-dependencies" tabIndex={-1} aria-labelledby="edit-dependencies-title" className="scroll-mt-12 space-y-2 border-t border-white/8 pt-4 outline-none focus-visible:ring-1 focus-visible:ring-theme-accent/50">
         <h3 id="edit-dependencies-title" className="text-sm font-semibold">Dependencies</h3>

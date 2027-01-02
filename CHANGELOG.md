@@ -7,6 +7,18 @@
 Entries are grouped by version; historical versions without a standalone release
 are marked below.
 
+## 1.7.10
+
+- Increase the default window size and keep selected Library actions visible
+  without horizontal scrolling, including at the previous default width.
+- Add single-error clearing in Activity, optional dependencies, VISE ABI
+  requirement inference, and curated requirement details.
+- Add declarative compatibility files with optional asset choices, including
+  Epilogue VI's optional Extended Home Life plugin; support bundled and AppData
+  rules without running third-party scripts.
+- Quiet known source-check failures and automatically link known Git URLs
+  entered as manual sources.
+
 ## 1.7.9
 
 - Fix clear buttons in searches and filters so edge clicks work and focus returns

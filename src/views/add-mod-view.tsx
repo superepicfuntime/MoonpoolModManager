@@ -19,12 +19,12 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
-import { discardImport, getImportDecisions, getModEditData, inspectImport, inspectLoader, listMods, modIdConflict, stageImport, type CatalogMod, type Inspection, type SourceKind } from "@/lib/imports"
+import { compatMatch, discardImport, getImportDecisions, getModEditData, inspectImport, inspectLoader, listMods, modIdConflict, stageImport, type CatalogMod, type Inspection, type SourceKind } from "@/lib/imports"
 import { Input } from "@/components/ui/input"
 import { GithubRelease } from "@/components/github-release"
 import { folderVersion, importVersion } from "@/lib/versions"
 import { getVersions } from "@/lib/history"
-import { checkRepository, cleanRepositoryInput, downloadGithub, isWebSource, setRepository, type Release, type ReleaseAsset } from "@/lib/github"
+import { checkRepository, cleanRepositoryInput, downloadGithub, isWebSource, repositoryFromSource, setRepository, type Release, type ReleaseAsset } from "@/lib/github"
 import type { PendingImport } from "@/types"
 import { formatDependencies, parseDependencies } from "@/lib/dependencies"
 import { DependencyEditor } from "@/components/lazy-dependency-editor"
@@ -118,6 +118,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
   const [metadataChangesList, setMetadataChangesList] = useState<string[]>([])
   const [showExcluded, setShowExcluded] = useState(false)
   const [showAutomatic, setShowAutomatic] = useState(false)
+  const [compatChoices,setCompatChoices]=useState<Record<string,boolean>>({})
   const [pendingFailed, setPendingFailed] = useState(false)
   const [retry, setRetry] = useState(0)
   const [updatingModId, setUpdatingModId] = useState<string | null>(null)
@@ -145,6 +146,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       } catch (error) { setError(errorMessage(error)) }
     }
     setDestinations(destinations)
+    setCompatChoices(Object.fromEntries((result.compatOptions??[]).map((option)=>[option.id,option.default])))
     setExcludedFiles(exclusions)
     setConfigOverrides(configs)
     const previous = await previousMetadata(modId)
@@ -179,6 +181,18 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
     if (!inspection) return
     setUpdatingModId(mod.id); setId(mod.id); setName(mod.name)
     await applyDecisions(inspection, mod.id)
+  }
+
+  function chooseCompat(id:string,enabled:boolean) {
+    const option=inspection?.compatOptions?.find((item)=>item.id===id)
+    if(!option||!inspection)return
+    setCompatChoices((current)=>({...current,[id]:enabled}))
+    for(const file of inspection.files.filter((file)=>option.files.some((pattern)=>compatMatch(pattern,file.path)))) {
+      if (file.path.toLowerCase().endsWith(".so")) continue
+      const destination=option.destinations[file.path] ?? file.suggestedDestination ?? `plugins/${file.path.split("/").slice(-1)[0]}`
+      setExcludedFiles((current)=>({...current,[file.path]:!enabled}))
+      if(enabled)setDestinations((current)=>({...current,[file.path]:destination}))
+    }
   }
 
   async function pickManual() {
@@ -245,7 +259,10 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
       setExcludedDirs({})
       setLinkedRepository(pendingImport.repository && !isWebSource(pendingImport.repository) ? pendingImport.repository : null)
       setLinkedVersion(pendingImport.source === "folder" ? null : pendingImport.version)
-      setManualLink(pendingImport.sourceUrl ?? (isWebSource(pendingImport.repository) ? pendingImport.repository : ""))
+      const manual=pendingImport.sourceUrl ?? (isWebSource(pendingImport.repository) ? pendingImport.repository : "")
+      const detected=repositoryFromSource(manual)
+      if (detected) setLinkedRepository(detected)
+      setManualLink(detected ? "" : manual)
       // Consuming the import deactivates this effect, so the finally below would skip this.
       setBusy(false)
       setError(null)
@@ -510,6 +527,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
           {inspection.source === "folder" && inspection.id === null && inspection.name === null && <p className="text-xs text-theme-accent-soft">This folder has no reliable mod identity. Enter a mod ID and display name before staging.</p>}
           {metadataChangesList.length > 0 && <p role="status" className="text-xs text-theme-accent-soft">Metadata changed: {metadataChangesList.join(", ")}. Review before staging.</p>}
           {inspection.metadataWarnings?.map((warning)=><p key={warning} role="status" className="text-xs text-amber-100">{warning}</p>)}
+          {inspection.compatOptions?.map((option)=><label key={option.id} className="flex items-center gap-2 text-xs"><Checkbox aria-label={option.name} checked={compatChoices[option.id]??option.default} onChange={(event)=>chooseCompat(option.id,event.target.checked)} /><span>{option.name}<span className="ml-2 text-muted-foreground">{option.description}</span></span></label>)}
           {inspection.metadata?.destinations && <p className="text-xs text-muted-foreground">Manifest destinations: {Object.entries(inspection.metadata.destinations).map(([path, destination]) => `${path} → ${destination}`).join("; ")}</p>}
           {inspection.metadata?.configFiles?.length ? <p className="text-xs text-muted-foreground">Manifest configs: {inspection.metadata.configFiles.join(", ")}</p> : null}
           <div className="space-y-2">

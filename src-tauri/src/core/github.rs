@@ -505,10 +505,13 @@ impl Catalog {
                             "link a Git repository or enter a mod source URL first".into(),
                         )
                     })?;
-                if !super::web_sources::website(&source) {
+                if let Some(git) = super::git_sources::repository_from_source(&source) {
+                    git
+                } else if !super::web_sources::website(&source) {
                     return Err(CoreError::Github("automatic update checking is not supported for this source; open the mod page to check manually".into()));
+                } else {
+                    source
                 }
-                source
             }
         };
         let version: String = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| row.get(0))?;
@@ -569,10 +572,10 @@ impl Catalog {
                 [&mod_id],
                 |row| row.get(0),
             )?;
-            if manual
-                .as_ref()
-                .is_some_and(|value| !value.trim().is_empty())
-            {
+            if manual.as_ref().is_some_and(|value| {
+                !value.trim().is_empty()
+                    && super::git_sources::repository_from_source(value).is_none()
+            }) {
                 return Err(CoreError::InvalidImport(
                     "remove the manual source URL before linking a Git repository".into(),
                 ));
@@ -590,6 +593,9 @@ impl Catalog {
             "UPDATE mods SET repository=?1 WHERE id=?2",
             params![repository, mod_id],
         )?;
+        if repository.is_some() {
+            connection.execute("UPDATE mods SET source_url=NULL WHERE id=?1 AND source_url IS NOT NULL AND (source_url LIKE 'https://github.com/%' OR source_url LIKE 'https://www.github.com/%' OR source_url LIKE 'https://gitlab.com/%' OR source_url LIKE 'https://codeberg.org/%' OR source_url LIKE 'https://gitea.com/%' OR source_url LIKE 'https://git.gtahub.st/%')",[&mod_id])?;
+        }
         if previous != repository {
             connection.execute("DELETE FROM update_cache WHERE mod_id=?1", [&mod_id])?;
             connection.execute("DELETE FROM update_checks WHERE mod_id=?1", [&mod_id])?;
@@ -620,7 +626,20 @@ impl Catalog {
             .optional()?
             .unwrap_or_default();
         let manual_source = repository.is_none() && source.is_some();
+        let detected = source
+            .as_deref()
+            .and_then(super::git_sources::repository_from_source);
+        let manual_source = manual_source && detected.is_none();
+        if repository.is_none() && detected.is_some() {
+            connection.execute(
+                "UPDATE mods SET repository=?1,source_url=NULL WHERE id=?2",
+                params![detected, mod_id],
+            )?;
+            connection.execute("DELETE FROM update_cache WHERE mod_id=?1", [&mod_id])?;
+            super::staging_recovery::write_mod(&connection, &mod_id)?;
+        }
         let repository = repository
+            .or(detected)
             .or_else(|| {
                 if mod_id == "vise" {
                     Some("letilav0/VISE".into())
@@ -639,6 +658,8 @@ impl Catalog {
             .ok_or_else(|| {
                 CoreError::Github("link a Git repository or enter a mod source URL first".into())
             })?;
+        let manual_source =
+            manual_source && !super::git_sources::repository_from_source(&repository).is_some();
         if related_extension_repository(&name, &repository) {
             let message = "This linked repository appears to belong to a related extension, not this mod. Verify the source in Edit.";
             connection.execute("DELETE FROM update_cache WHERE mod_id=?1", [&mod_id])?;

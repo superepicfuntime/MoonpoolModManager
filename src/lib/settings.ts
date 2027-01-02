@@ -30,6 +30,8 @@ export function getSettings(): Promise<Settings> {
 }
 
 export function openLogs(): Promise<void> { return command<void>("open_logs") }
+export function importCompat(path:string):Promise<string> { return command("import_compat",{path}) }
+export function compatFolder():Promise<string> { return command("compat_folder") }
 
 export function getSetupAttention(): Promise<boolean> { return command<boolean>("get_setup_attention") }
 

@@ -32,6 +32,7 @@ export type Inspection = {
   loader: boolean
   metadata?: ModMetadata | null
   metadataWarnings?: string[]
+  compatOptions?: Array<{id:string;name:string;description:string;default:boolean;files:string[];destinations:Record<string,string>}>
 }
 
 export type CatalogMod = {
@@ -68,6 +69,20 @@ export type StageRequest = {
 }
 
 export type ImportDecision = { destination: string | null; exclude: boolean; configOverride?: boolean | null }
+
+export function compatMatch(pattern:string,path:string):boolean {
+  const normalized=(value:string)=>value.replace(/\\/g,"/").toLowerCase()
+  const glob=normalized(pattern).split("/").filter(Boolean)
+  const parts=normalized(path).split("/").filter(Boolean)
+  const match=(i:number,j:number):boolean=>{
+    if(i===glob.length)return j===parts.length
+    if(glob[i]==="**")return match(i+1,j)||j<parts.length&&match(i,j+1)
+    if(j===parts.length)return false
+    const expression=glob[i].split("*").map((part)=>part.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join(".*")
+    return new RegExp(`^${expression}$`).test(parts[j])&&match(i+1,j+1)
+  }
+  return match(0,0)
+}
 export function getImportDecisions(modId: string, paths: string[]): Promise<Record<string, ImportDecision>> {
   return command<Record<string, ImportDecision>>("get_import_decisions", { modId, paths })
 }

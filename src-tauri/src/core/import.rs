@@ -106,6 +106,8 @@ pub struct Inspection {
     pub metadata: Option<ModMetadata>,
     #[serde(default)]
     pub metadata_warnings: Vec<String>,
+    #[serde(default)]
+    pub compat_options: Vec<super::compat::OptionRule>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,6 +201,13 @@ impl Catalog {
     ) -> Result<Option<String>, CoreError> {
         paths::id(&mod_id)?;
         let url = manual_source_url(url)?;
+        if let Some(repository) = url
+            .as_deref()
+            .and_then(super::git_sources::repository_from_source)
+        {
+            self.set_repository(mod_id, Some(repository))?;
+            return Ok(None);
+        }
         let connection = self.connect()?;
         let exists = connection
             .query_row("SELECT 1 FROM mods WHERE id=?1", [&mod_id], |_| Ok(()))
@@ -386,6 +395,15 @@ impl Catalog {
                 })
             };
             let global_exclusions = self.exclusions(inferred_id.clone())?;
+            let compat = if let Some(id) = &inferred_id {
+                self.compat(id)?
+            } else {
+                None
+            };
+            let compat_options = compat
+                .as_ref()
+                .map(|value| value.options.clone())
+                .unwrap_or_default();
             let game = self.settings()?.game_path.map(PathBuf::from);
             for file in &mut files {
                 if loader {
@@ -411,6 +429,11 @@ impl Catalog {
                                 .iter()
                                 .find(|(path, _)| path.eq_ignore_ascii_case(&file.path))
                                 .map(|(_, destination)| destination.clone())
+                        })
+                        .or_else(|| {
+                            compat
+                                .as_ref()
+                                .and_then(|value| super::compat::destination(value, &file.path))
                         })
                         .or_else(|| {
                             metadata
@@ -442,7 +465,32 @@ impl Catalog {
                                     }
                                 })
                         });
-                    if file.destination.is_none() && !file.metadata && is_native(&file.path) {
+                    if let Some(value) = &compat
+                        && let Some(option) = super::compat::option(value, &file.path)?
+                    {
+                        file.optional = true;
+                        if !option.default {
+                            file.destination = None;
+                            file.auto_excluded = true;
+                            file.exclusion_reason = Some(format!("Optional: {}", option.name));
+                        }
+                        if let Some(destination) = option.destinations.get(&file.path) {
+                            file.suggested_destination = Some(destination.clone());
+                            if option.default {
+                                file.destination = Some(destination.clone());
+                            }
+                        }
+                        if file.path.to_ascii_lowercase().ends_with(".so") {
+                            file.destination = None;
+                            file.suggested_destination = None;
+                            file.exclusion_reason = Some("Linux-only optional file".into());
+                        }
+                    }
+                    if file.destination.is_none()
+                        && file.suggested_destination.is_none()
+                        && !file.metadata
+                        && is_native(&file.path)
+                    {
                         file.suggested_destination = Some(format!(
                             "{}/{}",
                             native_folder(&file.path),
@@ -478,6 +526,15 @@ impl Catalog {
                     } else {
                         super::exclusions::automatic(&file.path)
                     };
+                    if let Some(value) = &compat
+                        && super::compat::excluded(value, &file.path)?
+                    {
+                        file.destination = None;
+                        file.optional = true;
+                        file.auto_excluded = true;
+                        file.exclusion_reason = Some("Excluded by compatibility file".into());
+                        file.automatic = true;
+                    }
                     file.automatic = automatic.is_some();
                     let global = super::exclusions::matching_pattern(
                         &global_exclusions.global,
@@ -572,6 +629,16 @@ impl Catalog {
                 }
             }
             let mut dependencies = metadata.dependencies.clone();
+            if let Some(value) = &compat {
+                for dependency in &value.dependencies {
+                    if !dependencies
+                        .iter()
+                        .any(|item| item.id.eq_ignore_ascii_case(&dependency.id))
+                    {
+                        dependencies.push(dependency.clone());
+                    }
+                }
+            }
             if metadata.package.is_some()
                 && !dependencies
                     .iter()
@@ -580,6 +647,7 @@ impl Catalog {
                 dependencies.push(Dependency {
                     id: "vise".into(),
                     range: None,
+                    optional: false,
                 });
             }
             let loader_mod = if !loader {
@@ -625,6 +693,7 @@ impl Catalog {
                         }
                     }),
                     range: None,
+                    optional: false,
                 });
             }
             let existing_loader = if loader {
@@ -687,6 +756,7 @@ impl Catalog {
                 loader,
                 metadata: metadata_fields,
                 metadata_warnings,
+                compat_options,
             };
             fs::write(
                 token_root.join("inspection.json"),
@@ -734,6 +804,14 @@ impl Catalog {
         }
         let loader_id = loader_id(&connection)?;
         let source_url = manual_source_url(request.source_url.clone())?;
+        let linked_repository = source_url
+            .as_deref()
+            .and_then(super::git_sources::repository_from_source);
+        let source_url = if linked_repository.is_some() {
+            None
+        } else {
+            source_url
+        };
         let previous_url = connection
             .query_row(
                 "SELECT source_url FROM mods WHERE id=?1",
@@ -742,7 +820,11 @@ impl Catalog {
             )
             .optional()?
             .flatten();
-        let saved_url = source_url.clone().or(previous_url);
+        let saved_url = if linked_repository.is_some() {
+            None
+        } else {
+            source_url.clone().or(previous_url)
+        };
         if source_url.is_some() {
             if inspection.source == SourceKind::Folder {
                 return Err(invalid(
@@ -959,6 +1041,14 @@ impl Catalog {
                 params![url, request.id],
             )?;
         }
+        if let Some(repository) = &linked_repository {
+            transaction.execute(
+                "UPDATE mods SET repository=?1,source_url=NULL WHERE id=?2",
+                params![repository, request.id],
+            )?;
+            transaction.execute("DELETE FROM update_cache WHERE mod_id=?1", [&request.id])?;
+            transaction.execute("DELETE FROM update_checks WHERE mod_id=?1", [&request.id])?;
+        }
         if let Some(exclusions) = exclusions {
             transaction.execute("DELETE FROM mod_exclusions WHERE mod_id=?1", [&request.id])?;
             for pattern in exclusions {
@@ -976,7 +1066,7 @@ impl Catalog {
             .replace('\\', "/");
         let version_id = transaction.query_row("INSERT INTO mod_versions (mod_id, version, payload_path, original_archive_path) VALUES (?1, ?2, ?3, ?4) RETURNING id", params![request.id, request.version, payload_path, archive], |row| row.get::<_, i64>(0))?;
         for dependency in &request.dependencies {
-            transaction.execute("INSERT INTO version_dependencies (version_id, dependency_id, range) VALUES (?1, ?2, ?3)", params![version_id, dependency.id, dependency.range])?;
+            transaction.execute("INSERT INTO version_dependencies (version_id, dependency_id, range, optional) VALUES (?1, ?2, ?3, ?4)", params![version_id, dependency.id, dependency.range,dependency.optional])?;
         }
         for (
             file,
@@ -1033,6 +1123,7 @@ impl Catalog {
             [&request.id],
             |row| row.get::<_, Option<String>>(0),
         )?;
+        let repository = linked_repository.or(repository);
         Ok(CatalogMod {
             id: request.id,
             name: request.name,
@@ -2002,6 +2093,8 @@ pub(super) struct Metadata {
     min_vise_version: Option<String>,
     #[serde(alias = "maxViseVersion")]
     max_vise_version: Option<String>,
+    #[serde(alias = "viseAbi", alias = "vise_abi", alias = "abi")]
+    vise_abi: Option<String>,
     #[serde(alias = "exclude")]
     pub(super) exclusions: Option<Vec<String>>,
     #[serde(rename = "configFiles", alias = "config_files", alias = "configs")]
@@ -2336,6 +2429,7 @@ fn parse_metadata_files(
             metadata.dependencies.push(Dependency {
                 id: "vise".into(),
                 range: Some(bounds),
+                optional: false,
             });
         }
         if let Err(error) = dependencies::validate(&metadata.dependencies) {
@@ -2349,6 +2443,21 @@ fn parse_metadata_files(
             metadata.min_vise_version = None;
             metadata.max_vise_version = None;
         }
+    }
+    if let Some(abi) = metadata
+        .vise_abi
+        .as_deref()
+        .and_then(dependencies::abi_version)
+        && !metadata
+            .dependencies
+            .iter()
+            .any(|dependency| dependency.id.eq_ignore_ascii_case("vise"))
+    {
+        metadata.dependencies.push(Dependency {
+            id: "vise".into(),
+            range: Some(format!(">={abi}")),
+            optional: false,
+        });
     }
     let package_manifest = Path::new(&first.path)
         .file_name()
@@ -2385,6 +2494,7 @@ fn parse_metadata_files(
             metadata.dependencies.push(Dependency {
                 id: "vise".into(),
                 range: None,
+                optional: false,
             });
         }
     }
@@ -3154,6 +3264,31 @@ mod tests {
     }
 
     #[test]
+    fn manual_git_urls_are_linked_on_import_and_edit() {
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("sample.zip");
+        archive(&source, &[("plugins/sample.asi", b"binary")]);
+        let inspection = catalog
+            .inspect_import(source.to_string_lossy().into(), SourceKind::Archive)
+            .unwrap();
+        let mut request = request(&inspection, "sample", "Sample", "1");
+        request.source_url = Some("https://github.com/owner/sample/releases/latest?ref=mod".into());
+        let staged = catalog.stage_import(request).unwrap();
+        assert_eq!(staged.repository.as_deref(), Some("owner/sample"));
+        assert!(staged.source_url.is_none());
+        catalog
+            .set_mod_source_url(
+                "sample".into(),
+                Some("https://gitlab.com/group/sub/sample/-/releases".into()),
+            )
+            .unwrap();
+        assert_eq!(
+            catalog.list_mods().unwrap()[0].repository.as_deref(),
+            Some("https://gitlab.com/group/sub/sample")
+        );
+    }
+
+    #[test]
     fn reuses_explicit_destinations_and_exclusions_for_updated_archives() {
         let (_root, catalog, _, _) = setup();
         let connection = catalog.connect().unwrap();
@@ -3353,6 +3488,53 @@ mod tests {
                 .is_some_and(|path| path.starts_with("packages/epilogue-vi/"))
         }));
         assert!(inspection.metadata_warnings.is_empty());
+    }
+
+    #[test]
+    fn compat_offers_epilogue_optional_library_and_excludes_release_media() {
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("epilogue-vi.zip");
+        archive(
+            &source,
+            &[
+                (
+                    "mods.json",
+                    br#"{"id":"epilogue-vi","name":"Epilogue VI","version":"0.5.5"}"#,
+                ),
+                ("scripts/epilogue_vi.luau", b"script"),
+                ("optional/epilogue_vi_home.asi", b"native"),
+                ("optional/epilogue_vi_home.so", b"linux"),
+                ("images/cover.png", b"image"),
+            ],
+        );
+        let inspection = catalog
+            .inspect_import(source.to_string_lossy().into(), SourceKind::Archive)
+            .unwrap();
+        assert_eq!(inspection.compat_options[0].id, "extended-home");
+        assert!(
+            inspection
+                .dependencies
+                .iter()
+                .any(|item| item.id == "vise" && item.range.as_deref() == Some(">=1.2.0"))
+        );
+        assert!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path == "images/cover.png")
+                .unwrap()
+                .auto_excluded
+        );
+        let optional = inspection
+            .files
+            .iter()
+            .find(|file| file.path == "optional/epilogue_vi_home.asi")
+            .unwrap();
+        assert!(optional.optional);
+        assert_eq!(
+            optional.suggested_destination.as_deref(),
+            Some("plugins/epilogue_vi_home.asi")
+        );
     }
 
     #[test]
@@ -3653,6 +3835,7 @@ mod tests {
                 request.dependencies = vec![crate::core::dependencies::Dependency {
                     id: "BASE".into(),
                     range: None,
+                    optional: false,
                 }];
             }
             let staged = catalog.stage_import(request).unwrap();
