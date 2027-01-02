@@ -3,6 +3,7 @@ import test from "node:test"
 import { latestError, readErrorCursor, unreadErrors } from "../../../src/lib/error-attention.ts"
 import { errorGuidance } from "../../../src/lib/error-guidance.ts"
 import { minorError } from "../../../src/lib/errors.ts"
+import { repositoryFromSource, unsupportedUpdate } from "../../../src/lib/github.ts"
 
 test("error attention tracks the latest occurrence and survives stored cursor parsing", () => {
   const errors = [{ id: 1, lastSeenAt: "2026-01-01" }, { id: 2, lastSeenAt: "2026-01-02" }, { id: 3, lastSeenAt: "2026-01-02" }]
@@ -29,4 +30,12 @@ test("error guidance offers specific next steps and a safe generic fallback", ()
   assert.ok(errorGuidance("Library", "staged file changed").some((step) => step.includes("Review / reset staging")))
   assert.ok(errorGuidance("Settings", "game folder does not exist").some((step) => step.includes("Settings")))
   assert.ok(errorGuidance("Application", "unexpected failure").some((step) => step.includes("logs folder")))
+})
+
+test("known source trouble is quiet and Git manual URLs are recognized", () => {
+  for (const text of ["403 Forbidden","429 Too Many Requests","503 Service Unavailable","browser interaction","Cloudflare","does not list a mod version"]) assert.equal(unsupportedUpdate(text),true,text)
+  assert.equal(unsupportedUpdate("404 Not Found"),false)
+  assert.equal(repositoryFromSource("https://github.com/owner/repo/releases/latest?ref=mod"),"owner/repo")
+  assert.equal(repositoryFromSource("https://gitlab.com/group/sub/repo/-/releases"),"https://gitlab.com/group/sub/repo")
+  assert.equal(repositoryFromSource("https://example.com/owner/repo"),null)
 })

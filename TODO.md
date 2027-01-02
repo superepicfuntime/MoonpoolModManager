@@ -11,7 +11,7 @@ No active milestones.
 
 ## Later milestones
 
-No later milestones.
+- [ ] Consider sandboxed, explicitly approved execution of third-party install scripts.
 
 ## Completed
 

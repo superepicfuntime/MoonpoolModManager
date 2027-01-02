@@ -622,8 +622,8 @@ fn insert(connection: &Connection, record: &StagedVersion) -> Result<(), CoreErr
     let version_id=transaction.query_row("INSERT INTO mod_versions (mod_id,version,payload_path,original_archive_path,imported_at) VALUES (?1,?2,?3,?4,COALESCE(?5,strftime('%Y-%m-%dT%H:%M:%fZ','now'))) RETURNING id",params![record.id,record.version,format!("{}/{}/payload",record.id,record.version),record.original_archive,record.imported_at],|row|row.get::<_,i64>(0))?;
     for dependency in &record.dependencies {
         transaction.execute(
-            "INSERT INTO version_dependencies (version_id,dependency_id,range) VALUES (?1,?2,?3)",
-            params![version_id, dependency.id, dependency.range],
+            "INSERT INTO version_dependencies (version_id,dependency_id,range,optional) VALUES (?1,?2,?3,?4)",
+            params![version_id, dependency.id, dependency.range,dependency.optional],
         )?;
     }
     for file in &record.files {
@@ -702,6 +702,7 @@ mod tests {
                 vec![Dependency {
                     id: "base".into(),
                     range: Some(">=1".into()),
+                    optional: false,
                 }],
             )
             .unwrap();

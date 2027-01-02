@@ -84,6 +84,9 @@ Existing staging folders are recovered automatically as staged mods, with
 per-version records that preserve their sources and file decisions.
 Linux-only releases are filtered; runner compatibility is shown when a source
 lists supported runners and never blocks an import.
+Known Git URLs entered as manual sources are linked automatically. Imports can
+offer optional mod files through compatibility rules, and optional dependencies
+do not prevent deployment.
 
 See [adding mods and supported sources](docs/mods.md#adding-mods) for import
 rules, exclusions, manual downloads, and source handling.
@@ -104,7 +107,8 @@ versions, and Library actions.
 
 ## Keeping mods healthy
 
-Use **Verify Files**, update checks, and rollback when needed. See
+Use **Verify Files**, update checks, and rollback when needed. Activity can
+clear a single error without clearing the rest. See
 [updates and rollback](docs/mods.md#keeping-mods-healthy) for folder updates,
 automatic deployment, and shareable mod lists.
 

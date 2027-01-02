@@ -511,6 +511,36 @@ pub fn normalize_repository(value: &str) -> Result<String, CoreError> {
     }
 }
 
+pub fn repository_from_source(value: &str) -> Option<String> {
+    let value = value.trim();
+    let url = Url::parse(value).ok()?;
+    if !matches!(url.scheme(), "https" | "http")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    if !matches!(
+        host.as_str(),
+        "github.com"
+            | "www.github.com"
+            | "gitlab.com"
+            | "codeberg.org"
+            | "gitea.com"
+            | "git.gtahub.st"
+    ) && !host.starts_with("gitlab.")
+        && !host.starts_with("gitea.")
+        && !host.starts_with("forgejo.")
+    {
+        return None;
+    }
+    if url.scheme() != "https" {
+        return None;
+    }
+    normalize_repository(value).ok()
+}
+
 fn parse(value: &str) -> Result<Repository, CoreError> {
     let value = value.trim();
     let with_scheme = if !value.contains("://")

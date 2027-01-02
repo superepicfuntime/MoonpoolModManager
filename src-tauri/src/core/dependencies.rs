@@ -12,6 +12,8 @@ use super::paths;
 pub struct Dependency {
     pub id: String,
     pub range: Option<String>,
+    #[serde(default)]
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,7 +80,7 @@ impl Catalog {
             [version_id],
         )?;
         for dependency in &dependencies {
-            transaction.execute("INSERT INTO version_dependencies (version_id, dependency_id, range) VALUES (?1, ?2, ?3)", params![version_id, dependency.id, dependency.range])?;
+            transaction.execute("INSERT INTO version_dependencies (version_id, dependency_id, range, optional) VALUES (?1, ?2, ?3, ?4)", params![version_id, dependency.id, dependency.range, dependency.optional])?;
         }
         transaction.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES ((SELECT id FROM active_profile), ?1, 'dependencies_saved', ?2)", params![mod_id, format!("Updated dependencies for {version}")])?;
         super::staging_recovery::write_mod(&transaction, &mod_id)?;
@@ -106,11 +108,12 @@ pub(super) fn dependencies(
     connection: &Connection,
     version_id: i64,
 ) -> Result<Vec<Dependency>, CoreError> {
-    let mut query = connection.prepare("SELECT dependency_id, range FROM version_dependencies WHERE version_id=?1 ORDER BY dependency_id")?;
+    let mut query = connection.prepare("SELECT dependency_id, range, optional FROM version_dependencies WHERE version_id=?1 ORDER BY dependency_id")?;
     let rows = query.query_map([version_id], |row| {
         Ok(Dependency {
             id: row.get(0)?,
             range: row.get(1)?,
+            optional: row.get(2)?,
         })
     })?;
     rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
@@ -122,6 +125,9 @@ pub(super) fn warnings(
 ) -> Result<Vec<DependencyWarning>, CoreError> {
     let mut warnings = Vec::new();
     for dependency in dependencies(connection, version_id)? {
+        if dependency.optional {
+            continue;
+        }
         let active = connection.query_row("SELECT v.version FROM mod_versions v JOIN deployments d ON d.version_id=v.id WHERE v.mod_id=?1 COLLATE NOCASE AND d.profile_id=(SELECT id FROM active_profile) AND d.status='enabled' LIMIT 1", [&dependency.id], |row| row.get::<_, String>(0)).optional()?;
         let exists = connection
             .query_row(
@@ -289,6 +295,10 @@ pub(super) fn parse_metadata(value: &Value) -> Result<Vec<Dependency>, CoreError
             if let Some(id) = object.get("id").and_then(Value::as_str) {
                 dependencies.push(Dependency {
                     id: id.into(),
+                    optional: object
+                        .get("optional")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                     range: object
                         .get("range")
                         .and_then(Value::as_str)
@@ -333,6 +343,10 @@ pub(super) fn parse_metadata(value: &Value) -> Result<Vec<Dependency>, CoreError
                     dependencies.push(Dependency {
                         id: id.clone(),
                         range,
+                        optional: value
+                            .get("optional")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
                     });
                 }
             }
@@ -343,6 +357,7 @@ pub(super) fn parse_metadata(value: &Value) -> Result<Vec<Dependency>, CoreError
                     Value::String(id) => dependencies.push(Dependency {
                         id: id.clone(),
                         range: None,
+                        optional: false,
                     }),
                     Value::Object(_) => dependencies.extend(parse_metadata(item)?),
                     _ => return Err(CoreError::InvalidImport("invalid dependency entry".into())),
@@ -366,6 +381,78 @@ pub(super) fn bounds(min: Option<&str>, max: Option<&str>) -> Option<String> {
         (None, Some(max)) => Some(format!("<={max}")),
         (None, None) => None,
     }
+}
+
+pub(super) fn abi_version(value: &str) -> Option<String> {
+    let value = value.trim().trim_start_matches(['v', 'V']);
+    let parts = value.split('.').collect::<Vec<_>>();
+    if parts.len() >= 2
+        && parts[0] == "1"
+        && let Ok(minor) = parts[1].parse::<u32>()
+    {
+        if minor == 10 {
+            return Some("1.1.0".into());
+        }
+        if minor == 11 {
+            return Some("1.2.0".into());
+        }
+        return None;
+    }
+    if parts.len() == 2
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+    {
+        Some(format!("{value}.0"))
+    } else if parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+    {
+        Some(value.into())
+    } else {
+        None
+    }
+}
+
+#[test]
+fn parses_optional_dependencies_and_abi_requirements() {
+    let deps = parse_metadata(
+        &serde_json::json!([{"id":"base","optional":true},{"id":"vise","range":">=1.2.0"}]),
+    )
+    .unwrap();
+    assert!(deps[0].optional);
+    assert!(!deps[1].optional);
+    assert_eq!(abi_version("1.11").as_deref(), Some("1.2.0"));
+    assert_eq!(abi_version("1.10").as_deref(), Some("1.1.0"));
+    assert!(abi_version("invalid").is_none());
+}
+
+pub(super) fn requirements(text: &str) -> Vec<Dependency> {
+    let mut result = Vec::new();
+    let pattern =
+        regex::Regex::new(r"(?i)\b(vise|vicehook|vice hook)\b[^0-9\n]{0,30}v?(\d+\.\d+(?:\.\d+)?)")
+            .unwrap();
+    for line in text.lines() {
+        if line.to_ascii_lowercase().contains("optional") {
+            continue;
+        }
+        for found in pattern.captures_iter(line) {
+            let id = if found[1].to_ascii_lowercase().starts_with("vice") {
+                "vicehook"
+            } else {
+                "vise"
+            };
+            if !result.iter().any(|item: &Dependency| item.id == id) {
+                result.push(Dependency {
+                    id: id.into(),
+                    range: Some(format!(">={}", found[2].to_owned())),
+                    optional: false,
+                });
+            }
+        }
+    }
+    result
 }
 
 fn parse_version(value: &str) -> Option<Version> {
@@ -412,7 +499,8 @@ mod tests {
         assert!(
             validate(&[Dependency {
                 id: "base".into(),
-                range: Some("not-a-range".into())
+                range: Some("not-a-range".into()),
+                optional: false
             }])
             .is_err()
         );

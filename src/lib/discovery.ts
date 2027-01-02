@@ -1,6 +1,7 @@
 import { command } from "./settings.ts"
+import type { Dependency } from "./dependencies"
 
-export type DiscoveryMod = { id: string; name: string; summary: string; source: string; url: string; version: string | null; category: string | null; added?: string | null; updated?: string | null; downloads?: number | null; thumbnail?: string | null; repository?: string | null; sources?: string[]; urls?: string[]; installedId?: string | null; installedVersion?: string | null; installedStatus?: string | null; runners?: string[]; linuxOnly?: boolean }
+export type DiscoveryMod = { id: string; name: string; summary: string; source: string; url: string; version: string | null; category: string | null; added?: string | null; updated?: string | null; downloads?: number | null; thumbnail?: string | null; repository?: string | null; sources?: string[]; urls?: string[]; installedId?: string | null; installedVersion?: string | null; installedStatus?: string | null; runners?: string[]; linuxOnly?: boolean; dependencies?: Dependency[] }
 export type DiscoveryResult = { mods: DiscoveryMod[]; errors: string[]; hasMore?: boolean }
 
 export function discoverMods(query: string, page = 1, source = ""): Promise<DiscoveryResult> { return command<DiscoveryResult>("discover_mods", { query, page, source }) }

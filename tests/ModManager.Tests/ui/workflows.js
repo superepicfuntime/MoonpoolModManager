@@ -393,6 +393,19 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       check(geometry.check.left - geometry.filter.right > 50, "free space separates sorting and actions")
       check(geometry.toolbar.right - geometry.last.right < 2, "actions align to the right edge")
     },
+    async "library selected actions fit at the default and previous window widths"() {
+      const {app}=await page.evaluate(async()=> (await fetch("/src-tauri/tauri.conf.json")).json())
+      for(const width of [app.windows[0].width,1280]) {
+        await page.setViewportSize({width,height:app.windows[0].height})
+        await library()
+        await page.getByRole("checkbox",{name:"Select all visible mods"}).check()
+        const toolbar=page.locator("[data-library-toolbar]")
+        const geometry=await toolbar.evaluate((element)=>({width:element.clientWidth,scroll:element.scrollWidth,items:[...element.children].map((item)=>({left:item.getBoundingClientRect().left,right:item.getBoundingClientRect().right}))}))
+        check(geometry.scroll<=geometry.width+1,`selection does not scroll at ${width}: ${JSON.stringify(geometry)}`)
+        check(geometry.items.every((item)=>item.right<=geometry.items[0].left+geometry.width+1),`selected actions fit at ${width}`)
+        await button("Clear selection").click()
+      }
+    },
     async "sort labels expand instead of clipping when space is available"() {
       await page.setViewportSize({ width: 1150, height: 800 })
       await library()
@@ -1045,6 +1058,22 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Choose archive").click()
       await seen("mods.json: unrecognized field ignored; continuing.")
       check(await button("Stage mod").isEnabled(),"metadata warning does not block staging")
+    },
+    async "compat options select optional native files explicitly"() {
+      await button("Add Mod",page.getByRole("navigation")).click()
+      await mock({picked:"D:\\mods\\sample.zip",inspectionCompatOptions:[{id:"library",name:"Optional library",description:"Adds features",default:false,files:["optional/*.asi"],destinations:{"optional/library.asi":"plugins/library.asi"}}],inspectionFiles:[{path:"optional/library.asi",destination:null,suggestedDestination:"plugins/library.asi",size:10,sha256:"a",metadata:false,optional:true,autoExcluded:true,exclusionReason:"Optional: library"}]})
+      await button("Archive Import a .zip, .vmod, .7z, or .rar archive.").click()
+      await button("Choose archive").click()
+      await page.getByRole("checkbox",{name:"Optional library"}).check()
+      equal(await page.getByRole("textbox",{name:"Destination for optional/library.asi"}).inputValue(),"plugins/library.asi","optional file uses compat destination")
+    },
+    async "a single Activity error can be cleared without clearing others"() {
+      await mock({errors:[{id:1,source:"Library",message:"first",modId:null,createdAt:"2026-01-01",lastSeenAt:"2026-01-01",occurrences:1},{id:2,source:"Settings",message:"second",modId:null,createdAt:"2026-01-01",lastSeenAt:"2026-01-01",occurrences:1}]})
+      await button("Activity").click()
+      await button("Clear error 1").click()
+      equal((await calls("clear_error")),[{id:1}],"only requested error cleared")
+      await seen("second")
+      equal(await page.getByText("first",{exact:true}).count(),0,"other error remains")
     },
     async "manual source URLs can be saved at import for archive and standalone mods"() {
       await button("Add Mod", page.getByRole("navigation")).click()

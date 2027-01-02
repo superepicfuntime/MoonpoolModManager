@@ -19,7 +19,7 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
-import { exportCatalog, exportConfiguration, exportModList, getStrategy, importCatalog, importConfiguration, importModList, openLogs, removeProfile, saveProfile, setStrategy, type DeploymentProfile, type DeploymentStrategy, type GameLaunch, type GameLaunchSettings, type ModListItem, type Settings } from "@/lib/settings"
+import { compatFolder, exportCatalog, exportConfiguration, exportModList, getStrategy, importCatalog, importCompat, importConfiguration, importModList, openLogs, removeProfile, saveProfile, setStrategy, type DeploymentProfile, type DeploymentStrategy, type GameLaunch, type GameLaunchSettings, type ModListItem, type Settings } from "@/lib/settings"
 import { getExclusions, parseExclusions, setExclusions } from "@/lib/exclusions"
 import { githubAuthStatus, githubLogin, githubLogout, manualSourceUrl, sourceUrl, type GithubAuthStatus, type Release, type ReleaseAsset } from "@/lib/github"
 import { checkVise, viseAsset } from "@/lib/vise"
@@ -246,6 +246,15 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
     } catch (error) { setPickerError(errorMessage(error)) }
   }
 
+  async function addCompat() {
+    try { const path=await open({title:"Choose compatibility file",multiple:false,filters:[{name:"Compatibility JSON",extensions:["json"]}]}); if(typeof path==="string") setConfigurationMessage(`Compatibility file imported for ${await importCompat(path)}.`) }
+    catch(error) { setPickerError(errorMessage(error)) }
+  }
+
+  async function openCompat() {
+    try { await openUrl(await compatFolder()) } catch(error) { setPickerError(errorMessage(error)) }
+  }
+
   async function exportList() {
     clearPickerError()
     try {
@@ -451,6 +460,7 @@ export function SettingsView({ settings, onSave, folderError, onDismissFolderErr
       <SettingsSection id="settings-backup" title="Backup & restore" description="Back up or share settings separately from the database catalog.">
       <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>Old staged versions</CardTitle><CardDescription>Reclaim space without removing the latest or any profile-selected or enabled version.</CardDescription></CardHeader><CardContent><VersionCleanup revision={revision} onChanged={onCatalogChange} settings /></CardContent></Card>
       <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>Mod Configuration</CardTitle><CardDescription>Back up and restore sources, dependencies, file destinations, exclusions, and conflict choices. Payloads and machine-specific paths are not included; deploy manually after import.</CardDescription></CardHeader><CardContent className="space-y-3"><div className="flex flex-wrap items-center gap-2"><Button variant="outline" onClick={() => void exportConfig()}>Export Configuration</Button><Button variant="outline" onClick={() => void importConfig()}>Import Configuration</Button></div>{configurationMessage && <Notice message={configurationMessage} />}{configurationResult && (configurationResult.missing.length > 0 || Boolean(configurationResult.deploymentPending?.length)) && <div className="space-y-2 text-xs"><p className="text-muted-foreground">Nothing was deployed. Review the following items before using the restored configuration.</p>{configurationResult.missing.length > 0 && <div><p className="font-medium">Missing items</p><ul className="list-inside list-disc text-muted-foreground">{configurationResult.missing.map((item) => <li key={item}>{item}</li>)}</ul></div>}{Boolean(configurationResult.deploymentPending?.length) && <div><p className="font-medium">Manual deployment actions</p><ul className="list-inside list-disc text-muted-foreground">{configurationResult.deploymentPending?.map((item) => <li key={item}>{item}</li>)}</ul></div>}</div>}</CardContent></Card>
+      <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>Custom mod compatibility</CardTitle><CardDescription>Import a declarative compatibility file or open the AppData folder to add one manually. Files are not executed.</CardDescription></CardHeader><CardContent className="flex gap-2"><Button variant="outline" onClick={()=>void addCompat()}>Import compatibility file</Button><Button variant="outline" onClick={()=>void openCompat()}>Open compatibility folder</Button></CardContent></Card>
       <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>Shareable Mod List</CardTitle><CardDescription>Export mod IDs, versions, and public sources without bundling third-party files or local paths. Importing only compares the list with your catalog.</CardDescription></CardHeader><CardContent className="space-y-3"><div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => void exportList()}>Export mod list</Button><Button variant="outline" onClick={() => void importList()}>Import mod list</Button></div>{modList && <div className="space-y-2">{modList.length === 0 && <p className="text-xs text-muted-foreground">The list is empty.</p>}{modList.map((item) => <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/8 p-2 text-xs"><span>{item.name} · {item.version} · {item.status === "installed" ? "Installed" : item.status === "different" ? "Different version installed" : "Not installed"}</span>{item.source && (sourceUrl(item.source) || manualSourceUrl(item.source)) ? <Button size="xs" variant="outline" onClick={() => void openUrl((sourceUrl(item.source) ?? manualSourceUrl(item.source))!).catch((error: unknown) => setPickerError(errorMessage(error)))}>Open source</Button> : <span className="text-muted-foreground">No public source</span>}</div>)}</div>}</CardContent></Card>
       <Card size="sm" className="border-white/7 bg-card/70"><CardHeader><CardTitle>Database Catalog Backup</CardTitle><CardDescription>Export or import the database only, including history and ownership. Staged files and archives are not included. A backup is also made before schema migrations.</CardDescription></CardHeader><CardContent className="flex flex-wrap items-center gap-2"><Button variant="outline" onClick={() => void backupCatalog()}>Export Catalog</Button><Button variant="outline" onClick={() => void restoreCatalog()}>Import Catalog</Button></CardContent></Card>
       </SettingsSection>

@@ -23,6 +23,7 @@ dependencies.
 | `docs/` | User topic guides and architecture details |
 | `src-tauri/src/core/` | Filesystem, archive, catalog, and source operations, independent of Tauri |
 | `src-tauri/src/commands/` | Thin Tauri adapters that return typed errors |
+| `compat/` | Bundled declarative mod asset and dependency compatibility rules |
 | `tests/ModManager.Tests/` | Frontend unit tests and browser workflows |
 | `scripts/` | Release-note and portable-build checks |
 

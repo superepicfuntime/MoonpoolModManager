@@ -5,7 +5,7 @@ import { ask } from "@tauri-apps/plugin-dialog"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { ClearableSelect } from "@/components/ui/clearable-select"
-import { actionLabel, clearErrors, getErrors, getHistory, historyTime, type ErrorHistoryItem, type HistoryItem } from "@/lib/history"
+import { actionLabel, clearError, clearErrors, getErrors, getHistory, historyTime, type ErrorHistoryItem, type HistoryItem } from "@/lib/history"
 import { listMods, type CatalogMod } from "@/lib/imports"
 import { errorMessage } from "@/lib/errors"
 import { ErrorNotice } from "@/components/error-notice"
@@ -57,6 +57,11 @@ export function ActivityView({ revision = 0 }: { revision?: number }) {
     } catch (error) { setErrorHistoryError(errorMessage(error)) } finally { setClearing(false) }
   }
 
+  async function clearOne(id:number) {
+    try { await clearError(id); setErrors((current)=>current.filter((item)=>item.id!==id)); setExpandedErrors((current)=>{const next={...current};delete next[id];return next}); setErrorHistoryError(null); window.dispatchEvent(new Event("moonpool:errors")) }
+    catch(error) { setErrorHistoryError(errorMessage(error)) }
+  }
+
   return <div className="space-y-6">
     {error && <ErrorNotice source="Activity" message={error} onDismiss={() => setError(null)} />}
     <Card size="sm" className="border-white/7 bg-card/70">
@@ -68,7 +73,7 @@ export function ActivityView({ revision = 0 }: { revision?: number }) {
         {errorHistoryError && <ErrorNotice source="Activity" message={errorHistoryError} record={false} onDismiss={() => setErrorHistoryError(null)} />}
         {loadingErrors && <p role="status" className="py-6 text-center text-sm text-muted-foreground">Loading errors...</p>}
         {errors.map((item, index) => <div key={item.id} className="space-y-1 border-b border-white/5 py-2 text-xs last:border-0">
-          <div className="flex flex-wrap items-center gap-2"><span className="font-medium">{item.source}{item.modId ? ` · ${mods.find((mod) => mod.id === item.modId)?.name ?? item.modId}` : ""}</span><time className="text-muted-foreground" title={item.createdAt}>{historyTime(item.lastSeenAt)}</time>{item.occurrences > 1 && <span className="text-muted-foreground">{item.occurrences} occurrences</span>}</div>
+          <div className="flex flex-wrap items-center gap-2"><span className="font-medium">{item.source}{item.modId ? ` · ${mods.find((mod) => mod.id === item.modId)?.name ?? item.modId}` : ""}</span><time className="text-muted-foreground" title={item.createdAt}>{historyTime(item.lastSeenAt)}</time>{item.occurrences > 1 && <span className="text-muted-foreground">{item.occurrences} occurrences</span>}<Button size="xs" variant="ghost" aria-label={`Clear error ${item.id}`} onClick={()=>void clearOne(item.id)} className="ml-auto">Clear</Button></div>
           <p className="whitespace-pre-wrap break-words text-destructive">{item.message}</p>
           <details open={expandedErrors[item.id] ?? index === 0} onToggle={(event) => { const open = event.currentTarget.open; if (open !== (expandedErrors[item.id] ?? index === 0)) setExpandedErrors((current) => ({ ...current, [item.id]: open })) }} className="text-muted-foreground"><summary className="cursor-pointer text-foreground">Details & possible fixes</summary><div className="mt-2 space-y-2"><p>First seen: {historyTime(item.createdAt)}. Last seen: {historyTime(item.lastSeenAt)}.{item.modId ? ` Mod ID: ${item.modId}.` : ""}</p><ul className="list-inside list-disc">{errorGuidance(item.source, item.message).map((guidance) => <li key={guidance}>{guidance}</li>)}</ul></div></details>
         </div>)}

@@ -46,6 +46,7 @@
     versionLists: {},
     inspectionMetadata: null,
     inspectionMetadataWarnings: [],
+    inspectionCompatOptions: [],
     inspectionIdentity: null,
     inspectionVersion: "2.0.0",
     loaderVersion: "2.0.0",
@@ -108,6 +109,7 @@
       else state.errors.unshift({ id: state.errors.length + 1, source, message, modId, minor, createdAt: new Date().toISOString(), lastSeenAt: new Date().toISOString(), occurrences: 1 })
     },
     clear_errors: () => { state.errors = [] },
+    clear_error: ({id}) => { state.errors=state.errors.filter((item)=>item.id!==id) },
     list_mods: () => state.mods.map((item) => ({ ...item, newConfigDefaults: Boolean(state.configBadges[item.id]) })),
     open_mod_folder: () => null,
     get_versions: ({ modId }) => versions(modId),
@@ -149,7 +151,7 @@
     preview_mod_setting_backup: () => ({ lines: [{ kind: "removed", text: "enabled=false", oldLine: 1, newLine: null }, { kind: "added", text: "enabled=true", oldLine: null, newLine: 1 }], additions: 1, removals: 1 }),
     restore_mod_setting_backup: ({ request }) => { const item = state.modSettings[request.modId].find((item) => item.path === request.path); if (!request.confirm) throw { code: "mock", message: "confirmation required" }; return Object.assign(item, { content: "enabled=true", hash: "restored", exists: true }) },
     save_mod_edit: ({ edit }) => { Object.assign(find(edit.modId), { id: edit.id, name: edit.name, repository: edit.repository, sourceUrl: edit.sourceUrl }) },
-    inspect_import: ({ path, source }) => ({ token: "token", source, originalName: path.split("\\").pop(), sourcePath: path, id: state.inspectionIdentity?.id ?? "new-mod", name: state.inspectionIdentity?.name ?? "New Mod", version: state.inspectionVersion, loader: false, dependencies: [], metadata: state.inspectionMetadata, metadataWarnings: state.inspectionMetadataWarnings, files: state.inspectionFiles ?? [
+    inspect_import: ({ path, source }) => ({ token: "token", source, originalName: path.split("\\").pop(), sourcePath: path, id: state.inspectionIdentity?.id ?? "new-mod", name: state.inspectionIdentity?.name ?? "New Mod", version: state.inspectionVersion, loader: false, dependencies: [], metadata: state.inspectionMetadata, metadataWarnings: state.inspectionMetadataWarnings, compatOptions:state.inspectionCompatOptions, files: state.inspectionFiles ?? [
       { path: "plugins/new.asi", destination: "plugins/new.asi", suggestedDestination: null, size: 10, sha256: "a", metadata: false, optional: false, autoExcluded: false, exclusionReason: null },
       { path: "docs/readme.txt", destination: null, suggestedDestination: null, size: 5, sha256: "b", metadata: false, optional: true, autoExcluded: true, automatic: true, exclusionReason: "documentation" },
     ] }),

@@ -34,7 +34,8 @@ const REPAIR_OWNERSHIP_PRIORITY: &str =
     include_str!("migrations/023_repair_ownership_priority.sql");
 const OWNERSHIP_SKIP: &str = include_str!("migrations/024_ownership_skip.sql");
 const DEPLOYMENT_PROFILES: &str = include_str!("migrations/025_deployment_profiles.sql");
-const SCHEMA_VERSION: i64 = 25;
+const OPTIONAL_DEPENDENCIES: &str = include_str!("migrations/026_optional_dependencies.sql");
+const SCHEMA_VERSION: i64 = 26;
 static MAINTENANCE: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
@@ -45,6 +46,10 @@ pub struct Catalog {
 impl Catalog {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
+    }
+
+    pub(super) fn compat_directory(&self) -> Option<PathBuf> {
+        self.path.parent().map(|path| path.join("compat"))
     }
 
     pub fn connect(&self) -> Result<Connection, CoreError> {
@@ -314,6 +319,18 @@ impl Catalog {
                 transaction.execute("INSERT OR IGNORE INTO profile_selections (profile_id,mod_id,version) SELECT d.profile_id,v.mod_id,v.version FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.status='enabled'", [])?;
             }
             transaction.pragma_update(None, "user_version", 25)?;
+        }
+        if version < 26 {
+            let exists = transaction
+                .prepare("PRAGMA table_info(version_dependencies)")?
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<Result<Vec<_>, _>>()?
+                .iter()
+                .any(|name| name == "optional");
+            if !exists {
+                transaction.execute_batch(OPTIONAL_DEPENDENCIES)?;
+            }
+            transaction.pragma_update(None, "user_version", 26)?;
         }
         transaction.commit()?;
         Ok(())

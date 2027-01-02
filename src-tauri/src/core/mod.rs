@@ -1,5 +1,6 @@
 pub mod app_update;
 pub mod catalog;
+mod compat;
 mod config_merge;
 pub mod configuration;
 pub mod data_folders;

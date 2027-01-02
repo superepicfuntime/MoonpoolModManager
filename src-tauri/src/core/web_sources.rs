@@ -366,6 +366,18 @@ impl WebSources {
                         current
                     )));
                 }
+                if matches!(
+                    response.status(),
+                    reqwest::StatusCode::FORBIDDEN
+                        | reqwest::StatusCode::TOO_MANY_REQUESTS
+                        | reqwest::StatusCode::SERVICE_UNAVAILABLE
+                ) {
+                    return Err(web(format!(
+                        "{} returned {}; this site may require browser interaction; check it manually",
+                        current.host_str().unwrap_or("mod website"),
+                        response.status()
+                    )));
+                }
                 return Err(web(format!("mod website returned {}", response.status())));
             }
             if redirected {
@@ -385,7 +397,9 @@ impl WebSources {
             .unwrap_or("")
             .contains("html")
         {
-            return Err(web("mod website did not return HTML"));
+            return Err(web(
+                "mod website did not return HTML; it may require browser interaction; check it manually",
+            ));
         }
         read(response)
     }

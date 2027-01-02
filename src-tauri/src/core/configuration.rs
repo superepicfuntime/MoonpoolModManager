@@ -678,7 +678,7 @@ impl Catalog {
                 transaction
                     .execute("DELETE FROM version_dependencies WHERE version_id=?1", [id])?;
                 for dependency in &version.dependencies {
-                    transaction.execute("INSERT INTO version_dependencies (version_id,dependency_id,range) VALUES (?1,?2,?3)", params![id, dependency.id, dependency.range])?;
+                    transaction.execute("INSERT INTO version_dependencies (version_id,dependency_id,range,optional) VALUES (?1,?2,?3,?4)", params![id, dependency.id, dependency.range,dependency.optional])?;
                 }
             }
             applied += 1;
@@ -845,6 +845,7 @@ mod tests {
                 vec![Dependency {
                     id: "vise".into(),
                     range: Some(">=1".into()),
+                    optional: false,
                 }],
             )
             .unwrap();
@@ -926,7 +927,7 @@ mod tests {
             .unwrap();
         let data: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(data["schemaVersion"], 2);
-        assert_eq!(data["catalogVersion"], 25);
+        assert_eq!(data["catalogVersion"], 26);
         assert_eq!(data["mods"][1]["sourceUrl"], "https://example.com/sample");
         assert_eq!(data["mods"][1]["status"], "enabled");
         assert_eq!(data["mods"][1]["versions"][0]["status"], "enabled");
