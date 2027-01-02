@@ -52,7 +52,12 @@ impl GitClient {
     }
 
     fn latest_source(&self, repository: &Repository) -> Result<Option<Release>, CoreError> {
-        Ok(self.source_releases(repository, false)?.into_iter().next())
+        let mut releases = self.source_releases(repository, false)?.into_iter();
+        let first = releases.next();
+        if first.as_ref().is_some_and(|release| release.linux_only) {
+            return Ok(releases.find(|release| !release.linux_only).or(first));
+        }
+        Ok(first)
     }
 
     fn source_releases(
@@ -149,6 +154,20 @@ impl GitClient {
                 .cmp(&a.supported)
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
+        let text = format!(
+            "{}\n{}",
+            release.name.as_deref().unwrap_or_default(),
+            release
+                .description
+                .as_deref()
+                .or(release.body.as_deref())
+                .unwrap_or_default()
+        );
+        let linux_only = super::platform::linux_only(&text)
+            || (!assets.is_empty()
+                && assets
+                    .iter()
+                    .all(|asset| super::platform::linux_asset(&asset.name)));
         Ok(Release {
             tag: release.tag_name,
             name: release.name.unwrap_or_default(),
@@ -157,6 +176,8 @@ impl GitClient {
             prerelease: release.prerelease.unwrap_or(false)
                 || release.upcoming_release.unwrap_or(false),
             repository: None,
+            runners: super::platform::runners(&text),
+            linux_only,
         })
     }
 
@@ -386,6 +407,8 @@ struct ApiRelease {
     assets: Option<ApiAssets>,
     #[serde(rename = "_links")]
     links: Option<ApiLinks>,
+    description: Option<String>,
+    body: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -444,6 +467,8 @@ fn asset(
     let format = supported(&name);
     let reason = if !hosted {
         Some("External asset host is not supported".into())
+    } else if super::platform::linux_asset(&name) {
+        Some("Linux-only asset; Moonpool runs on Windows".into())
     } else if !format {
         Some("Unsupported format; .zip, .vmod, .7z, .rar, .asi and .dll are supported".into())
     } else {
@@ -622,14 +647,15 @@ fn encoded(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 fn supported(name: &str) -> bool {
-    matches!(
-        Path::new(name)
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("zip" | "vmod" | "7z" | "rar" | "asi" | "dll")
-    )
+    !super::platform::linux_asset(name)
+        && matches!(
+            Path::new(name)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("zip" | "vmod" | "7z" | "rar" | "asi" | "dll")
+        )
 }
 fn token(provider: Provider, host: &str) -> Option<String> {
     if provider == Provider::Unknown {

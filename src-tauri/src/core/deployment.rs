@@ -822,10 +822,7 @@ impl Catalog {
                     if entry.previous_hash.is_none()
                         || entry.previous_hash.as_ref() == Some(&entry.staged_hash)
                     {
-                        let backup = staging.join(path);
-                        if hash(&backup)? != *expected {
-                            return Err(deployment("backup changed before restoration"));
-                        }
+                        let backup = resolve_backup(&staging, &entry.destination, path, expected)?;
                         create_parents(&game, &entry.destination)?;
                         fs::copy(&backup, &target)?;
                     }
@@ -1072,6 +1069,17 @@ impl Catalog {
         if entries.is_empty() && !enabled {
             return Err(deployment("this mod has no deployed files"));
         }
+        for entry in &entries {
+            if !(keep_edits
+                && entry
+                    .previous_hash
+                    .as_ref()
+                    .is_some_and(|value| value != &entry.staged_hash))
+                && let Some((path, expected)) = &entry.backup
+            {
+                resolve_backup(&staging, &entry.destination, path, expected)?;
+            }
+        }
         let mut journal = Journal {
             action: "disable".into(),
             game: game.to_string_lossy().into_owned(),
@@ -1083,6 +1091,15 @@ impl Catalog {
             for index in 0..journal.entries.len() {
                 let entry = journal.entries[index].clone();
                 let target = game.join(paths::relative(&entry.destination)?);
+                if !(keep_edits
+                    && entry
+                        .previous_hash
+                        .as_ref()
+                        .is_some_and(|value| value != &entry.staged_hash))
+                    && let Some((backup, expected)) = &entry.backup
+                {
+                    resolve_backup(&staging, &entry.destination, backup, expected)?;
+                }
                 if entry
                     .previous_hash
                     .as_ref()
@@ -1116,19 +1133,62 @@ impl Catalog {
                     update_journal(&connection, journal_id, index, &journal.entries[index])?;
                     continue;
                 }
+                let target_exists = target.exists();
+                if !target_exists && entry.backup.is_none() {
+                    continue;
+                }
+                if target_exists {
+                    let current = existing(&game, &entry.destination)?;
+                    if current != entry.previous_hash {
+                        if current.is_none() && entry.backup.is_none() {
+                            continue;
+                        }
+                        if !keep_edits {
+                            return Err(deployment(format!(
+                                "{} changed during disable",
+                                entry.destination
+                            )));
+                        }
+                        if current.is_some() {
+                            return Err(deployment(format!(
+                                "{} changed during disable; retry to keep the edited file",
+                                entry.destination
+                            )));
+                        }
+                    }
+                    let staged = staging.join(paths::relative(&entry.staged)?);
+                    if !staged.try_exists()? {
+                        let backup = format!(
+                            "backups/{}/{}",
+                            Uuid::new_v4(),
+                            Path::new(&entry.destination)
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .ok_or_else(|| deployment("invalid recovery filename"))?
+                        );
+                        let backup_path = staging.join(&backup);
+                        fs::create_dir_all(
+                            backup_path
+                                .parent()
+                                .ok_or_else(|| deployment("invalid recovery folder"))?,
+                        )?;
+                        fs::copy(&target, &backup_path)?;
+                        let expected = hash(&backup_path)?;
+                        journal.entries[index].rollback_backup = Some((backup, expected));
+                        update_journal(&connection, journal_id, index, &journal.entries[index])?;
+                    }
+                }
                 journal.entries[index].changed = true;
                 update_journal(&connection, journal_id, index, &journal.entries[index])?;
-                if target.exists() {
+                if target_exists {
                     remove_target(
                         &target,
                         Some(&staging.join(paths::relative(&entry.staged)?)),
                     )?;
                 }
                 if let Some((backup, expected)) = &entry.backup {
-                    let backup_path = staging.join(backup);
-                    if hash(&backup_path)? != *expected {
-                        return Err(deployment(format!("backup changed: {backup}")));
-                    }
+                    let backup_path =
+                        resolve_backup(&staging, &entry.destination, backup, expected)?;
                     create_parents(&game, &entry.destination)?;
                     fs::copy(&backup_path, &target)?;
                 } else {
@@ -1149,6 +1209,31 @@ impl Catalog {
             transaction.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES ((SELECT id FROM active_profile), ?1, 'mod_disabled', ?2)", params![mod_id, if keep_edits { "Disabled; edited files were retained" } else { "Disabled; original files restored where available" }])?;
             finish_journal(&transaction, journal_id, "completed")?;
             transaction.commit()?;
+            for entry in &journal.entries {
+                if let Some((path, _)) = &entry.rollback_backup {
+                    let path = staging.join(path);
+                    if let Err(error) = fs::remove_file(&path)
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        log::warn!(
+                            "could not clean disable recovery copy {}: {error}",
+                            path.display()
+                        );
+                    }
+                    if let Some(parent) = path.parent()
+                        && let Err(error) = fs::remove_dir(parent)
+                        && !matches!(
+                            error.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+                        )
+                    {
+                        log::warn!(
+                            "could not clean disable recovery folder {}: {error}",
+                            parent.display()
+                        );
+                    }
+                }
+            }
             Ok(())
         })();
         if let Err(error) = result {
@@ -1863,25 +1948,158 @@ fn prune_parents(game: &Path, target: &Path) -> Result<(), CoreError> {
                 path.display()
             )));
         }
-        if fs::read_dir(path)?.next().is_some() {
-            break;
+        match fs::read_dir(path) {
+            Ok(mut entries) => {
+                if entries.next().is_some() {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                current = path.parent();
+                continue;
+            }
+            Err(error) => return Err(error.into()),
         }
-        fs::remove_dir(path)?;
+        match fs::remove_dir(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
         current = path.parent();
     }
     Ok(())
 }
 
 fn remove_target(path: &Path, staged: Option<&Path>) -> Result<(), CoreError> {
-    let metadata = fs::symlink_metadata(path)?;
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
     if !metadata.file_type().is_symlink() && metadata.permissions().readonly() {
         set_readonly(path, false)?;
     }
-    fs::remove_file(path)?;
-    if let Some(staged) = staged {
-        set_readonly(staged, true)?;
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    if let Some(staged) = staged
+        && let Err(error) = set_readonly(staged, true)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(error.into());
     }
     Ok(())
+}
+
+fn resolve_backup(
+    staging: &Path,
+    destination: &str,
+    relative: &str,
+    expected: &str,
+) -> Result<PathBuf, CoreError> {
+    let relative = paths::relative(relative)?;
+    let recorded = staging.join(&relative);
+    let mut parent = staging.to_path_buf();
+    for component in relative
+        .parent()
+        .ok_or_else(|| deployment("invalid backup folder"))?
+        .components()
+    {
+        parent.push(component);
+        match fs::symlink_metadata(&parent) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                return Err(deployment(format!(
+                    "unsafe backup folder for {destination}"
+                )));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let verify = |path: &Path| -> Result<bool, CoreError> {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => Ok(false),
+            Ok(_) => Ok(hash(path)? == expected),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    };
+    match fs::symlink_metadata(&recorded) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err(deployment(format!(
+                "backup is not a regular file for {destination}"
+            )));
+        }
+        Ok(_) if verify(&recorded)? => return Ok(recorded),
+        Ok(_) => {
+            return Err(deployment(format!(
+                "backup changed for {destination}; restore a matching copy before retrying"
+            )));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let name = Path::new(destination)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| deployment("invalid backup filename"))?;
+    let backups = staging.join("backups");
+    match fs::symlink_metadata(&backups) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err(deployment("unsafe backup folder"));
+        }
+        Ok(_) => {
+            for entry in fs::read_dir(&backups)? {
+                let entry = entry?;
+                if !entry.file_type()?.is_dir() {
+                    continue;
+                }
+                for file in fs::read_dir(entry.path())? {
+                    let file = file?;
+                    if !file
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|value| value.eq_ignore_ascii_case(name))
+                        || !verify(&file.path())?
+                    {
+                        continue;
+                    }
+                    let parent = recorded
+                        .parent()
+                        .ok_or_else(|| deployment("invalid backup folder"))?;
+                    fs::create_dir_all(parent)?;
+                    let temporary = tempfile::NamedTempFile::new_in(parent)?;
+                    fs::copy(file.path(), temporary.path())?;
+                    if !verify(temporary.path())? {
+                        return Err(deployment(format!(
+                            "backup changed while recovering {destination}"
+                        )));
+                    }
+                    match temporary.persist_noclobber(&recorded) {
+                        Ok(_) => {}
+                        Err(error)
+                            if error.error.kind() == std::io::ErrorKind::AlreadyExists
+                                && verify(&recorded)? => {}
+                        Err(error) => {
+                            return Err(deployment(format!(
+                                "could not restore backup for {destination}: {}",
+                                error.error
+                            )));
+                        }
+                    }
+                    return Ok(recorded);
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Err(deployment(format!(
+        "backup is missing for {destination}; restore it from a catalog backup or re-import the mod before retrying"
+    )))
 }
 
 fn insert_journal(connection: &Connection, journal: &Journal) -> Result<i64, CoreError> {
@@ -1984,12 +2202,7 @@ fn rollback(connection: &Connection, id: i64, journal: &Journal) -> Result<(), C
             if let Some((path, expected)) = &entry.backup
                 && entry.previous_hash.as_ref() == Some(expected)
             {
-                let backup = staging.join(path);
-                if hash(&backup)? != *expected {
-                    return Err(deployment(format!(
-                        "backup changed during recovery: {path}"
-                    )));
-                }
+                let backup = resolve_backup(staging, &entry.destination, path, expected)?;
                 fs::copy(&backup, &target)?;
                 continue;
             }
@@ -2006,12 +2219,7 @@ fn rollback(connection: &Connection, id: i64, journal: &Journal) -> Result<(), C
                 if let Some((path, expected)) =
                     entry.rollback_backup.as_ref().or(entry.backup.as_ref())
                 {
-                    let backup = staging.join(path);
-                    if hash(&backup)? != *expected {
-                        return Err(deployment(format!(
-                            "backup changed during recovery: {path}"
-                        )));
-                    }
+                    let backup = resolve_backup(staging, &entry.destination, path, expected)?;
                     fs::copy(&backup, &target)?;
                 }
             } else if current.is_none()
@@ -2026,12 +2234,7 @@ fn rollback(connection: &Connection, id: i64, journal: &Journal) -> Result<(), C
                     .as_ref()
                     .or(entry.backup.as_ref())
                     .ok_or_else(|| deployment("missing recovery backup"))?;
-                let backup = staging.join(path);
-                if hash(&backup)? != *expected {
-                    return Err(deployment(format!(
-                        "backup changed during recovery: {path}"
-                    )));
-                }
+                let backup = resolve_backup(staging, &entry.destination, path, expected)?;
                 fs::copy(&backup, &target)?;
             } else if current != entry.previous_hash {
                 return Err(deployment(format!(
@@ -2040,27 +2243,44 @@ fn rollback(connection: &Connection, id: i64, journal: &Journal) -> Result<(), C
                 )));
             }
         } else if journal.action == "disable" && entry.restore {
+            if entry.previous_hash.is_none() {
+                if let Some((_, expected)) = &entry.backup
+                    && current.as_ref() == Some(expected)
+                {
+                    remove_target(&target, None)?;
+                    prune_parents(game, &target)?;
+                }
+                continue;
+            }
             if current.as_ref() == Some(&entry.staged_hash) {
                 continue;
             }
             if current.as_ref().is_some_and(|hash| {
-                entry
-                    .backup
-                    .as_ref()
-                    .is_some_and(|(_, expected)| hash != expected)
+                hash != &entry.staged_hash
+                    && entry
+                        .backup
+                        .as_ref()
+                        .is_none_or(|(_, expected)| hash != expected)
             }) {
                 return Err(deployment(format!(
                     "{} changed during recovery; manual resolution is required",
                     entry.destination
                 )));
             }
+            let staged = staging.join(paths::relative(&entry.staged)?);
+            let source = if staged.is_file() {
+                staged
+            } else if let Some((path, expected)) = &entry.rollback_backup {
+                resolve_backup(staging, &entry.destination, path, expected)?
+            } else {
+                return Err(deployment(format!(
+                    "cannot restore {}: its staged file is missing; re-import the mod version or restore it from a backup before retrying",
+                    entry.destination
+                )));
+            };
             if target.exists() {
-                remove_target(
-                    &target,
-                    Some(&staging.join(paths::relative(&entry.staged)?)),
-                )?;
+                remove_target(&target, None)?;
             }
-            let source = staging.join(paths::relative(&entry.staged)?);
             fs::copy(&source, &target)?;
             set_readonly(&target, false)?;
         }
@@ -2245,6 +2465,7 @@ mod tests {
         let source = root.join(format!("{id}-{version}"));
         fs::create_dir_all(source.join("plugins")).unwrap();
         for (path, content) in files {
+            fs::create_dir_all(source.join(path).parent().unwrap()).unwrap();
             fs::write(source.join(path), content).unwrap();
         }
         let inspection = catalog
@@ -3032,6 +3253,274 @@ mod tests {
         assert_eq!(fs::read(game.join("plugins/nested/a.asi")).unwrap(), b"mod");
         assert_eq!(fs::read(game.join("z.dll")).unwrap(), b"replacement");
         catalog.settings().unwrap();
+    }
+
+    #[test]
+    fn disable_recovery_does_not_recreate_files_missing_before_the_operation() {
+        let (root, catalog, staging, game) = setup();
+        fs::create_dir(game.join("scripts")).unwrap();
+        fs::write(game.join("scripts/z.luau"), b"original").unwrap();
+        stage_files(
+            root.path(),
+            &catalog,
+            "sample",
+            "1",
+            &[
+                ("plugins/a.asi", b"mod"),
+                ("scripts/z.luau", b"replacement"),
+            ],
+        );
+        let plan = catalog
+            .plan_deployment("sample".into(), "1".into())
+            .unwrap();
+        let conflict = plan
+            .files
+            .iter()
+            .find(|file| file.destination == "scripts/z.luau")
+            .unwrap();
+        apply(
+            &catalog,
+            "sample",
+            "1",
+            vec![ConflictChoice {
+                destination: "scripts/z.luau".into(),
+                action: Resolution::BackupReplace,
+                observed_hash: conflict.existing_hash.clone(),
+            }],
+        )
+        .unwrap();
+        let backup: String = catalog
+            .connect()
+            .unwrap()
+            .query_row("SELECT backup_path FROM backups", [], |row| row.get(0))
+            .unwrap();
+        fs::remove_file(game.join("plugins/a.asi")).unwrap();
+        fs::remove_dir(game.join("plugins")).unwrap();
+        fs::remove_file(staging.join(backup)).unwrap();
+        let error = catalog
+            .disable_mod("sample".into(), false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("backup is missing for scripts/z.luau"),
+            "{error}"
+        );
+        assert!(!error.contains("recovery also failed"), "{error}");
+        assert!(!game.join("plugins").exists());
+        assert_eq!(
+            fs::read(game.join("scripts/z.luau")).unwrap(),
+            b"replacement"
+        );
+        assert_eq!(catalog.list_mods().unwrap()[0].status, "enabled");
+        assert_eq!(
+            catalog
+                .connect()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM operation_journal WHERE action='disable'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+
+        let connection = catalog.connect().unwrap();
+        let journal = Journal {
+            action: "disable".into(),
+            game: game.to_string_lossy().into_owned(),
+            staging: staging.to_string_lossy().into_owned(),
+            entries: vec![RecoveryEntry {
+                destination: "plugins/a.asi".into(),
+                staged: "sample/1/payload/plugins/a.asi".into(),
+                staged_hash: "managed".into(),
+                previous_hash: None,
+                backup: None,
+                rollback_backup: None,
+                mode: None,
+                restore: true,
+                changed: true,
+                remove: false,
+            }],
+        };
+        let id = insert_journal(&connection, &journal).unwrap();
+        recover(&connection).unwrap();
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT state FROM operation_journal WHERE id=?1",
+                    [id],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+            "failed"
+        );
+        assert!(!game.join("plugins").exists());
+    }
+
+    #[test]
+    fn disable_restores_a_missing_recorded_backup_from_a_verified_duplicate() {
+        let (root, catalog, staging, game) = setup();
+        fs::create_dir(game.join("plugins")).unwrap();
+        fs::write(game.join("plugins/z.asi"), b"original").unwrap();
+        stage_files(
+            root.path(),
+            &catalog,
+            "sample",
+            "1",
+            &[("plugins/z.asi", b"replacement")],
+        );
+        let plan = catalog
+            .plan_deployment("sample".into(), "1".into())
+            .unwrap();
+        let conflict = plan
+            .files
+            .iter()
+            .find(|file| file.destination == "plugins/z.asi")
+            .unwrap();
+        apply(
+            &catalog,
+            "sample",
+            "1",
+            vec![ConflictChoice {
+                destination: "plugins/z.asi".into(),
+                action: Resolution::BackupReplace,
+                observed_hash: conflict.existing_hash.clone(),
+            }],
+        )
+        .unwrap();
+        let backup: String = catalog
+            .connect()
+            .unwrap()
+            .query_row("SELECT backup_path FROM backups", [], |row| row.get(0))
+            .unwrap();
+        let duplicate = staging.join("backups/another-copy/z.asi");
+        fs::create_dir_all(duplicate.parent().unwrap()).unwrap();
+        fs::copy(staging.join(&backup), &duplicate).unwrap();
+        fs::remove_file(staging.join(&backup)).unwrap();
+        catalog.disable_mod("sample".into(), false).unwrap();
+        assert_eq!(fs::read(game.join("plugins/z.asi")).unwrap(), b"original");
+        assert_eq!(fs::read(staging.join(&backup)).unwrap(), b"original");
+        assert_eq!(fs::read(duplicate).unwrap(), b"original");
+        assert_eq!(catalog.list_mods().unwrap()[0].status, "disabled");
+        assert!(!super::has_pending(&catalog.connect().unwrap()).unwrap());
+    }
+
+    #[test]
+    fn keeping_edits_does_not_require_a_missing_original_backup() {
+        let (root, catalog, staging, game) = setup();
+        catalog.set_strategy("copy".into()).unwrap();
+        fs::create_dir(game.join("plugins")).unwrap();
+        fs::write(game.join("plugins/z.asi"), b"original").unwrap();
+        stage_files(
+            root.path(),
+            &catalog,
+            "sample",
+            "1",
+            &[("plugins/z.asi", b"replacement")],
+        );
+        let plan = catalog
+            .plan_deployment("sample".into(), "1".into())
+            .unwrap();
+        let conflict = plan
+            .files
+            .iter()
+            .find(|file| file.destination == "plugins/z.asi")
+            .unwrap();
+        apply(
+            &catalog,
+            "sample",
+            "1",
+            vec![ConflictChoice {
+                destination: "plugins/z.asi".into(),
+                action: Resolution::BackupReplace,
+                observed_hash: conflict.existing_hash.clone(),
+            }],
+        )
+        .unwrap();
+        let backup: String = catalog
+            .connect()
+            .unwrap()
+            .query_row("SELECT backup_path FROM backups", [], |row| row.get(0))
+            .unwrap();
+        fs::remove_file(staging.join(backup)).unwrap();
+        fs::write(game.join("plugins/z.asi"), b"edited").unwrap();
+        catalog.disable_mod("sample".into(), true).unwrap();
+        assert_eq!(fs::read(game.join("plugins/z.asi")).unwrap(), b"edited");
+        assert_eq!(catalog.list_mods().unwrap()[0].status, "disabled");
+    }
+
+    #[test]
+    fn disable_can_remove_a_deployed_file_with_missing_staging_and_still_roll_back() {
+        let (root, catalog, staging, game) = setup();
+        stage(root.path(), &catalog, "sample", "1", b"mod");
+        apply(&catalog, "sample", "1", vec![]).unwrap();
+        let staged = staging.join("sample/1/payload/plugins/a.asi");
+        set_readonly(&staged, false).unwrap();
+        fs::remove_file(&staged).unwrap();
+        catalog.disable_mod("sample".into(), false).unwrap();
+        assert!(!game.join("plugins/a.asi").exists());
+        assert_eq!(catalog.list_mods().unwrap()[0].status, "disabled");
+        assert!(
+            !staging.join("backups").exists()
+                || fs::read_dir(staging.join("backups"))
+                    .unwrap()
+                    .next()
+                    .is_none()
+        );
+
+        let (root, catalog, staging, game) = setup();
+        fs::create_dir(game.join("plugins")).unwrap();
+        fs::write(game.join("plugins/z.asi"), b"original").unwrap();
+        stage_files(
+            root.path(),
+            &catalog,
+            "sample",
+            "1",
+            &[("plugins/a.asi", b"mod"), ("plugins/z.asi", b"replacement")],
+        );
+        let plan = catalog
+            .plan_deployment("sample".into(), "1".into())
+            .unwrap();
+        let conflict = plan
+            .files
+            .iter()
+            .find(|file| file.destination == "plugins/z.asi")
+            .unwrap();
+        apply(
+            &catalog,
+            "sample",
+            "1",
+            vec![ConflictChoice {
+                destination: "plugins/z.asi".into(),
+                action: Resolution::BackupReplace,
+                observed_hash: conflict.existing_hash.clone(),
+            }],
+        )
+        .unwrap();
+        let backup: String = catalog
+            .connect()
+            .unwrap()
+            .query_row("SELECT backup_path FROM backups", [], |row| row.get(0))
+            .unwrap();
+        let staged = staging.join("sample/1/payload/plugins/a.asi");
+        set_readonly(&staged, false).unwrap();
+        fs::remove_file(staged).unwrap();
+        fs::remove_file(staging.join(backup)).unwrap();
+        let error = catalog
+            .disable_mod("sample".into(), false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("backup is missing for plugins/z.asi"),
+            "{error}"
+        );
+        assert!(!error.contains("recovery also failed"), "{error}");
+        assert_eq!(fs::read(game.join("plugins/a.asi")).unwrap(), b"mod");
+        assert_eq!(
+            fs::read(game.join("plugins/z.asi")).unwrap(),
+            b"replacement"
+        );
     }
 
     #[test]

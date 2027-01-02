@@ -35,22 +35,22 @@ impl Catalog {
         let patterns = normalize(patterns)?;
         let mut connection = self.connect()?;
         let transaction = connection.transaction()?;
-        if let Some(mod_id) = mod_id {
+        if let Some(mod_id) = mod_id.as_ref() {
             let exists = transaction
-                .query_row("SELECT 1 FROM mods WHERE id=?1", [&mod_id], |_| Ok(()))
+                .query_row("SELECT 1 FROM mods WHERE id=?1", [mod_id], |_| Ok(()))
                 .optional()?
                 .is_some();
             if !exists {
                 return Err(CoreError::InvalidImport("mod not found".into()));
             }
-            transaction.execute("DELETE FROM mod_exclusions WHERE mod_id=?1", [&mod_id])?;
+            transaction.execute("DELETE FROM mod_exclusions WHERE mod_id=?1", [mod_id])?;
             for pattern in &patterns {
                 transaction.execute(
                     "INSERT INTO mod_exclusions (mod_id, pattern) VALUES (?1, ?2)",
                     params![mod_id, pattern],
                 )?;
             }
-            transaction.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES ((SELECT id FROM active_profile), ?1, 'exclusions_saved', 'Updated mod exclusions')", [&mod_id])?;
+            transaction.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES ((SELECT id FROM active_profile), ?1, 'exclusions_saved', 'Updated mod exclusions')", [mod_id])?;
         } else {
             transaction.execute(
                 "DELETE FROM profile_exclusions WHERE profile_id=(SELECT id FROM active_profile)",
@@ -63,6 +63,9 @@ impl Catalog {
                 )?;
             }
             transaction.execute("INSERT INTO history (profile_id, action, detail) VALUES ((SELECT id FROM active_profile), 'exclusions_saved', 'Updated global exclusions')", [])?;
+        }
+        if let Some(mod_id) = &mod_id {
+            super::staging_recovery::write_mod(&transaction, mod_id)?;
         }
         transaction.commit()?;
         Ok(())

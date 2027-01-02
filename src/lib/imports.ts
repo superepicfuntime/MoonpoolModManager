@@ -31,6 +31,7 @@ export type Inspection = {
   dependencies: Dependency[]
   loader: boolean
   metadata?: ModMetadata | null
+  metadataWarnings?: string[]
 }
 
 export type CatalogMod = {

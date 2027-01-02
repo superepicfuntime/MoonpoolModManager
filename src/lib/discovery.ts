@@ -1,6 +1,6 @@
 import { command } from "./settings.ts"
 
-export type DiscoveryMod = { id: string; name: string; summary: string; source: string; url: string; version: string | null; category: string | null; added?: string | null; updated?: string | null; downloads?: number | null; thumbnail?: string | null; repository?: string | null; sources?: string[]; urls?: string[]; installedId?: string | null; installedVersion?: string | null; installedStatus?: string | null }
+export type DiscoveryMod = { id: string; name: string; summary: string; source: string; url: string; version: string | null; category: string | null; added?: string | null; updated?: string | null; downloads?: number | null; thumbnail?: string | null; repository?: string | null; sources?: string[]; urls?: string[]; installedId?: string | null; installedVersion?: string | null; installedStatus?: string | null; runners?: string[]; linuxOnly?: boolean }
 export type DiscoveryResult = { mods: DiscoveryMod[]; errors: string[]; hasMore?: boolean }
 
 export function discoverMods(query: string, page = 1, source = ""): Promise<DiscoveryResult> { return command<DiscoveryResult>("discover_mods", { query, page, source }) }
@@ -43,7 +43,7 @@ export function filterDiscovery(mods: DiscoveryMod[], filters: DiscoveryFilters,
   const status = (mod: DiscoveryMod) => {
     return mod.installedStatus === "enabled" ? 2 : mod.installedId || installed[mod.url.toLowerCase()] ? 1 : 0
   }
-  return mods.filter((mod) => (!filters.source || mod.source === filters.source) && (!filters.category || normalized(discoveryCategory(mod.category)) === normalized(filters.category))).sort((left, right) => {
+  return mods.filter((mod) => !mod.linuxOnly && (!filters.source || mod.source === filters.source) && (!filters.category || normalized(discoveryCategory(mod.category)) === normalized(filters.category))).sort((left, right) => {
     if (filters.sort === "source") return 0
     if (filters.sort === "popular") return (right.downloads ?? 0) - (left.downloads ?? 0) || left.name.localeCompare(right.name)
     if (filters.sort === "added") return (right.added ?? "").localeCompare(left.added ?? "") || left.name.localeCompare(right.name)

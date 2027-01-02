@@ -7,6 +7,24 @@
 Entries are grouped by version; historical versions without a standalone release
 are marked below.
 
+## 1.7.9
+
+- Fix clear buttons in searches and filters so edge clicks work and focus returns
+  to the field. Keep disabled mods in update checks and show their available updates
+  without enabling them automatically.
+- Recover existing staging folders automatically and keep per-version records for
+  mod sources, dependencies, exclusions, and file decisions.
+- Prevent interrupted disables from getting stuck: skip files already missing,
+  recover matching backup copies, and check backups before changing game files.
+  Allow ID changes for hard-linked mods without moving open staging folders.
+- Filter Linux-only assets and releases, and show runner compatibility when a
+  source lists it. Unknown compatibility never blocks an import.
+- Accept inconsistent mod metadata without blocking import, including native or
+  mixed `mods.json` packages; warn about invalid or ambiguous fields and preserve
+  safe inferred values.
+- Infer companion destinations from a root script or plugin, and suggest `mods/`
+  for generic `.dll` files while keeping `.asi` suggestions under `plugins/`.
+
 ## 1.7.8
 
 - Automatically map `addon-packs/` and `mods/addon-packs/` to

@@ -218,7 +218,7 @@ impl Catalog {
             )?
             .map(PathBuf::from);
         let target = if let Some(staging) = staging {
-            validate_root(&staging, &mod_id)?
+            validate_root(&staging, &mod_id, &connection)?
         } else {
             None
         };
@@ -277,8 +277,13 @@ impl Catalog {
     }
 }
 
-fn validate_root(staging: &Path, id: &str) -> Result<Option<PathBuf>, CoreError> {
+fn validate_root(
+    staging: &Path,
+    id: &str,
+    connection: &rusqlite::Connection,
+) -> Result<Option<PathBuf>, CoreError> {
     let parent = staging;
+    let target = paths::mod_root(connection, staging, id)?;
     match fs::symlink_metadata(parent) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             return Err(CoreError::InvalidImport(
@@ -287,11 +292,10 @@ fn validate_root(staging: &Path, id: &str) -> Result<Option<PathBuf>, CoreError>
         }
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Some(parent.join(id)));
+            return Ok(Some(target));
         }
         Err(error) => return Err(error.into()),
     }
-    let target = parent.join(id);
     match fs::symlink_metadata(&target) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             return Err(CoreError::InvalidImport(

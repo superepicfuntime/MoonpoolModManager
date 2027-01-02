@@ -1,7 +1,7 @@
 import { command } from "./settings.ts"
 
 export type ReleaseAsset = { id: number; name: string; url: string; size: number; supported: boolean; reason: string | null }
-export type Release = { tag: string; name: string; url: string; assets: ReleaseAsset[]; prerelease?: boolean; repository?: string | null }
+export type Release = { tag: string; name: string; url: string; assets: ReleaseAsset[]; prerelease?: boolean; repository?: string | null; runners?: string[]; linuxOnly?: boolean }
 export type UpdateResult = { repository: string; release: Release | null; comparison: string }
 export type UpdateCheck = { checkedAt: string; error: string | null }
 export type GithubAuthStatus = { available: boolean; authenticated: boolean; login: string | null; source: string | null }

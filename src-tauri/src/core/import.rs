@@ -104,6 +104,8 @@ pub struct Inspection {
     pub loader: bool,
     #[serde(default)]
     pub metadata: Option<ModMetadata>,
+    #[serde(default)]
+    pub metadata_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -355,6 +357,12 @@ impl Catalog {
                 read_metadata(&payload, &files)?
             };
             let metadata_fields = metadata.fields();
+            let metadata_warnings = metadata.warnings.clone();
+            let file_paths = files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>();
+            let companion_root = paths::companion_root(&file_paths);
             let asi_mods = !loader
                 && metadata.package.is_none()
                 && files.iter().any(|file| {
@@ -379,9 +387,6 @@ impl Catalog {
             };
             let global_exclusions = self.exclusions(inferred_id.clone())?;
             let game = self.settings()?.game_path.map(PathBuf::from);
-            let plugins_exist = game
-                .as_ref()
-                .is_some_and(|game| game.join("plugins").is_dir());
             for file in &mut files {
                 if loader {
                     file.destination = loader_destination(&file.path);
@@ -391,8 +396,11 @@ impl Catalog {
                         file.exclusion_reason = Some("Not part of the VISE runtime".into());
                     }
                 } else if source == SourceKind::Standalone {
-                    let suggested = format!("plugins/{}", file.path);
-                    file.destination = plugins_exist.then_some(suggested.clone());
+                    let folder = native_folder(&file.path);
+                    let suggested = format!("{folder}/{}", file.path);
+                    let folder_exists =
+                        game.as_ref().is_some_and(|game| game.join(folder).is_dir());
+                    file.destination = folder_exists.then_some(suggested.clone());
                     file.suggested_destination = Some(suggested);
                 } else {
                     file.destination = metadata_fields
@@ -424,10 +432,20 @@ impl Catalog {
                                     }
                                 })
                                 .or_else(|| paths::known_destination(&file.path))
+                                .or_else(|| {
+                                    if file.metadata {
+                                        None
+                                    } else {
+                                        companion_root.as_ref().and_then(|root| {
+                                            paths::companion_destination(&file.path, root)
+                                        })
+                                    }
+                                })
                         });
                     if file.destination.is_none() && !file.metadata && is_native(&file.path) {
                         file.suggested_destination = Some(format!(
-                            "plugins/{}",
+                            "{}/{}",
+                            native_folder(&file.path),
                             Path::new(&file.path)
                                 .file_name()
                                 .and_then(|name| name.to_str())
@@ -668,6 +686,7 @@ impl Catalog {
                 dependencies,
                 loader,
                 metadata: metadata_fields,
+                metadata_warnings,
             };
             fs::write(
                 token_root.join("inspection.json"),
@@ -702,6 +721,7 @@ impl Catalog {
             return Err(invalid("that mod ID is reserved for manager folders"));
         }
         let mut connection = self.connect()?;
+        super::staging_recovery::sync(&mut connection)?;
         if let Some(id) = connection
             .query_row(
                 "SELECT id FROM mods WHERE id=?1 COLLATE NOCASE",
@@ -853,7 +873,8 @@ impl Catalog {
         {
             return Err(invalid("at least one file must have a game destination"));
         }
-        let version_path = staging.join(&request.id).join(&request.version);
+        let mod_root = paths::mod_root(&connection, &staging, &request.id)?;
+        let version_path = mod_root.join(&request.version);
         if version_path.exists() {
             return Err(invalid("that mod ID and version are already staged"));
         }
@@ -878,7 +899,17 @@ impl Catalog {
                 "the staging destination already exists and is not owned by this mod",
             ));
         }
-        managed_dir(&staging, &[&request.id])?;
+        let relative_root = mod_root
+            .strip_prefix(&staging)
+            .map_err(|error| invalid(error.to_string()))?;
+        let parts = relative_root
+            .iter()
+            .map(|part| {
+                part.to_str()
+                    .ok_or_else(|| invalid("invalid staging folder"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        managed_dir(&staging, &parts)?;
         fs::create_dir_all(
             version_path
                 .parent()
@@ -937,7 +968,13 @@ impl Catalog {
                 )?;
             }
         }
-        let version_id = transaction.query_row("INSERT INTO mod_versions (mod_id, version, payload_path, original_archive_path) VALUES (?1, ?2, ?3, ?4) RETURNING id", params![request.id, request.version, format!("{}/{}/payload", request.id, request.version), archive], |row| row.get::<_, i64>(0))?;
+        let payload_path = version_path
+            .join("payload")
+            .strip_prefix(&staging)
+            .map_err(|error| invalid(error.to_string()))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let version_id = transaction.query_row("INSERT INTO mod_versions (mod_id, version, payload_path, original_archive_path) VALUES (?1, ?2, ?3, ?4) RETURNING id", params![request.id, request.version, payload_path, archive], |row| row.get::<_, i64>(0))?;
         for dependency in &request.dependencies {
             transaction.execute("INSERT INTO version_dependencies (version_id, dependency_id, range) VALUES (?1, ?2, ?3)", params![version_id, dependency.id, dependency.range])?;
         }
@@ -968,6 +1005,11 @@ impl Catalog {
             remove_managed(&temporary_path)
                 .map_err(|cleanup| import_io(cleanup, "clean the failed version folder"))?;
             return Err(import_io(error, "publish the version folder"));
+        }
+        if let Err(error) = super::staging_recovery::write_mod(&transaction, &request.id) {
+            remove_managed(&version_path)
+                .map_err(|cleanup| import_io(cleanup, "clean the failed version folder"))?;
+            return Err(error);
         }
         if let Err(error) = transaction.commit() {
             remove_managed(&version_path)
@@ -1012,7 +1054,8 @@ impl Catalog {
     }
 
     pub fn list_mods(&self) -> Result<Vec<CatalogMod>, CoreError> {
-        let connection = self.connect()?;
+        let mut connection = self.connect()?;
+        super::staging_recovery::sync(&mut connection)?;
         Self::list_mods_connection(&connection)
     }
 
@@ -1324,6 +1367,18 @@ fn is_native(path: &str) -> bool {
     )
 }
 
+fn native_folder(path: &str) -> &'static str {
+    if Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("dll"))
+    {
+        "mods"
+    } else {
+        "plugins"
+    }
+}
+
 fn write_file(
     path: &Path,
     reader: &mut (impl Read + ?Sized),
@@ -1574,14 +1629,21 @@ fn copy_folder(source: &Path, destination: &Path, limits: &mut Limits) -> Result
     Ok(())
 }
 
-fn collect(root: &Path, current: &Path) -> Result<Vec<ImportFile>, CoreError> {
+pub(super) fn collect(root: &Path, current: &Path) -> Result<Vec<ImportFile>, CoreError> {
     let mut files = Vec::new();
     for entry in fs::read_dir(current)? {
         let entry = entry?;
         let path = entry.path();
-        if path.is_dir() {
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.file_type().is_symlink() {
+            return Err(invalid(format!(
+                "symbolic links are not accepted: {}",
+                path.display()
+            )));
+        }
+        if metadata.is_dir() {
             files.extend(collect(root, &path)?);
-        } else {
+        } else if metadata.is_file() {
             let relative = path
                 .strip_prefix(root)
                 .map_err(|error| import_io(error, "resolve an import file"))?;
@@ -1599,6 +1661,11 @@ fn collect(root: &Path, current: &Path) -> Result<Vec<ImportFile>, CoreError> {
                 exclusion_reason: None,
                 config: false,
             });
+        } else {
+            return Err(invalid(format!(
+                "special files are not accepted: {}",
+                path.display()
+            )));
         }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -1922,12 +1989,12 @@ pub(super) fn remove_managed(path: &Path) -> Result<(), CoreError> {
 }
 
 #[derive(Default, Deserialize)]
-struct Metadata {
-    id: Option<String>,
-    name: Option<String>,
-    version: Option<String>,
+pub(super) struct Metadata {
+    pub(super) id: Option<String>,
+    pub(super) name: Option<String>,
+    pub(super) version: Option<String>,
     #[serde(skip)]
-    dependencies: Vec<Dependency>,
+    pub(super) dependencies: Vec<Dependency>,
     #[serde(rename = "dependencies")]
     raw_dependencies: Option<serde_json::Value>,
     depends: Option<serde_json::Value>,
@@ -1936,10 +2003,13 @@ struct Metadata {
     #[serde(alias = "maxViseVersion")]
     max_vise_version: Option<String>,
     #[serde(alias = "exclude")]
-    exclusions: Option<Vec<String>>,
+    pub(super) exclusions: Option<Vec<String>>,
     #[serde(rename = "configFiles", alias = "config_files", alias = "configs")]
-    config_files: Option<Vec<String>>,
-    destinations: Option<HashMap<String, String>>,
+    pub(super) config_files: Option<Vec<String>>,
+    pub(super) destinations: Option<HashMap<String, String>>,
+    schema: Option<String>,
+    #[serde(skip)]
+    pub(super) warnings: Vec<String>,
     #[serde(skip)]
     found: bool,
     #[serde(skip)]
@@ -1973,7 +2043,7 @@ fn metadata_matches(pattern: &str, path: &str) -> bool {
         .is_ok_and(|glob| glob.compile_matcher().is_match(path.replace('\\', "/")))
 }
 
-fn read_metadata(root: &Path, files: &[ImportFile]) -> Result<Metadata, CoreError> {
+pub(super) fn read_metadata(root: &Path, files: &[ImportFile]) -> Result<Metadata, CoreError> {
     let mut found = files
         .iter()
         .filter(|file| file.metadata)
@@ -1983,33 +2053,49 @@ fn read_metadata(root: &Path, files: &[ImportFile]) -> Result<Metadata, CoreErro
         return Ok(Metadata::default());
     };
     let depth = first.path.matches('/').count();
-    let preferred = found
-        .iter()
-        .filter(|file| {
-            file.path.matches('/').count() == depth
-                && !file.path.to_ascii_lowercase().ends_with("mods.json")
-        })
-        .collect::<Vec<_>>();
-    if preferred.len() > 1 {
-        return Err(invalid(
-            "multiple metadata files found at the same level; keep only the intended manifest",
-        ));
-    }
-    if preferred.len() == 1 {
-        return parse_metadata_files(root, preferred[0], files);
-    }
-    if found
-        .iter()
+    let mut candidates = found
+        .into_iter()
         .filter(|file| file.path.matches('/').count() == depth)
-        .count()
-        > 1
-        && preferred.is_empty()
+        .collect::<Vec<_>>();
+    let priority = |path: &str| match Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
     {
-        return Err(invalid(
-            "multiple mods.json metadata files found at the same level; keep only the intended manifest",
+        "vmod.json" => 0,
+        "mod.json" => 1,
+        "vise.mod.json" => 2,
+        _ => 3,
+    };
+    candidates.sort_by_key(|file| priority(&file.path));
+    let mut warnings = Vec::new();
+    if candidates.len() > 1 {
+        warnings.push(format!(
+            "Multiple metadata files found; using {} first and ignoring ambiguous alternatives.",
+            candidates[0].path
         ));
     }
-    parse_metadata_files(root, first, files)
+    for file in candidates {
+        match parse_metadata_files(root, file, files) {
+            Ok(mut metadata) => {
+                metadata.warnings.splice(0..0, warnings);
+                return Ok(metadata);
+            }
+            Err(error) => {
+                warnings.push(format!(
+                    "{}: {error}; continuing without this metadata.",
+                    file.path
+                ));
+                log::warn!("ignoring unusable mod metadata {}: {error}", file.path);
+            }
+        }
+    }
+    Ok(Metadata {
+        warnings,
+        ..Metadata::default()
+    })
 }
 
 fn parse_metadata_files(
@@ -2020,22 +2106,6 @@ fn parse_metadata_files(
     let contents = fs::read(root.join(paths::relative(&first.path)?))?;
     let script_manifest = first.path.to_ascii_lowercase().ends_with("mods.json");
     let mut metadata: Metadata = if script_manifest {
-        if files.iter().any(|file| {
-            !file.metadata
-                && Path::new(&file.path)
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    .is_some_and(|extension| {
-                        ["asi", "dll", "so"]
-                            .iter()
-                            .any(|native| extension.eq_ignore_ascii_case(native))
-                    })
-        }) {
-            return Err(invalid(format!(
-                "invalid {}: mods.json is for script-only mods; use vmod.json or vise.mod.json for native mods",
-                first.path
-            )));
-        }
         let value: serde_json::Value = serde_json::from_slice(&contents)
             .map_err(|error| invalid(format!("invalid {}: {error}", first.path)))?;
         if !value.is_object() {
@@ -2044,6 +2114,7 @@ fn parse_metadata_files(
                 first.path
             )));
         }
+        let mut warnings = Vec::new();
         if let Some(entries) = value.get("mods") {
             if !entries.is_array() {
                 return Err(invalid(format!(
@@ -2057,12 +2128,14 @@ fn parse_metadata_files(
                 return Err(invalid(format!("invalid {}: mods is empty", first.path)));
             }
             let mut matching = Vec::new();
+            let mut valid = Vec::new();
             for (index, entry) in mods.iter().enumerate() {
                 if !entry.is_object() {
-                    return Err(invalid(format!(
-                        "invalid {}: mods[{index}] must be an object",
+                    warnings.push(format!(
+                        "{}: mods[{index}] is not an object; skipped.",
                         first.path
-                    )));
+                    ));
+                    continue;
                 }
                 let id = entry.get("id").and_then(serde_json::Value::as_str);
                 let file = entry
@@ -2070,24 +2143,38 @@ fn parse_metadata_files(
                     .or_else(|| entry.get("entry"))
                     .and_then(serde_json::Value::as_str);
                 if id.is_none() && file.is_none() {
-                    return Err(invalid(format!(
-                        "invalid {}: mods[{index}] needs an id or file",
+                    warnings.push(format!(
+                        "{}: mods[{index}] needs an id or file; skipped.",
                         first.path
-                    )));
+                    ));
+                    continue;
                 }
-                if let Some(id) = id {
-                    paths::id(id)?;
+                if let Some(id) = id
+                    && paths::id(id).is_err()
+                {
+                    warnings.push(format!(
+                        "{}: invalid id in mods[{index}]; skipped.",
+                        first.path
+                    ));
+                    continue;
                 }
-                if let Some(file) = file {
-                    paths::relative(file)?;
+                if let Some(file) = file
+                    && paths::relative(file).is_err()
+                {
+                    warnings.push(format!(
+                        "{}: unsafe file in mods[{index}]; skipped.",
+                        first.path
+                    ));
+                    continue;
                 }
+                valid.push(entry.clone());
                 let parent = Path::new(&first.path).parent().unwrap_or(Path::new(""));
-                let script = |name: &str| {
+                let runtime = |name: &str| {
                     let Ok(path) = paths::relative(name) else {
                         return false;
                     };
                     let target = parent.join(&path);
-                    files.iter().any(|file| {
+                    let exact = files.iter().any(|file| {
                         paths::relative(&file.path)
                             .ok()
                             .is_some_and(|candidate| candidate == target)
@@ -2095,29 +2182,52 @@ fn parse_metadata_files(
                                 .extension()
                                 .and_then(|extension| extension.to_str())
                                 .is_some_and(|extension| {
-                                    ["luau", "lua"]
+                                    ["luau", "lua", "asi", "dll", "so"]
                                         .iter()
                                         .any(|script| extension.eq_ignore_ascii_case(script))
                                 })
-                    })
+                    });
+                    exact
+                        || (path.components().count() == 1
+                            && files
+                                .iter()
+                                .filter(|file| {
+                                    let candidate = Path::new(&file.path);
+                                    candidate
+                                        .file_name()
+                                        .and_then(|name| name.to_str())
+                                        .is_some_and(|name| {
+                                            paths::mod_name_key(name)
+                                                == paths::mod_name_key(&path.to_string_lossy())
+                                        })
+                                })
+                                .count()
+                                == 1)
                 };
-                if file.is_some_and(script)
+                if file.is_some_and(runtime)
                     || id.is_some_and(|id| {
-                        script(&format!("{id}.luau")) || script(&format!("{id}.lua"))
+                        ["luau", "lua", "asi", "dll", "so"]
+                            .iter()
+                            .any(|extension| runtime(&format!("{id}.{extension}")))
                     })
                 {
                     matching.push(entry.clone());
                 }
             }
-            if matching.len() != 1 {
-                return Err(invalid(format!(
-                    "invalid {}: {} matching script entries; use a single matching entry or select a script-only package",
-                    first.path,
-                    matching.len()
-                )));
+            let selected = if matching.len() == 1 {
+                Some(matching[0].clone())
+            } else if valid.len() == 1 {
+                Some(valid[0].clone())
+            } else {
+                None
+            };
+            if selected.is_none() {
+                warnings.push(format!("{}: {} matching entries; no entry was selected automatically. Confirm the mod identity in review.",first.path,matching.len()));
             }
-            serde_json::from_value(matching.remove(0))
-                .map_err(|error| invalid(format!("invalid {}: {error}", first.path)))?
+            let mut parsed: Metadata = serde_json::from_value(selected.unwrap_or(value.clone()))
+                .map_err(|error| invalid(format!("invalid {}: {error}", first.path)))?;
+            parsed.warnings = warnings;
+            parsed
         } else {
             serde_json::from_value(value)
                 .map_err(|error| invalid(format!("invalid {}: {error}", first.path)))?
@@ -2127,16 +2237,60 @@ fn parse_metadata_files(
             .map_err(|error| invalid(format!("invalid {}: {error}", first.path)))?
     };
     metadata.found = true;
+    if let Some(id) = &metadata.id
+        && paths::id(id).is_err()
+    {
+        metadata.warnings.push(format!(
+            "{}: invalid mod ID ignored; confirm it in review.",
+            first.path
+        ));
+        metadata.id = None;
+    }
+    if let Some(version) = &metadata.version
+        && paths::version(version).is_err()
+    {
+        metadata.warnings.push(format!(
+            "{}: invalid version ignored; confirm it in review.",
+            first.path
+        ));
+        metadata.version = None;
+    }
     if let Some(patterns) = &metadata.exclusions {
-        metadata.exclusions = Some(super::exclusions::normalize(patterns.clone())?);
+        metadata.exclusions = match super::exclusions::normalize(patterns.clone()) {
+            Ok(patterns) => Some(patterns),
+            Err(error) => {
+                metadata
+                    .warnings
+                    .push(format!("{}: exclusions ignored ({error}).", first.path));
+                None
+            }
+        };
     }
     if let Some(patterns) = &metadata.config_files {
-        metadata.config_files = Some(super::exclusions::normalize(patterns.clone())?);
+        metadata.config_files = match super::exclusions::normalize(patterns.clone()) {
+            Ok(patterns) => Some(patterns),
+            Err(error) => {
+                metadata.warnings.push(format!(
+                    "{}: configuration patterns ignored ({error}).",
+                    first.path
+                ));
+                None
+            }
+        };
     }
-    if let Some(destinations) = &metadata.destinations {
-        for (path, destination) in destinations {
-            paths::relative(path)?;
-            paths::relative(destination)?;
+    if let Some(destinations) = &mut metadata.destinations {
+        let mut invalid = Vec::new();
+        for (path, destination) in destinations.iter() {
+            if paths::relative(path).is_err() || paths::relative(destination).is_err() {
+                invalid.push(path.clone());
+            }
+        }
+        for path in invalid {
+            destinations.remove(&path);
+            metadata.warnings.push(format!(
+                "{}: unsafe destination for {path} ignored.",
+                first.path
+            ));
         }
     }
     if let Some(value) = metadata
@@ -2144,7 +2298,16 @@ fn parse_metadata_files(
         .as_ref()
         .or(metadata.depends.as_ref())
     {
-        metadata.dependencies = dependencies::parse_metadata(value)?;
+        match dependencies::parse_metadata(value) {
+            Ok(dependencies) => metadata.dependencies = dependencies,
+            Err(error) => {
+                metadata
+                    .warnings
+                    .push(format!("{}: dependencies ignored ({error}).", first.path));
+                metadata.raw_dependencies = None;
+                metadata.depends = None;
+            }
+        }
     }
     if let Some(bounds) = dependencies::bounds(
         metadata
@@ -2175,17 +2338,33 @@ fn parse_metadata_files(
                 range: Some(bounds),
             });
         }
-        dependencies::validate(&metadata.dependencies)?;
+        if let Err(error) = dependencies::validate(&metadata.dependencies) {
+            metadata.warnings.push(format!(
+                "{}: dependency bounds ignored ({error}).",
+                first.path
+            ));
+            metadata.dependencies.clear();
+            metadata.raw_dependencies = None;
+            metadata.depends = None;
+            metadata.min_vise_version = None;
+            metadata.max_vise_version = None;
+        }
     }
-    if Path::new(&first.path)
+    let package_manifest = Path::new(&first.path)
         .file_name()
         .and_then(|name| name.to_str())
         == Some("vise.mod.json")
-        && let Some(id) = &metadata.id
-    {
-        paths::id(id)?;
+        || metadata
+            .schema
+            .as_deref()
+            .is_some_and(|schema| schema.to_ascii_lowercase().starts_with("vise.mod_package"));
+    if package_manifest && let Some(id) = &metadata.id {
         if matches!(id.as_str(), "lib" | "examples") {
-            return Err(invalid("VISE package IDs cannot be lib or examples"));
+            metadata.warnings.push(format!(
+                "{}: VISE package ID {id} is reserved; using normal file destinations.",
+                first.path
+            ));
+            return Ok(metadata);
         }
         let parent = Path::new(&first.path)
             .parent()
@@ -2565,6 +2744,70 @@ mod tests {
     }
 
     #[test]
+    fn root_runtime_files_infer_destinations_for_sibling_assets() {
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("HelpMe-1.1.0.zip");
+        archive(
+            &source,
+            &[
+                ("helpme.luau", b"script"),
+                ("helpme/answer.opus", b"audio"),
+                ("helpme/bye.opus", b"audio"),
+                ("docs/readme.md", b"docs"),
+            ],
+        );
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Archive)
+            .unwrap();
+        for (path, destination) in [
+            ("helpme.luau", "scripts/helpme.luau"),
+            ("helpme/answer.opus", "scripts/helpme/answer.opus"),
+            ("helpme/bye.opus", "scripts/helpme/bye.opus"),
+        ] {
+            assert_eq!(
+                inspection
+                    .files
+                    .iter()
+                    .find(|file| file.path == path)
+                    .unwrap()
+                    .destination
+                    .as_deref(),
+                Some(destination)
+            );
+        }
+        assert!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path == "docs/readme.md")
+                .unwrap()
+                .auto_excluded
+        );
+
+        let wrapped = root.path().join("wrapped.zip");
+        archive(
+            &wrapped,
+            &[
+                ("HelpMe-1.1.0/helpme.luau", b"script"),
+                ("HelpMe-1.1.0/helpme/answer.opus", b"audio"),
+            ],
+        );
+        let inspection = catalog
+            .inspect_import(wrapped.to_str().unwrap().into(), SourceKind::Archive)
+            .unwrap();
+        assert_eq!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path.ends_with("answer.opus"))
+                .unwrap()
+                .destination
+                .as_deref(),
+            Some("scripts/helpme/answer.opus")
+        );
+    }
+
+    #[test]
     fn addon_pack_files_default_to_game_mods_even_with_asi_plugins() {
         let (root, catalog, _, _) = setup();
         let source = root.path().join("packs.zip");
@@ -2762,14 +3005,14 @@ mod tests {
         assert_eq!(inspection.files[0].destination, None);
         assert_eq!(
             inspection.files[0].suggested_destination.as_deref(),
-            Some("plugins/sample.dll")
+            Some("mods/sample.dll")
         );
         assert!(matches!(
             catalog.stage_import(request(&inspection, "sample", "Sample", "1")),
             Err(CoreError::InvalidImport(_))
         ));
         let mut request = request(&inspection, "sample", "Sample", "1");
-        request.destinations[0].destination = Some("plugins/sample.dll".into());
+        request.destinations[0].destination = Some("mods/sample.dll".into());
         catalog.stage_import(request).unwrap();
         assert!(staging.join("sample/1/payload/sample.dll").exists());
         assert!(
@@ -2788,6 +3031,61 @@ mod tests {
                 .join(".modmanager/imports")
                 .join(&inspection.token)
                 .exists()
+        );
+    }
+
+    #[test]
+    fn native_suggestions_distinguish_dll_mods_from_asi_plugins() {
+        let (root, catalog, _, game) = setup();
+        fs::create_dir(game.join("plugins")).unwrap();
+        let dll = root.path().join("sample.dll");
+        fs::write(&dll, b"dll").unwrap();
+        let inspection = catalog
+            .inspect_import(dll.to_str().unwrap().into(), SourceKind::Standalone)
+            .unwrap();
+        assert_eq!(inspection.files[0].destination, None);
+        assert_eq!(
+            inspection.files[0].suggested_destination.as_deref(),
+            Some("mods/sample.dll")
+        );
+        fs::create_dir(game.join("mods")).unwrap();
+        let inspection = catalog
+            .inspect_import(dll.to_str().unwrap().into(), SourceKind::Standalone)
+            .unwrap();
+        assert_eq!(
+            inspection.files[0].destination.as_deref(),
+            Some("mods/sample.dll")
+        );
+        let archive_path = root.path().join("native.zip");
+        archive(
+            &archive_path,
+            &[
+                ("wrapper/sample.dll", b"dll"),
+                ("wrapper/sample.asi", b"asi"),
+            ],
+        );
+        let inspection = catalog
+            .inspect_import(archive_path.to_str().unwrap().into(), SourceKind::Archive)
+            .unwrap();
+        assert_eq!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path.ends_with(".dll"))
+                .unwrap()
+                .suggested_destination
+                .as_deref(),
+            Some("mods/sample.dll")
+        );
+        assert_eq!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path.ends_with(".asi"))
+                .unwrap()
+                .destination
+                .as_deref(),
+            Some("plugins/sample.asi")
         );
     }
 
@@ -2973,7 +3271,7 @@ mod tests {
     }
 
     #[test]
-    fn script_only_mods_json_selects_matching_entries_and_rejects_native_packages() {
+    fn mods_json_selects_matching_entries_and_allows_native_packages() {
         let (root, catalog, _, _) = setup();
         let source = root.path().join("scripts-mod");
         fs::create_dir_all(source.join("scripts")).unwrap();
@@ -2985,17 +3283,20 @@ mod tests {
         assert_eq!(inspection.id.as_deref(), Some("sample"));
         assert_eq!(inspection.version.as_deref(), Some("2"));
         fs::write(source.join("plugins.asi"), b"native").unwrap();
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Folder)
+            .unwrap();
+        assert_eq!(inspection.id.as_deref(), Some("sample"));
         assert!(
-            catalog
-                .inspect_import(source.to_str().unwrap().into(), SourceKind::Folder)
-                .unwrap_err()
-                .to_string()
-                .contains("script-only")
+            inspection
+                .files
+                .iter()
+                .any(|file| file.path == "plugins.asi" && file.destination.is_some())
         );
     }
 
     #[test]
-    fn script_metadata_prefers_general_manifest_and_reports_invalid_entries() {
+    fn script_metadata_prefers_general_manifest_and_warns_about_invalid_entries() {
         let (root, catalog, _, _) = setup();
         let source = root.path().join("scripts-mod");
         fs::create_dir(&source).unwrap();
@@ -3003,9 +3304,10 @@ mod tests {
         assert!(
             catalog
                 .inspect_import(source.to_str().unwrap().into(), SourceKind::Folder)
-                .unwrap_err()
-                .to_string()
-                .contains("empty")
+                .unwrap()
+                .metadata_warnings
+                .iter()
+                .any(|warning| warning.contains("empty"))
         );
         fs::write(
             source.join("vmod.json"),
@@ -3025,10 +3327,32 @@ mod tests {
         assert!(
             catalog
                 .inspect_import(source.to_str().unwrap().into(), SourceKind::Folder)
-                .unwrap_err()
-                .to_string()
-                .contains("unsafe relative")
+                .unwrap()
+                .metadata_warnings
+                .iter()
+                .any(|warning| warning.contains("unsafe"))
         );
+    }
+
+    #[test]
+    fn vise_schema_in_mods_json_is_detected_even_with_native_files() {
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("EpilogueVI-0.5.5");
+        fs::create_dir_all(source.join("scripts")).unwrap();
+        fs::write(source.join("scripts/main.luau"), b"script").unwrap();
+        fs::write(source.join("plugins.asi"), b"native").unwrap();
+        fs::write(source.join("mods.json"),br#"{"schema":"vise.mod_package.v1","id":"epilogue-vi","name":"Epilogue VI","version":"0.5.5","type":"luau","files":["scripts/main.luau"]}"#).unwrap();
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Folder)
+            .unwrap();
+        assert_eq!(inspection.id.as_deref(), Some("epilogue-vi"));
+        assert_eq!(inspection.version.as_deref(), Some("0.5.5"));
+        assert!(inspection.files.iter().all(|file| {
+            file.destination
+                .as_deref()
+                .is_some_and(|path| path.starts_with("packages/epilogue-vi/"))
+        }));
+        assert!(inspection.metadata_warnings.is_empty());
     }
 
     #[test]

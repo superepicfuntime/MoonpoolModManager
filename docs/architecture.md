@@ -78,6 +78,9 @@ Curated Git repositories are checked concurrently before pagination; confirmed
 404 or 410 responses remove entries, while network and rate-limit failures keep
 them visible to avoid hiding valid links.
 Git links found on supported pages take precedence; GTA6Modding is update-only.
+Platform metadata filters explicit Linux assets and Linux-only releases, while
+runner names are parsed from release notes and descriptions as informational
+evidence only. Unknown runner compatibility never blocks imports.
 API-backed pages can link to another supported mod page (for example VISE to
 GTA6Mods.site); Git discovery follows those links with cycle and depth limits.
 GTA6-Mods.io exposes public catalog and detail APIs; it prefers external Git
@@ -102,6 +105,7 @@ folder contains:
 | --- | --- |
 | `<id>/<version>/payload/` | Read-only staged files |
 | `<id>/<version>/source/` | Original archive |
+| `<id>/<version>/moonpool.json` | Recoverable mod identity, sources, dependencies, exclusions, and file decisions |
 | `backups/` | Preserved game files |
 | `.modmanager/config-backups/` | Per-file configuration backups |
 | `.modmanager/` | Downloads, import reviews, and trash |
@@ -112,6 +116,12 @@ database. To add one, create the SQL file in `core/migrations/`, apply it in
 Error history is stored in `error_history`; explicit ownership precedence is in
 `ownership_priority`. Database backups live beside the catalog; `backups/` in
 the staging folder contains game originals.
+
+When a staging folder is selected or Library is refreshed, Moonpool imports
+untracked version folders automatically as staged entries; it never deploys
+them. Per-version records preserve editable metadata and are backfilled for
+catalog entries without one. Older folders without records use their payload
+and embedded metadata to infer destinations; missing source paths are not guessed.
 
 Deployment profiles use the `active_profile` SQLite view for profile-scoped
 queries. Staged mods remain global; `profile_selections` stores each profile's
@@ -143,9 +153,11 @@ overrides visible. The same rule is applied when planning a deployment.
 VISE bundles use a separate filter that keeps only runtime files. The loader is
 identified by a catalog flag, so its mod ID can change.
 
-`vmod.json` and `mod.json` are general metadata; `mods.json` is limited to
-script-only imports and `vise.mod.json` describes VISE packages.
-The shallowest metadata file wins; multiple files at the same depth are rejected.
+`vmod.json` and `mod.json` are general metadata; `mods.json` is accepted for
+scripts, native files, and mixed packages. `vise.mod.json` and explicit VISE
+package schemas describe VISE packages regardless of filename.
+The shallowest metadata file wins; when several exist, a deterministic priority
+is used and warnings are shown instead of rejecting the import.
 `vise.mod.json` also defines the `packages/<id>/` deployment layout. Linked
 semantic Git tags take precedence over an archive's packaging suffix; the
 comparison strips `-VISE` but preserves genuine prereleases such as `-rc2`.
@@ -181,6 +193,11 @@ Planning is read-only. Applying or disabling deployed files then:
 A failure rolls back from the journal. Every connection also recovers pending
 journals, but only if it can take the operation lock. Otherwise the operation is
 still running, possibly in another thread or process, and must be left alone.
+Disable recovery does not recreate files that were already missing. If a staged
+file is missing while its managed game copy still exists, disable snapshots that
+copy for rollback before removing it. Required backups are verified before
+creating a disable journal; missing recorded paths are restored from identical
+same-name copies in staging when available, without replacing mismatched files.
 
 Critical mod operations also hold a shared `.critical.lock` beside the
 catalog. Launch takes an exclusive lock, so it waits for no operation and
@@ -199,6 +216,9 @@ earlier versions linked.
 Ownership records tie each game file to a staged file, its hash, and any backup.
 Removing a mod moves its folder to trash before deleting its catalog entries, so
 a failure can be undone.
+ID edits keep the recorded physical staging path when deployed hard links may be
+open; catalog IDs and references still change. New versions and folder actions
+continue to use that path rather than assuming the current ID names the folder.
 
 Disabling a staged version with no deployed files records it as disabled without
 requiring a game folder. `mod_folders` opens a staged version's `payload/` or a

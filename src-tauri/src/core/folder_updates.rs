@@ -29,7 +29,7 @@ impl Catalog {
         let mut updates = HashMap::new();
         for mod_item in mods
             .into_iter()
-            .filter(|mod_item| mod_item.source == "folder" && mod_item.status != "disabled")
+            .filter(|mod_item| mod_item.source == "folder")
         {
             let id = mod_item.id;
             let version = mod_item.version;
@@ -388,5 +388,14 @@ mod tests {
                 .unwrap()
                 .contains("unavailable")
         );
+    }
+
+    #[test]
+    fn disabled_folder_mods_still_report_source_changes() {
+        let (_root, catalog, _, source) = setup();
+        catalog.disable_mod("sample".into(), false).unwrap();
+        fs::write(source.join("plugins/a.asi"), b"changed").unwrap();
+        let updates = catalog.folder_updates().unwrap();
+        assert_eq!(updates["sample"].changed, ["plugins/a.asi"]);
     }
 }

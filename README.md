@@ -78,6 +78,12 @@ GTA6-Mods.io), archives, local folders, and standalone files. The experimental D
 Add Mod and loads default results on your first visit each session; verify
 third-party publishers and files independently. Import review automatically
 maps `addon-packs/` and `mods/addon-packs/` to `mods/addon-packs/`.
+Companion files beside a root script or plugin keep their relative paths under
+`scripts/` or `plugins/`.
+Existing staging folders are recovered automatically as staged mods, with
+per-version records that preserve their sources and file decisions.
+Linux-only releases are filtered; runner compatibility is shown when a source
+lists supported runners and never blocks an import.
 
 See [adding mods and supported sources](docs/mods.md#adding-mods) for import
 rules, exclusions, manual downloads, and source handling.
@@ -85,8 +91,8 @@ rules, exclusions, manual downloads, and source handling.
 ### Mod metadata
 
 Use `vmod.json` at the archive root for standard mods, or `vise.mod.json` for
-VISE packages. `mods.json` is supported for script-only mods, not as a
-universal format. See [mod metadata](docs/mods.md#mod-metadata) for examples and
+VISE packages. `mods.json` is also accepted for native and mixed packages;
+unusable metadata warns without blocking import. See [mod metadata](docs/mods.md#mod-metadata) for examples and
 supported dependency ranges.
 
 ## Deploying
