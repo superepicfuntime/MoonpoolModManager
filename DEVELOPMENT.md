@@ -37,7 +37,9 @@ results or errors. See [AGENTS.md](AGENTS.md) for contributor rules and
 
 See [architecture and implementation details](docs/architecture.md) for
 feature notes and the core design, and the [documentation index](docs/README.md)
-for user guides.
+for user guides. The [Moonpool agent guide](docs/dev/Moonpool.md) can be
+imported into mod projects and is also the reference for validating this
+repository's changes through MCP and desktop/UI automation.
 
 ## Commands
 
@@ -90,6 +92,22 @@ identifier:
 ```sh
 npm run tauri -- build --debug --no-bundle --config '{"identifier":"moonpoolmodmanager.uitest"}'
 ```
+
+### MCP validation from this repository
+
+For changed behavior, use the [Moonpool MCP and desktop/UI guide](docs/dev/Moonpool.md)
+to validate the actual feature when MCP is available. Prefer the existing
+browser workflows with their fake backend, or the isolated native identifier
+above with temporary folders, before touching a live installation. Record
+what changed, what was actually exercised, and any tool or environment
+limitation; do not report unperformed checks as passed.
+
+If a live deployment is needed, ask before modifying it, back up the affected
+catalog and files, and verify that the backups exist and can be restored before
+proceeding. The guide describes the backup procedure and when to stop. Do not
+manually copy into the game folder or edit Moonpool's database to bypass an
+unavailable integration. The user's authorization to use MCP for validation
+does not authorize unrelated mods, game launch, or irreversible operations.
 
 ## Architecture
 

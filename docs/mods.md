@@ -17,6 +17,11 @@ available, and use the page controls to see more results.
 Discovery loads default results on your first visit each session. Search with
 an empty query to reload them, or select a source to narrow them. Clear buttons
 reset searches and filters and return focus so you can continue typing or choosing.
+Changing pages clears old results while the next page loads. A shield beside a
+listing's source means a source confirms compatibility with your configured
+runner; hover or focus it for details. Unconfirmed or unlisted compatibility is
+not shown. VISE and ViceHook requirements are omitted because VISE includes
+ViceHook compatibility; other listed requirements remain visible.
 Curated Git
 results are manually selected public repositories and use repository previews.
 Repositories that return not found or gone are hidden automatically; temporary

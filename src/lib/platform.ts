@@ -16,8 +16,6 @@ export function runnerName(target: string | null | undefined): string | null {
 
 export function runnerCompatibility(runners: string[] | undefined, target: string | null | undefined): string | null {
   const current=runnerName(target)
-  if (!runners?.length) return current ? `Runner compatibility not listed for ${current}` : null
-  if (!current) return `Runners listed: ${runners.join(", ")}`
-  if (runners.some((runner)=>runner.toLowerCase()===current.toLowerCase())) return `Confirmed for ${current}`
-  return `Not confirmed for ${current}; listed: ${runners.join(", ")}`
+  if (!current || !runners?.some((runner)=>runner.toLowerCase()===current.toLowerCase())) return null
+  return `Confirmed for ${current}`
 }

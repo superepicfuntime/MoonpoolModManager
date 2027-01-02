@@ -7,6 +7,18 @@
 Entries are grouped by version; historical versions without a standalone release
 are marked below.
 
+## 1.7.11
+
+- Speed up Discovery by checking sources concurrently and show a loading
+  indicator while clearing old results between pages and searches.
+- Show only confirmed compatibility with the configured runner, as a shield
+  icon with an explanation; omit VISE and bundled ViceHook requirements from
+  Discovery and let enabled VISE satisfy ViceHook dependencies.
+- Use the shared optional-dependency checkbox and preserve existing complex
+  version ranges when toggling it.
+- Add an importable agent guide for MCP and desktop/UI validation, including
+  safe backup and approval workflows.
+
 ## 1.7.10
 
 - Increase the default window size and keep selected Library actions visible

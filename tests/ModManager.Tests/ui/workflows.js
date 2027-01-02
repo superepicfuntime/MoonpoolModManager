@@ -88,6 +88,33 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await page.keyboard.press("Enter")
       equal(await page.getByLabel("Filter by category").inputValue(), "", "category reset")
     },
+    async "discovery clears old results while loading and shows only confirmed runner icons"() {
+      const mod = (name,runners,dependencies=[]) => ({id:name,name,summary:name,source:"VISE",url:`https://vise.website/mod/${name}`,version:null,category:null,runners,dependencies})
+      await mock({ discoveryResults: { "casino:1:": {mods:[mod("Confirmed",["LARP"],[{id:"vise",range:">=1.2.0"},{id:"vicehook",range:">=1.0.0"},{id:"base",range:">=2.0.0"}]),mod("Unknown",[]),mod("Unconfirmed",["Tequila"])],errors:[],hasMore:true}, "casino:2:": {mods:[mod("Next page mod",[])],errors:[],hasMore:false} } })
+      await button("Discovery").click()
+      await seen("No mods found.")
+      await page.getByRole("textbox",{name:"Search mod websites"}).fill("casino")
+      await mock({delays:{discover_mods:650}})
+      await button("Search").click()
+      await seen("Loading mods...")
+      equal(await page.getByText("No mods found.",{exact:true}).count(),0,"previous empty state clears while loading")
+      await seen("Confirmed")
+      await seen("Requirements: base >=2.0.0")
+      equal(await page.getByText(/^Requirements:.*vise/i).count(),0,"VISE requirements are hidden")
+      equal(await page.getByText(/^Requirements:.*vicehook/i).count(),0,"bundled ViceHook requirements are hidden")
+      const icon=page.getByRole("img",{name:"Confirmed for LARP"})
+      equal(await icon.count(),1,"only matching runner shows an icon")
+      await icon.hover()
+      await seen("Confirmed for LARP: a source lists this mod as compatible with your configured runner.")
+      equal(await page.getByText(/not confirmed|not listed|runners listed/i).count(),0,"unknown and unconfirmed runners are not shown")
+      await button("Next page").click()
+      await seen("Loading page 2...")
+      equal(await page.getByText("Confirmed",{exact:true}).count(),0,"old result clears during pagination")
+      await seen("Next page mod")
+      await button("Previous page").click()
+      await seen("Confirmed")
+      equal((await calls("discover_mods")).filter((call)=>call.query==="casino" && call.page===1).length,1,"previous page reuses its result")
+    },
     async "discovery searches GTA6-Mods.io and opens its mod page"() {
       await button("Discovery").click()
       await page.getByLabel("Filter by source").selectOption("GTA6-Mods.io")
@@ -825,9 +852,13 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal(await minimum.inputValue(), "", "complex range is not shown as a minimum")
       equal(await dialog().getByRole("button", { name: "Advanced range" }).count(), 0, "advanced option is absent")
       check((await minimum.getAttribute("title")).includes("^1.0.0"), "existing range is still discoverable")
+      const optional = dialog().getByRole("checkbox", { name: "Dependency 1 optional" })
+      check(await optional.evaluate((element) => element.classList.contains("appearance-none") && element.parentElement.querySelector("svg") !== null), "optional dependency uses the shared checkbox styling")
+      await optional.check()
+      check(await optional.isChecked(), "optional dependency can be checked")
       await dialog().getByLabel("Dependency 1 mod ID").fill("renamed-dep")
       await button("Save changes", dialog()).click()
-      equal((await calls("save_mod_edit"))[0].edit.dependencies["1.0.0"], [{ id: "renamed-dep", range: "^1.0.0" }], "editing the ID preserves the existing range")
+      equal((await calls("save_mod_edit"))[0].edit.dependencies["1.0.0"], [{ id: "renamed-dep", range: "^1.0.0", optional: true }], "editing the ID preserves the existing range and optional flag")
     },
     async "file review resets staging without closing"() {
       await library()
@@ -1485,7 +1516,8 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Check stable release").click()
       await seen("mod-win64.zip")
       equal(await page.getByText("mod-linux.zip",{exact:true}).count(),0,"Linux asset is hidden")
-      await seen("Not confirmed for LARP; listed: Tequila")
+      equal(await page.getByRole("img",{name:"Confirmed for LARP"}).count(),0,"a nonmatching runner is not shown")
+      equal(await page.getByText(/not confirmed|not listed|runners listed/i).count(),0,"unconfirmed release compatibility is hidden")
     },
     async "VISE linked Git releases are downloaded and saved as repositories"() {
       await button("Add Mod", page.getByRole("navigation")).click()
