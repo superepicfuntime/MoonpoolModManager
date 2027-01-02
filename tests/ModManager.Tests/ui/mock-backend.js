@@ -204,6 +204,6 @@
     state.calls.push({ name: "confirm_action", args: clone(args) })
     state.calls.push({ name: "plugin:dialog|message", args: { message: args.message, title: args.title, kind: "info", buttons: { OkCancelCustom: [args.okLabel, args.cancelLabel] } } })
     if (typeof state.confirm !== "boolean") return
-    setTimeout(() => dialog.querySelector(state.confirm ? "[data-confirmation-accept]" : "[data-confirmation-cancel]")?.click(), 0)
+    dialog.querySelector(state.confirm ? "[data-confirmation-accept]" : "[data-confirmation-cancel]")?.click()
   }).observe(document, { childList: true, subtree: true })
 })()
