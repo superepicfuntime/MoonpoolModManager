@@ -52,6 +52,7 @@ pub async fn discover_mods(
             &query,
             page.unwrap_or(1),
             source.as_deref().unwrap_or(""),
+            &catalog.discovery,
         )?;
         crate::core::discovery::installed(&mut result, &catalog.list_mods()?);
         Ok(result)
@@ -377,8 +378,13 @@ pub fn discard_import(state: State<'_, CatalogState>, token: String) -> Result<(
 }
 
 #[tauri::command(async)]
-pub fn list_mods(state: State<'_, CatalogState>) -> Result<Vec<CatalogMod>, CommandError> {
-    with_catalog(&state, Catalog::list_mods)
+pub fn list_mods(
+    state: State<'_, CatalogState>,
+    refresh: Option<bool>,
+) -> Result<Vec<CatalogMod>, CommandError> {
+    with_catalog(&state, |catalog| {
+        catalog.list_mods_refreshed(refresh.unwrap_or(false))
+    })
 }
 
 #[tauri::command]

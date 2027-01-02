@@ -1,6 +1,7 @@
 import { Boxes, Search, ShieldAlert } from "lucide-react"
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
-import { ask, open } from "@tauri-apps/plugin-dialog"
+import { open } from "@tauri-apps/plugin-dialog"
+import { confirmAction as ask } from "@/lib/confirmation"
 import { openUrl } from "@tauri-apps/plugin-opener"
 import { Tooltip } from "radix-ui"
 
@@ -37,7 +38,7 @@ import { librarySort, librarySorts, sortLibraryMods, type LibrarySort } from "@/
 import { libraryFilters, matchesLibraryFilter, type LibraryFilter } from "@/lib/library-filters"
 import { deploySelectedMods, enablePlanned, orderDeployments, runDisableAll } from "@/lib/library-actions"
 import { errorMessage } from "@/lib/errors"
-import { ErrorNotice, ErrorRecorder } from "@/components/error-notice"
+import { ErrorNotice } from "@/components/error-notice"
 import { Notice } from "@/components/notice"
 
 export type DeployTarget = { modId: string; version: string; request: number }
@@ -51,7 +52,7 @@ const updateOperations: UpdateOperations = {
   previous: async (id, version) => { const data = await getModEditData(id); return { dependencies: data.dependencies[version] ?? [], exclusions: data.exclusions, destinations: data.destinations[version] ?? [] } },
 }
 
-export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges, onFolderChanges, onUpdatesChecked, onUpdateChecks, onCheckAppUpdates, onCatalogChange, revision = 0, searchRequest = 0, deployTarget = null }: { onOpenImport: (pending: PendingImport) => void; updates: Record<string, UpdateResult>; updateChecks: Record<string, UpdateCheck>; folderChanges: Record<string, FolderUpdate>; onFolderChanges: (updates: Record<string, FolderUpdate>) => void; onUpdatesChecked: (updates: Record<string, UpdateResult>) => void; onUpdateChecks: () => void; onCheckAppUpdates: () => void; onCatalogChange: () => void; revision?: number; searchRequest?: number; deployTarget?: DeployTarget | null }) {
+export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges, onFolderChanges, onUpdatesChecked, onUpdateChecks, onCheckAppUpdates, onCatalogChange, revision = 0, searchRequest = 0, deployTarget = null }: { onOpenImport: (pending: PendingImport) => void; updates: Record<string, UpdateResult>; updateChecks: Record<string, UpdateCheck>; folderChanges: Record<string, FolderUpdate>; onFolderChanges: (updates: Record<string, FolderUpdate>) => void; onUpdatesChecked: (updates: Record<string, UpdateResult>) => void; onUpdateChecks: () => void; onCheckAppUpdates: () => void; onCatalogChange: (mods?: CatalogMod[]) => void; revision?: number; searchRequest?: number; deployTarget?: DeployTarget | null }) {
   const [query, setQuery] = useState("")
   const [filter, setFilter] = useState<LibraryFilter>("all")
   const searchInput = useRef<HTMLInputElement>(null)
@@ -69,9 +70,10 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
   const [verification, setVerification] = useState<Record<string, string[]>>({})
   const [verifying, setVerifying] = useState(false)
   const verificationRequest = useRef(0)
+  const verificationMounted = useRef(true)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [bulkCheckErrors, setBulkCheckErrors] = useState<{ message: string; failures: Array<{ id: string; message: string }> } | null>(null)
+  const [bulkCheckError, setBulkCheckError] = useState<string | null>(null)
   const [plan, setPlan] = useState<DeploymentPlan | null>(null)
   const [fileReview, setFileReview] = useState<{ mod: CatalogMod; version: string } | null>(null)
   const [stagingIssues, setStagingIssues] = useState<StagingIssue[]>([])
@@ -132,27 +134,28 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
     setVerifying(true)
     try {
       const result = await verifyDeployments()
-      if (request === verificationRequest.current) setVerification(result ?? {})
+      if (verificationMounted.current && request === verificationRequest.current) setVerification(result ?? {})
     } catch (error) {
-      if (request === verificationRequest.current) setError(errorMessage(error))
+      if (verificationMounted.current && request === verificationRequest.current) setError(errorMessage(error))
     } finally {
-      if (request === verificationRequest.current) setVerifying(false)
+      if (verificationMounted.current && request === verificationRequest.current) setVerifying(false)
     }
   }), [])
   useEffect(() => {
     let active = true
+    verificationMounted.current = true
     listMods().then((result) => { if (active) setMods(result) }).catch((error: unknown) => { if (active) setError(errorMessage(error)) }).finally(() => { if (active) setLoading(false) })
     getDependencyIssues().then((issues) => { if (active) setDependencyIssues(issues) }).catch((error: unknown) => { if (active) setError(errorMessage(error)) })
     getOwnershipConflicts().then((conflicts) => { if (active) setOwnershipConflicts(conflicts) }).catch((error: unknown) => { if (active) { const message = errorMessage(error); setError(message); setDiagnosticsError(message) } }).finally(() => { if (active) setDiagnosticsLoading(false) })
-    void verifyFiles()
-    const onFocus = () => { void verifyFiles() }
+    void verifyFiles(false)
+    const onFocus = () => { void verifyFiles(false) }
     window.addEventListener("focus", onFocus)
-    return () => { active = false; verificationRequest.current++; window.removeEventListener("focus", onFocus) }
+    return () => { active = false; verificationMounted.current = false; window.removeEventListener("focus", onFocus) }
   }, [])
   useEffect(() => {
     if (!revision) return
     editCache.current = {}
-    listMods().then(setMods).catch((error: unknown) => setError(errorMessage(error)))
+    listMods(true).then(setMods).catch((error: unknown) => setError(errorMessage(error)))
     getDependencyIssues().then(setDependencyIssues).catch((error: unknown) => setError(errorMessage(error)))
     setDiagnosticsLoading(true)
     getOwnershipConflicts().then((conflicts) => { setOwnershipConflicts(conflicts); setDiagnosticsError(null) }).catch((error: unknown) => { const message = errorMessage(error); setError(message); setDiagnosticsError(message) }).finally(() => setDiagnosticsLoading(false))
@@ -184,12 +187,12 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
   }
 
   async function refresh() {
-    const result = await listMods()
+    const result = await listMods(true)
     setMods(result)
     try { setDependencyIssues(await getDependencyIssues()) } catch (error) { setError(errorMessage(error)) }
     try { setOwnershipConflicts(await getOwnershipConflicts()); setDiagnosticsError(null) } catch (error) { const message = errorMessage(error); setError(message); setDiagnosticsError(message) }
     void verifyFiles()
-    onCatalogChange()
+    onCatalogChange(result)
   }
 
   async function removeSelected() {
@@ -523,6 +526,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
   async function checkUpdate(mod: CatalogMod) {
       setBusy(true)
       setNotice(null)
+      setBulkCheckError(null)
       onCheckAppUpdates()
       try {
         const result = await checkModUpdates(mod.id)
@@ -593,6 +597,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
       return { mod, update: linked ? updates[mod.id] : { repository: "", release: null, comparison: "newer" }, ...(folder ? { folder } : {}) }
     })
     setError(null)
+    setBulkCheckError(null)
     setNotice(null)
     setUpdateTargets(targets)
     setUpdateSelected(Object.fromEntries(targets.map(({ mod }) => [mod.id, true])))
@@ -607,7 +612,11 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
     let deployed = 0
     let conflicts = 0
     let failedDeployments = 0
-    const staged = await stageUpdates(targets, updateOperations, (id, progress) => setUpdateProgress((current) => ({ ...current, [id]: progress })), async (mod, result) => {
+    const disabled = new Set<string>()
+    const staged = await stageUpdates(targets, updateOperations, (id, progress) => {
+      if (progress.status === "staged" && targets.some(({ mod }) => mod.id === id && mod.status === "disabled")) disabled.add(id)
+      setUpdateProgress((current) => ({ ...current, [id]: progress }))
+    }, async (mod, result) => {
       if (targets.some((target) => target.mod.id === mod.id && target.folder)) clearFolderChange(mod.id)
       try {
         const deployment = await deployUpdatedMod(mod.id, result.version, mod.status === "enabled")
@@ -616,7 +625,9 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
         return deployment.deployed ? "deployed" : deployment.conflict ? `staged; review conflicts for ${deployment.detail}` : "staged"
       } catch (error) { failedDeployments++; throw error }
     })
-    if (staged) setNotice(`Updated ${staged} mod(s): ${deployed} deployed automatically; ${staged - deployed} remain staged.${conflicts ? " Review conflicts." : ""}${failedDeployments ? " Deployment failed for some mods." : ""}`)
+    if (staged) {
+      setNotice(`Updated ${staged} mod(s): ${deployed} deployed automatically; ${staged - deployed - disabled.size} remain staged${disabled.size ? `; ${disabled.size} remain disabled` : ""}.${conflicts ? " Review conflicts." : ""}${failedDeployments ? " Deployment failed for some mods." : ""}`)
+    }
     await recheck()
     setUpdating(false)
     setBusy(false)
@@ -632,7 +643,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
   async function checkAll() {
       setBusy(true)
       setNotice(null)
-      setBulkCheckErrors(null)
+      setBulkCheckError(null)
       onCheckAppUpdates()
       try {
         const linked = mods.filter((mod) => (mod.repository || mod.loader || mod.id === "vise" || mod.sourceUrl) && (!selectedOnly || selection[mod.id]))
@@ -649,10 +660,10 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
         if (actionable.length) {
           const message = actionable.map((failure) => typeof failure === "string" ? failure : `${failure.name}: ${failure.message}`).join("; ")
           setError(message)
-          if (actionable.every((failure) => typeof failure !== "string")) setBulkCheckErrors({ message, failures: actionable.filter((failure): failure is { id: string; name: string; message: string } => typeof failure !== "string") })
+          setBulkCheckError(message)
         }
         else setError(null)
-      } catch (error) { setError(errorMessage(error)) } finally { setBusy(false) }
+      } catch (error) { const message = errorMessage(error); setError(message); setBulkCheckError(message) } finally { setBusy(false) }
   }
 
   async function downloadUpdate(asset: ReleaseAsset, explicit = false, target = sourceMod, current = update) {
@@ -665,7 +676,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
         const staged = await stageUpdate({ mod, update: current }, updateOperations, asset)
         setSourceMod(null)
         const deployment = await deployUpdatedMod(mod.id, staged.version, mod.status === "enabled")
-        setNotice(updateDeploymentMessage(mod.name, staged.version, deployment))
+        setNotice(updateDeploymentMessage(mod.name, staged.version, deployment, mod.status === "disabled"))
         await recheck()
       } catch (error) {
         const message = errorMessage(error)
@@ -700,7 +711,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
       const staged = await stageUpdate({ mod, update: { repository: "", release: null, comparison: "newer" }, folder: update }, updateOperations)
       clearFolderChange(mod.id)
       const deployment = await deployUpdatedMod(mod.id, staged.version, mod.status === "enabled")
-      setNotice(updateDeploymentMessage(mod.name, staged.version, deployment))
+      setNotice(updateDeploymentMessage(mod.name, staged.version, deployment, mod.status === "disabled"))
       await recheck()
     } catch (error) {
       if (error instanceof UpdateReviewError) onOpenImport({ path: update.path, source: "folder", modId: mod.id, name: mod.name, repository: "", version: update.suggestedVersion ?? "", currentVersion: mod.version })
@@ -769,7 +780,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
   const toolbarButton = "h-7 px-1 text-xs min-[1400px]:px-2.5"
 
   return <Tooltip.Provider delayDuration={250}><div className="space-y-6">
-    {error && !plan && !deployAllOpen && !disableAllOpen && !editingMod && !sourceMod && !versionMod && !fileReview && !updateTargets && <><ErrorNotice source="Library" message={error} record={bulkCheckErrors?.message !== error && editCheckError.current !== error} onDismiss={() => setError(null)} />{bulkCheckErrors?.message === error && bulkCheckErrors.failures.map((failure) => <ErrorRecorder key={failure.id} source="Updates" modId={failure.id} message={failure.message} />)}</>}
+    {error && !plan && !deployAllOpen && !disableAllOpen && !editingMod && !sourceMod && !versionMod && !fileReview && !updateTargets && <ErrorNotice source="Library" message={error} record={bulkCheckError !== error && editCheckError.current !== error} onDismiss={() => { setError(null); setBulkCheckError(null) }} />}
     {notice && !editingMod && !diagnosticsOpen && <Notice message={notice} onDismiss={() => setNotice(null)} />}
     {Object.keys(dependencyIssues).length > 0 && <div role="status" className="space-y-1 rounded-xl border border-amber-300/20 bg-amber-300/8 px-4 py-3 text-sm text-amber-100"><p className="font-medium">Deployment issues: missing or unavailable dependencies</p>{mods.filter((mod) => dependencyIssues[mod.id]?.length).map((mod) => <p key={mod.id} className="text-xs text-amber-100/80">{mod.name}: {dependencyIssues[mod.id].map((warning) => `${dependencyIssueLabel(warning)}: ${warning.id}`).join("; ")}. Open {mod.status === "disabled" ? "Enable" : mod.status === "enabled" ? "Versions" : "Deploy"} to review.</p>)}</div>}
     <Card className="border-white/7 bg-card/70">

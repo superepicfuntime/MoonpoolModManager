@@ -85,6 +85,14 @@ test("post-stage deployment failures preserve a staged update and continue with 
   assert.equal(reports.second.detail, "Deployed 1.1.0")
 })
 
+test("disabled updates are reported as disabled rather than staged", async () => {
+  const reports = {}
+  const operations = { download: async () => "archive", inspect: async () => ({ token: "token", files: [], dependencies: [] }), inspectLoader: async () => { throw new Error("not loader") }, decisions: async () => ({}), stage: async (request) => ({ id: request.id, version: request.version, status: "disabled" }), discard: async () => {} }
+  const disabled = { ...target("disabled"), mod: { ...target("disabled").mod, status: "disabled" } }
+  assert.equal(await stageUpdates([disabled], operations, (id, progress) => { reports[id] = progress }, async () => "staged"), 1)
+  assert.deepEqual(reports.disabled, { status: "staged", detail: "Updated 1.1.0; remains disabled" })
+})
+
 test("folder updates reuse known files and route native releases to standalone inspection", async () => {
   const calls = []
   const operations = {

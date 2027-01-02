@@ -4,11 +4,15 @@ use serde::{Deserialize, Serialize};
 use super::catalog::Catalog;
 use super::error::CoreError;
 
+const ROLLBACK_QUERY: &str = "SELECT m.id,m.name,v.version,(SELECT p.version FROM mod_versions p JOIN history h ON h.mod_id=p.mod_id AND h.profile_id=(SELECT id FROM active_profile) AND h.action IN ('mod_enabled','mod_rolled_back') AND h.detail='Enabled '||p.mod_id||' '||p.version WHERE p.mod_id=m.id AND p.version<>v.version ORDER BY h.id DESC LIMIT 1) FROM mods m JOIN mod_versions v ON v.mod_id=m.id JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) AND d.status='enabled' WHERE (?1 IS NULL OR m.id=?1) ORDER BY m.name COLLATE NOCASE";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryItem {
     pub id: i64,
     pub mod_id: Option<String>,
+    #[serde(default)]
+    pub mod_name: Option<String>,
     pub action: String,
     pub detail: String,
     pub created_at: String,
@@ -20,6 +24,8 @@ pub struct DashboardSummary {
     pub mods: i64,
     pub enabled: i64,
     pub recent: Vec<HistoryItem>,
+    #[serde(default)]
+    pub snapshot: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +80,7 @@ impl Catalog {
             mods,
             enabled,
             recent: history(&connection, None, 5)?,
+            snapshot: snapshot(&connection)?,
         })
     }
 
@@ -90,7 +97,7 @@ impl Catalog {
             super::paths::id(id)?;
         }
         let connection = self.connect()?;
-        let mut query = connection.prepare("SELECT m.id,m.name,v.version,(SELECT p.version FROM mod_versions p JOIN history h ON h.mod_id=p.mod_id AND h.profile_id=(SELECT id FROM active_profile) AND h.action IN ('mod_enabled','mod_rolled_back') AND h.detail='Enabled '||p.mod_id||' '||p.version WHERE p.mod_id=m.id AND p.version<>v.version ORDER BY h.id DESC LIMIT 1) FROM mods m JOIN mod_versions v ON v.mod_id=m.id JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) AND d.status='enabled' WHERE (?1 IS NULL OR m.id=?1) ORDER BY m.name COLLATE NOCASE")?;
+        let mut query = connection.prepare(ROLLBACK_QUERY)?;
         let rows = query.query_map([mod_id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -261,17 +268,36 @@ fn history(
     mod_id: Option<&str>,
     limit: i64,
 ) -> Result<Vec<HistoryItem>, CoreError> {
-    let mut query = connection.prepare("SELECT id, mod_id, action, detail, created_at FROM history WHERE profile_id=(SELECT id FROM active_profile) AND action <> 'update_checked' AND (?1 IS NULL OR mod_id=?1) ORDER BY created_at DESC, id DESC LIMIT ?2")?;
-    let rows = query.query_map(params![mod_id, limit], |row| {
+    let query = if mod_id.is_some() {
+        "SELECT h.id, h.mod_id, (SELECT m.name FROM mods m WHERE m.id=h.mod_id), h.action, h.detail, h.created_at FROM history h WHERE h.profile_id=(SELECT id FROM active_profile) AND h.mod_id=?1 AND h.action <> 'update_checked' ORDER BY h.created_at DESC, h.id DESC LIMIT ?2"
+    } else {
+        "SELECT h.id, h.mod_id, (SELECT m.name FROM mods m WHERE m.id=h.mod_id), h.action, h.detail, h.created_at FROM history h WHERE h.profile_id=(SELECT id FROM active_profile) AND h.action <> 'update_checked' ORDER BY h.created_at DESC, h.id DESC LIMIT ?1"
+    };
+    let mut query = connection.prepare(query)?;
+    let row = |row: &rusqlite::Row<'_>| {
         Ok(HistoryItem {
             id: row.get(0)?,
             mod_id: row.get(1)?,
-            action: row.get(2)?,
-            detail: row.get(3)?,
-            created_at: row.get(4)?,
+            mod_name: row.get(2)?,
+            action: row.get(3)?,
+            detail: row.get(4)?,
+            created_at: row.get(5)?,
         })
-    })?;
+    };
+    let rows = if mod_id.is_some() {
+        query.query_map(params![mod_id, limit], row)?
+    } else {
+        query.query_map([limit], row)?
+    };
     rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+}
+
+fn snapshot(connection: &Connection) -> Result<Vec<String>, CoreError> {
+    let mut query = connection.prepare("WITH latest AS (SELECT mod_id,MAX(id) id FROM history WHERE profile_id=(SELECT id FROM active_profile) AND mod_id IS NOT NULL AND action IN ('mod_staged','mod_enabled','mod_disabled','mod_rolled_back','mod_settings_saved','mod_settings_merged','repository_linked') GROUP BY mod_id), versions AS (SELECT mod_id,MAX(imported_at) imported_at FROM mod_versions GROUP BY mod_id) SELECT m.id FROM mods m JOIN versions v ON v.mod_id=m.id LEFT JOIN latest l ON l.mod_id=m.id LEFT JOIN history h ON h.id=l.id ORDER BY COALESCE(h.created_at,v.imported_at) DESC,COALESCE(h.id,0) DESC,m.id COLLATE NOCASE LIMIT 3")?;
+    query
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(CoreError::from)
 }
 
 #[cfg(test)]
@@ -310,6 +336,83 @@ mod tests {
             .unwrap();
         drop(connection);
         assert_eq!(catalog.history(None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn dashboard_snapshot_orders_recent_mod_changes_and_activity_resolves_names() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(root.path()));
+        let connection = catalog.connect().unwrap();
+        connection.execute_batch("INSERT INTO mods (id,name,source_type) VALUES ('alpha','Alpha','archive'),('beta','Beta Mod','folder'),('gamma','Gamma','archive'),('delta','Delta','archive');
+        INSERT INTO mod_versions (mod_id,version,payload_path,imported_at) VALUES ('alpha','1','alpha','2026-01-01'),('beta','1','beta','2026-01-02'),('gamma','1','gamma','2026-01-03'),('delta','1','delta','2026-01-04');
+        INSERT INTO history (profile_id,mod_id,action,detail,created_at) VALUES (1,'alpha','mod_staged','old','2026-01-05'),(1,'beta','mod_staged','old','2026-01-06'),(1,'alpha','mod_disabled','new','2026-01-07'),(1,'gamma','mod_enabled','new','2026-01-08'),(1,'removed','mod_removed','old','2026-01-09'),(1,'beta','update_checked','hidden','2026-01-10');").unwrap();
+        drop(connection);
+        let dashboard = catalog.dashboard().unwrap();
+        assert_eq!(dashboard.snapshot, ["gamma", "alpha", "beta"]);
+        assert_eq!(dashboard.recent[0].mod_name, None);
+        assert_eq!(dashboard.recent[1].mod_name.as_deref(), Some("Gamma"));
+        assert_eq!(dashboard.recent[2].mod_name.as_deref(), Some("Alpha"));
+        assert_eq!(
+            catalog.history(Some("beta".into())).unwrap()[0]
+                .mod_name
+                .as_deref(),
+            Some("Beta Mod")
+        );
+        assert!(
+            !dashboard
+                .recent
+                .iter()
+                .any(|item| item.action == "update_checked")
+        );
+    }
+
+    #[test]
+    fn activity_uses_profile_and_mod_indexes_and_filters_both_queries() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(root.path()));
+        let connection = catalog.connect().unwrap();
+        connection.execute_batch("INSERT INTO history (profile_id,mod_id,action,detail) VALUES (1,'sample','mod_enabled','shown'),(1,'other','mod_enabled','other'),(1,'sample','update_checked','hidden');").unwrap();
+        let plan = |sql: &str| {
+            connection
+                .prepare(sql)
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+                .join(" ")
+        };
+        let filtered = plan(
+            "EXPLAIN QUERY PLAN SELECT id,mod_id,action,detail,created_at FROM history WHERE profile_id=(SELECT id FROM active_profile) AND mod_id='sample' AND action <> 'update_checked' ORDER BY created_at DESC,id DESC LIMIT 100",
+        );
+        assert!(
+            filtered.contains("history_profile_mod_created_idx"),
+            "{filtered}"
+        );
+        let global = plan(
+            "EXPLAIN QUERY PLAN SELECT id,mod_id,action,detail,created_at FROM history WHERE profile_id=(SELECT id FROM active_profile) AND action <> 'update_checked' ORDER BY created_at DESC,id DESC LIMIT 100",
+        );
+        assert!(
+            global.contains("history_profile_created_id_idx"),
+            "{global}"
+        );
+        let rollback = plan(
+            "EXPLAIN QUERY PLAN SELECT detail FROM history WHERE profile_id=(SELECT id FROM active_profile) AND action IN ('mod_enabled','mod_rolled_back') AND mod_id='sample' ORDER BY id DESC LIMIT 1",
+        );
+        assert!(
+            rollback.contains("history_profile_action_id_idx"),
+            "{rollback}"
+        );
+        let rollback = plan(&format!(
+            "EXPLAIN QUERY PLAN {}",
+            ROLLBACK_QUERY.replace("?1", "'sample'")
+        ));
+        assert!(
+            rollback.contains("history_profile_action_id_idx"),
+            "{rollback}"
+        );
+        assert_eq!(history(&connection, Some("sample"), 100).unwrap().len(), 1);
+        assert_eq!(history(&connection, None, 100).unwrap().len(), 2);
     }
 
     #[test]

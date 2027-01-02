@@ -25,27 +25,9 @@ pub struct FolderUpdate {
 impl Catalog {
     pub fn folder_updates(&self) -> Result<HashMap<String, FolderUpdate>, CoreError> {
         let connection = self.connect()?;
-        let mods = Catalog::list_mods_connection(&connection)?;
+        let mods = Catalog::folder_mods_connection(&connection)?;
         let mut updates = HashMap::new();
-        for mod_item in mods
-            .into_iter()
-            .filter(|mod_item| mod_item.source == "folder")
-        {
-            let id = mod_item.id;
-            let version = mod_item.version;
-            let version_id = connection.query_row(
-                "SELECT id FROM mod_versions WHERE mod_id=?1 AND version=?2",
-                [&id, &version],
-                |row| row.get::<_, i64>(0),
-            )?;
-            let path = connection.query_row(
-                "SELECT source_reference FROM mods WHERE id=?1",
-                [&id],
-                |row| row.get::<_, Option<String>>(0),
-            )?;
-            let Some(path) = path.filter(|path| !path.trim().is_empty()) else {
-                continue;
-            };
+        for (id, version, version_id, path) in mods {
             let path_value = PathBuf::from(&path);
             let mut existing =
                 connection.prepare("SELECT version FROM mod_versions WHERE mod_id=?1")?;
@@ -195,10 +177,12 @@ fn compare(
             {
                 continue;
             }
-            if current
-                .insert(key.clone(), (name, import::hash(&file)?))
-                .is_some()
-            {
+            let hash = if baseline.contains_key(&key) {
+                Some(import::hash(&file)?)
+            } else {
+                None
+            };
+            if current.insert(key.clone(), (name, hash)).is_some() {
                 return Err(CoreError::InvalidImport("duplicate folder path".into()));
             }
         }
@@ -208,7 +192,7 @@ fn compare(
     let mut removed = Vec::new();
     for (key, (name, hash)) in &baseline {
         if let Some((_, current_hash)) = current.get(key) {
-            if current_hash != hash {
+            if current_hash.as_ref() != Some(hash) {
                 changed.push(name.clone());
             }
         } else {
@@ -341,6 +325,11 @@ mod tests {
         let updates = catalog.folder_updates().unwrap();
         assert_eq!(updates["sample"].changed, ["plugins/a.asi"]);
         assert_eq!(updates["sample"].added, ["plugins/new.asi"]);
+        fs::write(source.join("plugins/a.asi"), b"altered").unwrap();
+        assert_eq!(
+            catalog.folder_updates().unwrap()["sample"].changed,
+            ["plugins/a.asi"]
+        );
         assert_eq!(updates["sample"].version.as_deref(), Some("1.0.0"));
         assert_eq!(
             updates["sample"].suggested_version.as_deref(),
@@ -397,5 +386,25 @@ mod tests {
         fs::write(source.join("plugins/a.asi"), b"changed").unwrap();
         let updates = catalog.folder_updates().unwrap();
         assert_eq!(updates["sample"].changed, ["plugins/a.asi"]);
+    }
+
+    #[test]
+    fn folder_queries_only_select_folder_mods_and_keep_the_active_version() {
+        let (_root, catalog, _, source) = setup();
+        let connection = catalog.connect().unwrap();
+        connection.execute_batch("INSERT INTO mods (id,name,source_type) VALUES ('archive','Archive','archive');
+            INSERT INTO mod_versions (id,mod_id,version,payload_path) VALUES (2,'sample','2.0.0','sample/2/payload');
+            INSERT INTO deployments (profile_id,version_id,status) VALUES (1,1,'enabled'),(1,2,'disabled');").unwrap();
+        let folders = Catalog::folder_mods_connection(&connection).unwrap();
+        assert_eq!(
+            folders,
+            vec![(
+                "sample".into(),
+                "1.0.0".into(),
+                1,
+                source.to_string_lossy().into()
+            )]
+        );
+        assert!(catalog.folder_updates().unwrap().is_empty());
     }
 }

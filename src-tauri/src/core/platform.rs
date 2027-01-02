@@ -1,4 +1,9 @@
 use regex::Regex;
+use std::sync::LazyLock;
+
+static RUNNER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(tequila|vodka|larp(?:[- ]more[- ]better|city)?|lmb)\b").unwrap()
+});
 
 pub fn linux_asset(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
@@ -60,8 +65,7 @@ pub fn linux_only(text: &str) -> bool {
 
 pub fn runners(text: &str) -> Vec<String> {
     let mut found = Vec::new();
-    let pattern =
-        Regex::new(r"(?i)\b(tequila|vodka|larp(?:[- ]more[- ]better|city)?|lmb)\b").unwrap();
+    let pattern = &*RUNNER;
     for line in text.lines().flat_map(|line| line.split([';', ','])) {
         let lower = line.to_ascii_lowercase();
         if [

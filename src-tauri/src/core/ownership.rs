@@ -29,7 +29,7 @@ pub struct OwnershipConflict {
 impl Catalog {
     pub fn ownership_conflicts(&self) -> Result<Vec<OwnershipConflict>, CoreError> {
         let connection = self.connect()?;
-        let mods = Self::list_mods_connection(&connection)?;
+        let mods = Self::basic_mods_connection(&connection)?;
         conflicts(&connection, &mods)
     }
 }
@@ -101,6 +101,27 @@ pub(super) fn conflicts(
             });
         }
     }
+    let priorities = if grouped.values().any(|entry| {
+        entry.owner.as_ref().is_some_and(|owner| {
+            entry
+                .claimants
+                .iter()
+                .any(|claim| claim.mod_id != owner.mod_id)
+        })
+    }) {
+        let mut query = connection.prepare("SELECT destination,mod_id,overrider_mod_id FROM ownership_priority WHERE profile_id=(SELECT id FROM active_profile)")?;
+        query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?.to_ascii_lowercase(),
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<std::collections::HashSet<_>, _>>()?
+    } else {
+        std::collections::HashSet::new()
+    };
     let mut result = Vec::new();
     for mut entry in grouped.into_values() {
         entry.claimants.sort_by(|a, b| a.mod_id.cmp(&b.mod_id));
@@ -108,7 +129,11 @@ pub(super) fn conflicts(
         if let Some(owner) = &entry.owner {
             for claim in &entry.claimants {
                 if claim.mod_id != owner.mod_id
-                    && resolved(connection, &entry.destination, &claim.mod_id, &owner.mod_id)?
+                    && priorities.contains(&(
+                        entry.destination.to_ascii_lowercase(),
+                        claim.mod_id.clone(),
+                        owner.mod_id.clone(),
+                    ))
                 {
                     entry.resolved_claimants.push(claim.mod_id.clone());
                 }
@@ -189,5 +214,34 @@ mod tests {
         );
         assert_eq!(result[1].destination, "scripts/two.luau");
         assert!(result[1].owner.is_none());
+        connection.execute("INSERT INTO ownership_priority (profile_id,destination,mod_id,overrider_mod_id,version_file_id) VALUES (1,'PLUGINS/SHARED.ASI','b','a',1)", []).unwrap();
+        let result = catalog.ownership_conflicts().unwrap();
+        assert!(result[0].resolved);
+        assert_eq!(result[0].resolved_claimants, ["b"]);
+        connection
+            .execute(
+                "UPDATE ownership_priority SET overrider_mod_id='b' WHERE mod_id='b'",
+                [],
+            )
+            .unwrap();
+        assert!(!catalog.ownership_conflicts().unwrap()[0].resolved);
+    }
+
+    #[test]
+    fn diagnostics_listing_keeps_identity_without_running_configuration_discovery() {
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(directory.path()));
+        let connection = catalog.connect().unwrap();
+        connection.execute_batch("INSERT INTO mods (id,name,source_type) VALUES ('sample','Sample','folder');
+            INSERT INTO mod_versions (id,mod_id,version,payload_path) VALUES (1,'sample','1','sample');").unwrap();
+        let mods = Catalog::basic_mods_connection(&connection).unwrap();
+        assert_eq!(mods[0].id, "sample");
+        assert_eq!(mods[0].status, "staged");
+        assert_eq!(mods[0].settings_available, None);
+        assert!(!mods[0].new_config_defaults);
+        assert_eq!(
+            Catalog::list_mods_connection(&connection).unwrap()[0].settings_available,
+            Some(false)
+        );
     }
 }

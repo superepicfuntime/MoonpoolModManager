@@ -30,6 +30,8 @@ which Windows 11 includes.
   check manually, download and verify an update, then restart to install it.
   Your settings and mods stay in place. You can also replace the EXE manually.
   Versions before 1.1.0 need one manual update to get the in-app updater.
+  Open **Changelog** beside the version at the bottom of the sidebar to see
+  what changed, without leaving the app.
 - The portable download is named **`Moonpool.exe`**. Updates replace the running
   file under its existing name; the previous executable is kept only until the
   replacement launches successfully. If upgrading from 1.2.0 or earlier,
@@ -54,7 +56,9 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for tests and architecture.
 
 Use **Go back** and **Go forward** in the top bar to move through recently
 visited views. Mouse back/forward buttons and browser back/forward shortcuts
-also work. Navigating to a new view clears forward history.
+also work. Navigating to a new view clears forward history. Dialog titles and
+close controls stay visible while scrolling long content; Discovery uses a
+third column on wide windows.
 
 1. Choose a **staging folder** (mod versions and backups) and a **game folder**
    in the setup wizard. Neither may contain the other.
@@ -66,7 +70,11 @@ also work. Navigating to a new view clears forward history.
 
 Use **Mod settings** in the Library to edit configuration files, choose the
 primary file, or opt into automatic updates. The Library flags new settings;
-the merge preview highlights only new settings and their values. VISE runtime
+the merge preview highlights only new settings and their values. After
+deployment, Moonpool also checks mod-specific folders and names matching
+deployed files for generated configuration (`Example.asi` matches
+`Example.ini` and `Example-settings.ini`). Shared folders alone do not
+identify a mod, and files claimed by another mod are not linked. VISE runtime
 data under `scripts/.data/` is never linked as mod configuration. See
 [mod configuration](docs/settings.md#mod-configuration) for previews, backups,
 and replacing saved values.
@@ -109,7 +117,12 @@ versions, and Library actions.
 ## Keeping mods healthy
 
 Use **Verify Files**, update checks, and rollback when needed. Activity can
-clear a single error without clearing the rest. See
+clear a single error without clearing the rest. Library bulk update failures
+are shown in place without adding entries to Activity Errors. **Launch Game**
+locks immediately and waits 10 seconds for the executable to open before
+switching to process detection. The Dashboard snapshot follows recently changed
+mods; Activity identifies each mod by name. Confirmations use silent,
+Moonpool-styled dialogs. See
 [updates and rollback](docs/mods.md#keeping-mods-healthy) for folder updates,
 automatic deployment, and shareable mod lists.
 

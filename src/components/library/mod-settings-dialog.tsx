@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { ask } from "@tauri-apps/plugin-dialog"
+import { confirmAction as ask } from "@/lib/confirmation"
 
 import { Button } from "@/components/ui/button"
 import { Modal } from "@/components/ui/modal"
@@ -137,7 +137,7 @@ export function ModSettingsDialog({ mod, onClose, onChange }: { mod: CatalogMod;
     <div className="space-y-3">
       {error && <ErrorNotice source="Mod settings" modId={mod.id} message={error} onDismiss={() => setError(null)} />}
       {notice && <p role="status" className="text-sm text-emerald-200">{notice}</p>}
-      {loading ? <p role="status" className="text-sm text-muted-foreground">Looking for configuration…</p> : files.length === 0 ? <p role="status" className="text-sm text-muted-foreground">No configuration files were detected for this version. {mod.status === "enabled" ? "This mod may not expose any settings; you can mark files as configuration in Edit." : "Deploy the mod to discover files it creates, or mark files as configuration in Edit."}</p> : null}
+      {loading ? <p role="status" className="text-sm text-muted-foreground">Looking for configuration…</p> : files.length === 0 ? <p role="status" className="text-sm text-muted-foreground">No configuration files were detected for this version. {mod.status === "enabled" ? "Moonpool checks mod-specific folders and names matching deployed files. You can also mark files as configuration in Edit." : "Deploy the mod to discover files it creates, or mark files as configuration in Edit."}</p> : null}
       {!loading && <>
         <label className="flex items-center gap-2 text-sm"><Checkbox checked={autoMerge} disabled={busy} onChange={(event) => void toggleAutoMerge(event.target.checked)} />Automatically merge new defaults on deployment</label>
         <p className="text-xs text-muted-foreground">Carries existing values into the new template, keeping its layout and comments. INI/CFG text and JSON are supported; other formats require manual review.</p>

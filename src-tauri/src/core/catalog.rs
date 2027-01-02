@@ -1,6 +1,6 @@
 use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use rusqlite::{Connection, TransactionBehavior};
 
@@ -35,17 +35,28 @@ const REPAIR_OWNERSHIP_PRIORITY: &str =
 const OWNERSHIP_SKIP: &str = include_str!("migrations/024_ownership_skip.sql");
 const DEPLOYMENT_PROFILES: &str = include_str!("migrations/025_deployment_profiles.sql");
 const OPTIONAL_DEPENDENCIES: &str = include_str!("migrations/026_optional_dependencies.sql");
-const SCHEMA_VERSION: i64 = 26;
+const HISTORY_INDEXES: &str = include_str!("migrations/027_history_indexes.sql");
+const SCHEMA_VERSION: i64 = 27;
 static MAINTENANCE: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
 pub struct Catalog {
     path: PathBuf,
+    pub(super) recovery: Arc<Mutex<super::staging_recovery::RecoveryCache>>,
+    pub(super) launch: Arc<Mutex<super::launch::LaunchCache>>,
+    layout: Arc<Mutex<Option<Option<String>>>>,
+    pub(crate) discovery: Arc<Mutex<super::discovery::DiscoveryCache>>,
 }
 
 impl Catalog {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            recovery: Arc::new(Mutex::new(super::staging_recovery::RecoveryCache::default())),
+            launch: Arc::new(Mutex::new(super::launch::LaunchCache::default())),
+            layout: Arc::new(Mutex::new(None)),
+            discovery: Arc::new(Mutex::new(super::discovery::DiscoveryCache::default())),
+        }
     }
 
     pub(super) fn compat_directory(&self) -> Option<PathBuf> {
@@ -62,13 +73,31 @@ impl Catalog {
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "FULL")?;
         self.migrate(&mut connection)?;
+        let has_paths: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='profile_paths')", [], |row| row.get(0))?;
+        let staging: Option<String> = if has_paths {
+            connection.query_row("SELECT staging_path FROM profile_paths WHERE profile_id=(SELECT id FROM active_profile)", [], |row| row.get(0))?
+        } else {
+            None
+        };
         {
-            let _maintenance = MAINTENANCE
+            let mut layout = self
+                .layout
                 .lock()
-                .map_err(|_| CoreError::Catalog("catalog maintenance is unavailable".into()))?;
-            super::staging_layout::migrate(&connection)?;
-            self.recover_pending(&connection)?;
+                .map_err(|_| CoreError::Catalog("catalog layout cache is unavailable".into()))?;
+            if layout.as_ref() != Some(&staging)
+                || staging
+                    .as_deref()
+                    .is_some_and(|path| std::path::Path::new(path).join("mods").exists())
+                || (has_paths && connection.query_row("SELECT EXISTS(SELECT 1 FROM mod_versions WHERE payload_path LIKE 'mods/%' OR payload_path NOT LIKE (mod_id || '/%'))", [], |row| row.get::<_, bool>(0))?)
+            {
+                let _maintenance = MAINTENANCE
+                    .lock()
+                    .map_err(|_| CoreError::Catalog("catalog maintenance is unavailable".into()))?;
+                super::staging_layout::migrate(&connection)?;
+                *layout = Some(staging);
+            }
         }
+        self.recover_pending(&connection)?;
         Ok(connection)
     }
 
@@ -331,6 +360,10 @@ impl Catalog {
                 transaction.execute_batch(OPTIONAL_DEPENDENCIES)?;
             }
             transaction.pragma_update(None, "user_version", 26)?;
+        }
+        if version < 27 {
+            transaction.execute_batch(HISTORY_INDEXES)?;
+            transaction.pragma_update(None, "user_version", 27)?;
         }
         transaction.commit()?;
         Ok(())

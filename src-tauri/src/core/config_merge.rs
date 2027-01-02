@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
+type ConfigValues = Vec<(Option<String>, String, String)>;
+
 pub(super) fn supported(path: &str) -> bool {
     Path::new(path)
         .extension()
@@ -39,16 +41,84 @@ pub(super) fn new_settings(
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
     {
-        let current: serde_json::Value =
-            serde_json::from_str(current.trim_start_matches('\u{feff}')).ok()?;
-        let defaults: serde_json::Value =
-            serde_json::from_str(defaults.trim_start_matches('\u{feff}')).ok()?;
-        let mut result = Vec::new();
-        json_settings(&current, &defaults, &mut Vec::new(), &mut result);
-        return Some(result);
+        let current = serde_json::from_str(current.trim_start_matches('\u{feff}')).ok()?;
+        let defaults = serde_json::from_str(defaults.trim_start_matches('\u{feff}')).ok()?;
+        return Some(json_new_settings(&current, &defaults));
     }
     let current = parse(current)?;
     let template = parse(defaults)?;
+    text_new_settings(&current, &template, defaults)
+}
+
+pub(super) fn merge_and_settings(
+    path: &str,
+    current: &str,
+    defaults: &str,
+) -> (Option<String>, Option<ConfigValues>) {
+    if !supported(path) || current.contains('\0') || defaults.contains('\0') {
+        return (None, None);
+    }
+    if Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+    {
+        let current_value = serde_json::from_str(current.trim_start_matches('\u{feff}')).ok();
+        let default_value = serde_json::from_str(defaults.trim_start_matches('\u{feff}')).ok();
+        return match (current_value, default_value) {
+            (Some(current), Some(default)) => (
+                merge_json_values(&current, &default, defaults),
+                Some(json_new_settings(&current, &default)),
+            ),
+            _ => (None, None),
+        };
+    }
+    let current_parsed = parse(current);
+    let template = parse(defaults);
+    match (current_parsed, template) {
+        (Some(current_parsed), Some(template)) => (
+            merge_text_parsed(current, defaults, &current_parsed, &template),
+            text_new_settings(&current_parsed, &template, defaults),
+        ),
+        _ => (None, None),
+    }
+}
+
+#[test]
+fn combined_merge_matches_individual_operations() {
+    for (path, current, defaults) in [
+        (
+            "test.ini",
+            "[general]\nenabled=false\n",
+            "[general]\nenabled=true\nnew=1\n",
+        ),
+        ("test.json", r#"{"keep":false}"#, r#"{"keep":true,"new":1}"#),
+        ("test.json", "{invalid", "{}"),
+    ] {
+        assert_eq!(
+            merge_and_settings(path, current, defaults),
+            (
+                merge(path, current, defaults),
+                new_settings(path, current, defaults)
+            )
+        );
+    }
+}
+
+fn json_new_settings(
+    current: &serde_json::Value,
+    defaults: &serde_json::Value,
+) -> Vec<(Option<String>, String, String)> {
+    let mut result = Vec::new();
+    json_settings(current, defaults, &mut Vec::new(), &mut result);
+    result
+}
+
+fn text_new_settings(
+    current: &BTreeMap<String, Section>,
+    template: &BTreeMap<String, Section>,
+    defaults: &str,
+) -> Option<Vec<(Option<String>, String, String)>> {
     let mut result = Vec::new();
     let mut section = String::new();
     for line in defaults.lines() {
@@ -134,7 +204,15 @@ fn merge_json(current: &str, defaults: &str) -> Option<String> {
         serde_json::from_str(current.trim_start_matches('\u{feff}')).ok()?;
     let defaults_value: serde_json::Value =
         serde_json::from_str(defaults.trim_start_matches('\u{feff}')).ok()?;
-    let merged = transfer_json(&current, &defaults_value);
+    merge_json_values(&current, &defaults_value, defaults)
+}
+
+fn merge_json_values(
+    current: &serde_json::Value,
+    defaults_value: &serde_json::Value,
+    defaults: &str,
+) -> Option<String> {
+    let merged = transfer_json(current, defaults_value);
     let compact = !defaults.contains('\n');
     let output = if compact {
         serde_json::to_string(&merged).ok()?
@@ -217,12 +295,24 @@ fn merge_text(current: &str, defaults: &str) -> Option<String> {
     if defaults.trim().is_empty() {
         return None;
     }
-    let order = section_order(current);
-    let current = parse(current)?;
+    let parsed = parse(current)?;
     let template = parse(defaults)?;
+    merge_text_parsed(current, defaults, &parsed, &template)
+}
+
+fn merge_text_parsed(
+    current_text: &str,
+    defaults: &str,
+    current: &BTreeMap<String, Section>,
+    template: &BTreeMap<String, Section>,
+) -> Option<String> {
+    if defaults.trim().is_empty() {
+        return None;
+    }
+    let order = section_order(current_text);
     let mut old = HashMap::new();
     let mut known = HashSet::new();
-    for (name, section) in &current {
+    for (name, section) in current {
         for entry in &section.entries {
             let key = (name.clone(), entry.key.clone());
             let value = value_parts(&entry.raw)?.1;
@@ -233,7 +323,7 @@ fn merge_text(current: &str, defaults: &str) -> Option<String> {
             }
         }
     }
-    for (name, section) in &template {
+    for (name, section) in template {
         for entry in &section.entries {
             let key = (name.clone(), entry.key.clone());
             if !known.insert(key.clone()) && old.contains_key(&key) {
@@ -248,14 +338,14 @@ fn merge_text(current: &str, defaults: &str) -> Option<String> {
     };
     let mut output = String::new();
     let mut section = String::new();
-    let mut preserved = BTreeMap::new();
-    for (name, section) in &current {
+    let mut preserved = BTreeMap::<String, Vec<String>>::new();
+    for (name, section) in current {
         for entry in &section.entries {
             let key = (name.clone(), entry.key.clone());
             if !known.contains(&key) {
                 preserved
                     .entry(name.clone())
-                    .or_insert_with(Vec::new)
+                    .or_default()
                     .push(entry.raw.clone());
             }
         }

@@ -23,7 +23,7 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { Progress } from "@/components/ui/progress"
-import { getDashboard, actionLabel, historyTime, type DashboardSummary } from "@/lib/history"
+import { getDashboard, actionLabel, historyTime, modActionLabel, type DashboardSummary } from "@/lib/history"
 import { listMods, statusLabel, type CatalogMod } from "@/lib/imports"
 import { shortUpdateCheckLabel, sourceLabel, unsupportedUpdate, updateCheckLabel, type UpdateCheck } from "@/lib/github"
 import type { Settings } from "@/lib/settings"
@@ -73,6 +73,7 @@ export function DashboardView({ onNavigate, onSettingsSection, settings, updateC
   const showVise = modsLoaded && (!vise || pendingVise)
   const lastCheck = Object.values(updateChecks).sort((a, b) => b.checkedAt.localeCompare(a.checkedAt))[0]
   const failedChecks = Object.entries(updateChecks).filter(([, check]) => check.error && !unsupportedUpdate(check.error))
+  const snapshot = (summary?.snapshot ?? []).flatMap((id) => mods.filter((mod) => mod.id === id))
   useEffect(() => {
     let active = true
     getDashboard().then((summary) => { if (active) setSummary(summary) }).catch((error: unknown) => { if (active) setError(errorMessage(error)) })
@@ -189,7 +190,7 @@ export function DashboardView({ onNavigate, onSettingsSection, settings, updateC
           <CardHeader>
             <div>
               <CardTitle>Library Snapshot</CardTitle>
-              <CardDescription>Recent mods and deployment status.</CardDescription>
+              <CardDescription>Recently changed mods and their deployment status.</CardDescription>
             </div>
             <CardAction>
               <Button
@@ -203,7 +204,7 @@ export function DashboardView({ onNavigate, onSettingsSection, settings, updateC
             </CardAction>
           </CardHeader>
           <CardContent className="space-y-1">
-            {mods.slice(0, 3).map((mod) => (
+            {(snapshot.length ? snapshot : mods.slice(0, 3)).map((mod) => (
               <button
                 key={mod.id}
                 className="flex w-full items-center gap-3 rounded-xl border border-white/7 bg-white/[0.025] px-3 py-2 text-left transition-colors hover:border-theme-accent/20 hover:bg-white/[0.045]"
@@ -239,7 +240,7 @@ export function DashboardView({ onNavigate, onSettingsSection, settings, updateC
               <div key={item.id} className="flex gap-3">
                 <span className="mt-1.5 size-2 shrink-0 rounded-full bg-theme-accent/60" />
                 <div className="min-w-0">
-                  <p className="text-sm font-medium">{actionLabel(item.action)}</p>
+                  <p className="text-sm font-medium">{modActionLabel(item) ?? actionLabel(item.action)}</p>
                   <p className="mt-0.5 truncate text-xs text-muted-foreground">
                     {item.detail}
                   </p>
@@ -319,7 +320,7 @@ function MetricCard({
         <div className="min-w-0 flex-1">
           <p className="text-xs text-muted-foreground">{label}</p>
           <p className="text-xl font-semibold tracking-tight">{value}</p>
-          <p className="text-[10px] text-muted-foreground/65" title={title}>{detail}</p>
+          <p className="break-words text-[10px] text-muted-foreground/65" title={title}>{detail}</p>
           {extra && <p className="text-[10px] text-muted-foreground/65" title={title}>{extra}</p>}
         </div>
         {action}

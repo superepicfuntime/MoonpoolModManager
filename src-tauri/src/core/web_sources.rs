@@ -1,6 +1,8 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use regex::Regex;
@@ -16,9 +18,25 @@ use super::paths;
 
 const MAX_PAGE: u64 = 4 * 1024 * 1024;
 const MAX_DOWNLOAD: u64 = 2 * 1024 * 1024 * 1024;
+static GIT_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)https?://(?:www\.)?(?:github\.com|gitlab\.com|codeberg\.org|gitea\.com)/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^\s)\]<>]*)?").unwrap()
+});
+static PAGE_LINK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?is)<a\b([^>]+)>(.*?)</a>"#).unwrap());
+static HREF: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\bhref\s*=\s*["']([^"']+)["']"#).unwrap());
+static HTML_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<[^>]+>").unwrap());
+static VERSION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[-_])v?(\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?)(?:[-_.]|$)").unwrap()
+});
+static WEB_LINK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)https?://(?:www\.)?(?:vise\.website|gta6mods\.site|gta6-mods\.io|gta6modding\.net|gta6-mods\.fr|libertycity\.net)(?::\d+)?/[^\s<>\[\](){}"']+"#).unwrap()
+});
 
 pub struct WebSources {
     client: Client,
+    data: RefCell<HashMap<String, Value>>,
+    html: RefCell<HashMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -40,7 +58,19 @@ impl WebSources {
                 .timeout(Duration::from_secs(30))
                 .build()
                 .map_err(web)?,
+            data: RefCell::new(HashMap::new()),
+            html: RefCell::new(HashMap::new()),
         })
+    }
+
+    fn data(&self, url: &Url) -> Result<Value, CoreError> {
+        let key = url.to_string();
+        if let Some(value) = self.data.borrow().get(&key) {
+            return Ok(value.clone());
+        }
+        let value: Value = self.get(url)?.json().map_err(web)?;
+        self.data.borrow_mut().insert(key, value.clone());
+        Ok(value)
     }
 
     pub fn page(&self, value: &str) -> Result<Release, CoreError> {
@@ -66,11 +96,23 @@ impl WebSources {
         if !host.contains("vise.website")
             && !host.contains("gta6mods.site")
             && !host.contains("gta6-mods.io")
+            && !self.html.borrow().contains_key(&url.to_string())
         {
             let response = self.get(&url)?;
             let final_url = response.url().clone();
             if final_url.host_str() != url.host_str() && website(final_url.as_str()) {
                 url = final_url;
+            }
+            if response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("")
+                .contains("html")
+            {
+                self.html
+                    .borrow_mut()
+                    .insert(url.to_string(), read(response)?);
             }
         }
         let host = url.host_str().unwrap_or("");
@@ -87,8 +129,7 @@ impl WebSources {
                 })
                 .ok_or_else(|| web("enter a VISE mod page URL"))?;
             let api = url.join(&format!("/api/v1/mods/{slug}")).map_err(web)?;
-            let response = self.get(&api)?;
-            let data: Value = response.json().map_err(web)?;
+            let data = self.data(&api)?;
             return vise_page(&url, data);
         }
         if host.contains("gta6mods.site") {
@@ -116,11 +157,23 @@ impl WebSources {
         if !host.contains("vise.website")
             && !host.contains("gta6mods.site")
             && !host.contains("gta6-mods.io")
+            && !self.html.borrow().contains_key(&url.to_string())
         {
             let response = self.get(&url)?;
             let final_url = response.url().clone();
             if final_url.host_str() != url.host_str() && website(final_url.as_str()) {
                 url = final_url;
+            }
+            if response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("")
+                .contains("html")
+            {
+                self.html
+                    .borrow_mut()
+                    .insert(url.to_string(), read(response)?);
             }
         }
         let host = url.host_str().unwrap_or("");
@@ -139,10 +192,7 @@ impl WebSources {
                 .and_then(|path| path.trim_end_matches('/').split('/').next())
                 .filter(|slug| !slug.is_empty())
                 .ok_or_else(|| web("invalid VISE mod URL"))?;
-            let data: Value = self
-                .get(&url.join(&format!("/api/v1/mods/{slug}")).map_err(web)?)?
-                .json()
-                .map_err(web)?;
+            let data = self.data(&url.join(&format!("/api/v1/mods/{slug}")).map_err(web)?)?;
             let data = data.get("mod").unwrap_or(&data);
             return Ok((vise_git(data), linked_websites(data)));
         }
@@ -163,7 +213,7 @@ impl WebSources {
             .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
             .ok_or_else(|| web("invalid GTA6Mods.site mod URL"))?;
         let api = url.join(&format!("/api/mods/single/{id}")).map_err(web)?;
-        let data: Value = self.get(&api)?.json().map_err(web)?;
+        let data = self.data(&api)?;
         data.get("mod")
             .cloned()
             .ok_or_else(|| web("GTA6Mods.site did not return mod data"))
@@ -182,7 +232,7 @@ impl WebSources {
             })
             .ok_or_else(|| web("enter a GTA6-Mods.io mod page URL"))?;
         let endpoint = url.join(&format!("/api/v1/mods/{slug}")).map_err(web)?;
-        self.get(&endpoint)?.json().map_err(web)
+        self.data(&endpoint)
     }
 
     pub fn download(
@@ -389,6 +439,17 @@ impl WebSources {
     }
 
     fn html(&self, url: &Url) -> Result<String, CoreError> {
+        let key = url.to_string();
+        if let Some(value) = self.html.borrow().get(&key) {
+            return Ok(value.clone());
+        }
+        if let Some(value) = self
+            .html
+            .borrow()
+            .get(&url.to_string().trim_end_matches('/').to_string())
+        {
+            return Ok(value.clone());
+        }
         let response = self.get(url)?;
         if !response
             .headers()
@@ -401,7 +462,9 @@ impl WebSources {
                 "mod website did not return HTML; it may require browser interaction; check it manually",
             ));
         }
-        read(response)
+        let value = read(response)?;
+        self.html.borrow_mut().insert(key, value.clone());
+        Ok(value)
     }
 }
 
@@ -497,7 +560,7 @@ pub(super) fn gta6mods_git(data: &Value) -> Option<String> {
     {
         return Some(url);
     }
-    let pattern = Regex::new(r"(?i)https?://(?:www\.)?(?:github\.com|gitlab\.com|codeberg\.org|gitea\.com)/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^\s)\]<>]*)?").ok()?;
+    let pattern = &*GIT_PATTERN;
     for field in ["description", "install_guide"] {
         if let Some(value) = data.get(field).and_then(Value::as_str) {
             for found in pattern.find_iter(value) {
@@ -691,11 +754,7 @@ fn linked_websites(data: &Value) -> Vec<String> {
     if let Some(source) = data.get("source_url").and_then(Value::as_str) {
         add(source);
     }
-    let Ok(pattern) = Regex::new(
-        r#"(?i)https?://(?:www\.)?(?:vise\.website|gta6mods\.site|gta6-mods\.io|gta6modding\.net|gta6-mods\.fr|libertycity\.net)(?::\d+)?/[^\s<>\[\](){}"']+"#,
-    ) else {
-        return links;
-    };
+    let pattern = &*WEB_LINK;
     for field in ["description", "install_guide"] {
         let Some(text) = data.get(field).and_then(Value::as_str) else {
             continue;
@@ -722,8 +781,8 @@ fn linked_websites(data: &Value) -> Vec<String> {
 }
 
 fn page_git(html: &str) -> Option<String> {
-    let pattern = Regex::new(r#"(?is)<a\b([^>]+)>(.*?)</a>"#).ok()?;
-    let href = Regex::new(r#"(?i)\bhref\s*=\s*["']([^"']+)["']"#).ok()?;
+    let pattern = &*PAGE_LINK;
+    let href = &*HREF;
     let title = capture(html, r#"(?is)<h1(?:\s[^>]*)?>(.*?)</h1>"#);
     let mut fallback = None;
     for link in pattern.captures_iter(html) {
@@ -793,9 +852,7 @@ fn liberty_filename_version(filename: &str) -> Option<String> {
     if let Some((_, version)) = super::paths::hyphenated_filename_version(stem) {
         return Some(version);
     }
-    let pattern =
-        Regex::new(r"(?i)(?:^|[-_])v?(\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?)(?:[-_.]|$)")
-            .ok()?;
+    let pattern = &*VERSION_PATTERN;
     pattern
         .captures(stem)
         .and_then(|found| found.get(1))
@@ -849,7 +906,7 @@ fn vise_git(data: &Value) -> Option<String> {
         return Some(url);
     }
     let description = data.get("description").and_then(Value::as_str)?;
-    let pattern = Regex::new(r"(?i)https?://(?:www\.)?(?:github\.com|gitlab\.com|codeberg\.org|gitea\.com)/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^\s)\]<>]*)?").ok()?;
+    let pattern = &*GIT_PATTERN;
     let mut candidates: Vec<(String, i32)> = Vec::new();
     for found in pattern.find_iter(description) {
         let raw = found.as_str().trim_end_matches(['.', ',', ';', '!']);
@@ -941,7 +998,7 @@ fn capture(html: &str, pattern: &str) -> Option<String> {
 }
 
 fn text(value: &str) -> String {
-    decode(&Regex::new(r"(?is)<[^>]+>").unwrap().replace_all(value, " "))
+    decode(&HTML_TAG.replace_all(value, " "))
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -1012,6 +1069,32 @@ pub fn download_target(value: &str) -> Option<(String, Option<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reuses_api_and_html_within_an_operation_without_sharing_between_operations() {
+        let sources = WebSources::new().unwrap();
+        let api = Url::parse("https://gta6-mods.io/api/v1/mods/pad-remap").unwrap();
+        let page = "https://gta6-mods.io/mods/pad-remap";
+        sources.data.borrow_mut().insert(api.to_string(), serde_json::json!({
+            "slug":"pad-remap","title":"Pad Remap","latest":{"version":"1.2.3","externalUrl":"https://github.com/owner/repo/releases/latest"}
+        }));
+        assert_eq!(
+            sources.git_repository(page).unwrap().as_deref(),
+            Some("https://github.com/owner/repo")
+        );
+        assert_eq!(sources.page(page).unwrap().tag, "1.2.3");
+        assert_eq!(sources.data.borrow().len(), 1);
+        assert!(WebSources::new().unwrap().data.borrow().is_empty());
+
+        let generic = "https://gta6-mods.fr/example/";
+        sources.html.borrow_mut().insert(generic.into(), r#"<h1>Example</h1><div class="version1"><div>2.3.3</div></div><a href="https://github.com/owner/repo">GitHub</a>"#.into());
+        assert_eq!(
+            sources.git_repository(generic).unwrap().as_deref(),
+            Some("https://github.com/owner/repo")
+        );
+        assert_eq!(sources.page(generic).unwrap().tag, "2.3.3");
+        assert_eq!(sources.html.borrow().len(), 1);
+    }
 
     #[test]
     fn parses_versions_and_only_public_downloads_for_each_site() {

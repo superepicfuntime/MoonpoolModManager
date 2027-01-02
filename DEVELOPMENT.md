@@ -61,6 +61,9 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 - Frontend unit tests cover logic in `src/lib/`.
 - Browser workflows drive the interface against a fake backend, so they never
   touch a real catalog.
+- Generated configuration tests stage and deploy into disposable folders, then
+  create files after deployment to exercise exact and suffixed filenames,
+  nested/custom mod folders, and shared-folder or other-mod exclusions.
 - Release-note tests exercise version matching and status-comment filtering
   against temporary fixture projects.
 

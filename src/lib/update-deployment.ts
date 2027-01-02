@@ -16,6 +16,6 @@ export async function deployUpdatedMod(modId: string, version: string, wasDeploy
   })
 }
 
-export function updateDeploymentMessage(name: string, version: string, result: UpdateDeployment): string {
-  return result.deployed ? `Updated and deployed ${name} ${version}.` : result.conflict ? `Staged ${name} ${version}; review conflicts for ${result.detail}.` : `Staged ${name} ${version}. Deploy it from Library when ready.`
+export function updateDeploymentMessage(name: string, version: string, result: UpdateDeployment, disabled = false): string {
+  return result.deployed ? `Updated and deployed ${name} ${version}.` : result.conflict ? `Staged ${name} ${version}; review conflicts for ${result.detail}.` : disabled ? `Updated ${name} ${version}. It remains disabled.` : `Staged ${name} ${version}. Deploy it from Library when ready.`
 }

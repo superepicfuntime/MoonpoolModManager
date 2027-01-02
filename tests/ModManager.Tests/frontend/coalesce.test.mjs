@@ -18,3 +18,20 @@ test("overlapping calls share one follow-up run that starts after the current ru
   void run()
   assert.equal(releases.length, 3)
 })
+
+test("shared focus checks join in-flight work without queuing redundant scans", async () => {
+  const releases = []
+  const run = coalesce(() => new Promise((resolve) => releases.push(resolve)))
+  const first = run()
+  assert.equal(run(false), first)
+  assert.equal(run(false), first)
+  assert.equal(releases.length, 1)
+  const followUp = run()
+  assert.equal(run(false), followUp)
+  releases[0]()
+  await first
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(releases.length, 2)
+  releases[1]()
+  await followUp
+})

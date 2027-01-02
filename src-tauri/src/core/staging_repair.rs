@@ -127,17 +127,7 @@ impl Catalog {
         {
             originals.push(PathBuf::from(source));
         }
-        for original in originals {
-            if !original.is_file() || fs::symlink_metadata(&original)?.file_type().is_symlink() {
-                continue;
-            }
-            fs::create_dir_all(&archive_dir)?;
-            let mut limits = import::Limits::default();
-            if import::extract(&original, &archive_dir, &mut limits).is_ok() {
-                break;
-            }
-            fs::remove_dir_all(&archive_dir)?;
-        }
+        let mut archive_checked = false;
         let game: Option<String> = connection.query_row(
             "SELECT game_path FROM profile_paths WHERE profile_id=(SELECT id FROM active_profile)",
             [],
@@ -148,9 +138,6 @@ impl Catalog {
         for (index, file) in affected.iter().enumerate() {
             let relative = paths::relative(&file.relative)?;
             let mut candidates = Vec::new();
-            if archive_dir.is_dir() {
-                candidates.push(archive_dir.join(&relative));
-            }
             if let Some(source) = source_reference.as_deref() {
                 if source_type == "folder" {
                     candidates.push(Path::new(source).join(&relative));
@@ -199,6 +186,32 @@ impl Catalog {
                 if import::hash(&candidate)? == file.hash {
                     found = Some(candidate);
                     break;
+                }
+            }
+            if found.is_none() && !archive_checked {
+                archive_checked = true;
+                for original in &originals {
+                    if !original.is_file()
+                        || fs::symlink_metadata(original)?.file_type().is_symlink()
+                    {
+                        continue;
+                    }
+                    fs::create_dir_all(&archive_dir)?;
+                    let mut limits = import::Limits::default();
+                    if import::extract(original, &archive_dir, &mut limits).is_ok() {
+                        break;
+                    }
+                    fs::remove_dir_all(&archive_dir)?;
+                }
+            }
+            if found.is_none() && archive_dir.is_dir() {
+                let candidate = archive_dir.join(&relative);
+                if let Ok(metadata) = fs::symlink_metadata(&candidate)
+                    && metadata.is_file()
+                    && !metadata.file_type().is_symlink()
+                    && import::hash(&candidate)? == file.hash
+                {
+                    found = Some(candidate);
                 }
             }
             if let Some(candidate) = found {
