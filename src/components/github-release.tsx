@@ -26,6 +26,7 @@ export function GithubRelease({ release, busy, preferred, onDownload, onManual }
       <span className="shrink-0 text-xs text-theme-accent-soft">{selected?.id === asset.id ? "Selected" : "Select"}</span>
     </button>)}
     {website && supported.length === 1 && <p className="text-xs text-muted-foreground">{supported[0].name}{supported[0].size > 0 ? ` · ${supported[0].size.toLocaleString()} bytes` : ""}</p>}
-    {(supported.length > 0 || onManual) && <div className="flex flex-wrap justify-end gap-2">{supported.length > 0 && <Button size="sm" variant="outline" disabled={busy || !selected} onClick={() => { if (selected) onDownload(selected, selectedId === selected.id) }}>Download & Review</Button>}{onManual && <Button size="sm" variant="outline" disabled={busy} onClick={onManual}>Import downloaded file</Button>}</div>}
+    {onManual && <button type="button" aria-label="Import downloaded file" disabled={busy} onClick={onManual} className="flex min-h-8 w-full items-center justify-between gap-3 rounded-lg border border-white/8 bg-white/[0.02] px-2 py-1 text-left text-xs transition-colors hover:border-white/20 disabled:cursor-not-allowed disabled:opacity-50"><span className="font-medium">Import downloaded file</span><span className="shrink-0 text-muted-foreground">Choose file</span></button>}
+    {(supported.length > 0 || onManual) && <div data-release-actions className="flex justify-end"><Button size="sm" className="bg-theme-accent text-theme-accent-foreground hover:bg-theme-accent-hover" disabled={busy || !selected} onClick={() => { if (selected) onDownload(selected, selectedId === selected.id) }}>Download & Review</Button></div>}
   </div>
 }

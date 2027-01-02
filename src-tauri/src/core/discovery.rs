@@ -71,33 +71,99 @@ pub fn discover(query: &str, page: usize, source: &str) -> Result<DiscoveryResul
             Err(error) => result.errors.push(format!("GTA6Mods: {error}")),
         }
     }
-    if (source.is_empty() || source == "GTA6 Mods FR")
-        && page == 1
-        && let Ok(mods) = gta6mods_fr(&client, query)
-    {
-        result.mods.extend(mods);
+    if (source.is_empty() || source == "GTA6 Mods FR") && page == 1 {
+        match gta6mods_fr(&client, query) {
+            Ok(mods) => result.mods.extend(mods),
+            Err(error) if source == "GTA6 Mods FR" => {
+                result.errors.push(format!("GTA6 Mods FR: {error}"))
+            }
+            Err(_) => {}
+        }
+    }
+    if source.is_empty() || source == "GTA6-Mods.io" {
+        match sixmods(&client, query, page) {
+            Ok((mods, more)) => {
+                result.mods.extend(mods);
+                result.has_more |= more;
+            }
+            Err(error) => result.errors.push(format!("GTA6-Mods.io: {error}")),
+        }
     }
     let curated = if source.is_empty() || source == "Git repositories" {
         repositories(query)
     } else {
         Vec::new()
     };
-    let offset = (page - 1) * 12;
-    result.has_more |= curated.len() > offset + 12;
-    result
-        .mods
-        .extend(curated.into_iter().skip(offset).take(12));
+    let (curated, more) = curated_page(curated, page, |repo| repository_available(&client, repo));
+    result.has_more |= more;
+    result.mods.extend(curated);
     merge(&mut result.mods);
     if result.mods.is_empty() {
         result.has_more = false;
     }
     enrich_repositories(&client, &mut result.mods);
-    if page > 1 {
-        result
-            .mods
-            .sort_by(|left, right| left.name.cmp(&right.name));
-    }
     Ok(result)
+}
+
+fn curated_page(
+    mods: Vec<DiscoveryMod>,
+    page: usize,
+    available: impl Fn(&str) -> bool + Send + Sync,
+) -> (Vec<DiscoveryMod>, bool) {
+    let available = &available;
+    let mut states = Vec::with_capacity(mods.len());
+    for chunk in (0..mods.len()).step_by(8) {
+        let end = (chunk + 8).min(mods.len());
+        let checked = std::thread::scope(|scope| {
+            let jobs = mods[chunk..end]
+                .iter()
+                .map(|item| {
+                    let repo = item.repository.as_deref().unwrap_or_default();
+                    scope.spawn(move || available(repo))
+                })
+                .collect::<Vec<_>>();
+            jobs.into_iter()
+                .map(|job| job.join().unwrap_or(true))
+                .collect::<Vec<_>>()
+        });
+        states.extend(checked);
+    }
+    let mods = mods
+        .into_iter()
+        .zip(states)
+        .filter_map(|(item, available)| available.then_some(item))
+        .collect::<Vec<_>>();
+    let offset = (page - 1) * 12;
+    let more = mods.len() > offset + 12;
+    (mods.into_iter().skip(offset).take(12).collect(), more)
+}
+
+fn repository_available(client: &Client, repo: &str) -> bool {
+    if repo.is_empty() {
+        return false;
+    }
+    let response = client
+        .head(format!("https://github.com/{repo}"))
+        .timeout(std::time::Duration::from_secs(5))
+        .send();
+    match response {
+        Ok(response) => repository_status(repo, response.status()),
+        Err(error) => {
+            log::warn!("could not check curated repository {repo}: {error}");
+            true
+        }
+    }
+}
+
+fn repository_status(repo: &str, status: reqwest::StatusCode) -> bool {
+    match status {
+        reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE => false,
+        status if status.is_success() || status.is_redirection() => true,
+        status => {
+            log::warn!("could not check curated repository {repo}: {status}");
+            true
+        }
+    }
 }
 
 fn enrich_repositories(client: &Client, mods: &mut [DiscoveryMod]) {
@@ -362,6 +428,302 @@ fn repositories(query: &str) -> Vec<DiscoveryMod> {
         ("keiranross/HelpMe", "Help Me", "Emergency services"),
         ("noburuboer/gta6-no-honor", "No Honor", "Criminal profile"),
         ("ttolerantss/ViceEditor", "Vice Editor", "Video editor"),
+        (
+            "SIEMIPIER/Bank-Heist-Mod",
+            "Bank Heist",
+            "Adds playable bank heists and vault missions to GTA VI",
+        ),
+        (
+            "pbweb-studio/superhuman-mod",
+            "Superhuman",
+            "Adds flight, telekinesis, laser eyes, and super speed",
+        ),
+        (
+            "JCdaLord/tennis-anyone",
+            "Tennis, Anyone?",
+            "Adds playable tennis matches and a tournament to GTA VI",
+        ),
+        (
+            "MenfaMAN/auxvi",
+            "AuxVI",
+            "Adds Spotify playlists, albums, and podcasts to the in-game radio menu",
+        ),
+        (
+            "Vausito/mirror-styles",
+            "Mirror Styles",
+            "Adds purchased hairstyles, beards, and makeup to the safehouse mirror",
+        ),
+        (
+            "NoseeMods/nosee-ink",
+            "Nosee Ink",
+            "Adds tattoo studios and tattoos for Jason and Lucia",
+        ),
+        (
+            "bwcon/vice-hud-meters",
+            "Vice HUD Meters",
+            "Shows and controls relationship and criminal profile meters",
+        ),
+        (
+            "pictoe/vice-living",
+            "Vice Living",
+            "Adds housing, furniture, garages, businesses, and character customization",
+        ),
+        (
+            "ACDevkit/Kerosene",
+            "Kerosene",
+            "Mod menu and trainer with optional gameplay plugins",
+        ),
+        (
+            "dazacode/phone-kit",
+            "phone-kit",
+            "Runs phone apps including Wallet and GRUDGE",
+        ),
+        (
+            "0x000NULL/vicehook",
+            "ViceHook",
+            "Script hook and trainer with ViceMenu, ViceJS and ViceModSdk",
+        ),
+        (
+            "DracoZs/ViceX",
+            "ViceX",
+            "Trainer and mod menu with gameplay options",
+        ),
+        (
+            "banane-dev/GTA6-AutoStash-Trunk-Loot",
+            "AutoStash",
+            "Consolidates trunk loot into fewer stash bags",
+        ),
+        (
+            "huarata/BiggerWallet",
+            "Bigger Wallet",
+            "Raises the cash carrying limit",
+        ),
+        (
+            "lehenanfsteven-byte/cops-control-overhaul",
+            "Cops Control Overhaul",
+            "Adds police traffic stops, checks and searches; includes a wheel plugin",
+        ),
+        (
+            "kGierek/dynamic-weather-seasons",
+            "Dynamic Weather & Seasons",
+            "Adds changing weather and seasons to free roam",
+        ),
+        (
+            "peva3/enrage-vi",
+            "enRAGE VI",
+            "Adds rival crews, grudges and gang hideouts; includes the GRUDGE phone app",
+        ),
+        (
+            "khalil-soul/FocusLoot",
+            "FocusLoot",
+            "Highlights loot through walls while using Focus",
+        ),
+        (
+            "utachiwana/gta6-honest-races",
+            "Honest Races",
+            "Removes rubber banding from races",
+        ),
+        (
+            "mirrox1337/lively-npcs",
+            "Lively NPCs",
+            "Adapts street life to time, weather and wanted level",
+        ),
+        (
+            "SilentProvider244/no-witnesses",
+            "No Witnesses",
+            "Prevents unseen quiet kills from giving a wanted level",
+        ),
+        (
+            "AvixWinner/open-all-interiors",
+            "Open All Interiors",
+            "Opens locked interiors and adds indoor weapons and teleports",
+        ),
+        (
+            "goox-oss/JusticeMod",
+            "Police Justice",
+            "Makes NPC criminals receive wanted stars and be hunted by police",
+        ),
+        (
+            "LeProta/Street-Services",
+            "Street Services",
+            "Adds night-time street encounters",
+        ),
+        (
+            "FnafguyBE/realistic-guns-by-back2back",
+            "Realistic Guns by Back2Back",
+            "Weapon names, barrel smoke and distance-sensitive gun sounds",
+        ),
+        (
+            "Solilord/special-weapons-buyable",
+            "Special Weapons Buyable",
+            "Adds special weapons to gun shops",
+        ),
+        (
+            "devilflippy/Under-Cover-Carry",
+            "Under Cover Carry",
+            "Conceals a long gun under suitable outerwear",
+        ),
+        (
+            "Yannam-Builds/better-speedometer",
+            "Better Speedometer",
+            "Adds a speedometer with gear, RPM, fuel and flight information",
+        ),
+        (
+            "sephirods/coil-fsd",
+            "Coil FSD",
+            "Adds autonomous driving with a radar plugin for land, sea and air vehicles",
+        ),
+        (
+            "netscaper-74/DriveView",
+            "DriveView",
+            "Turns the first-person view into corners and adds camera options",
+        ),
+        (
+            "LoronsoDev/gta6-vise-mods",
+            "ImmersiveLights",
+            "Keeps brake lights active while the vehicle is stopped",
+        ),
+        (
+            "KronosQC21/Kronos-True-Traffic",
+            "Kronos True Traffic",
+            "Adds traffic reactions to sirens, lane changes and flashing lights",
+        ),
+        (
+            "SilentProvider244/radio-memory",
+            "Radio Memory",
+            "Remembers whether the radio was on when switching cars",
+        ),
+        (
+            "maltyjava/VI-Reinforced-Vehicle-Parts",
+            "VI Reinforced Vehicle Parts",
+            "Adds reinforced parts, bulletproof windows and tires to the mod shop",
+        ),
+        (
+            "Alexr03/x3Inferno",
+            "x3Inferno",
+            "Adds fire and smoke trails to crashed planes",
+        ),
+        (
+            "sjackp/brians-boatworks-marina",
+            "Brian's Boatworks & Marina",
+            "Adds boat registration, repairs, customization, storage and sales",
+        ),
+        (
+            "sjackp/otaria-mattias-yacht",
+            "Otaria (Mattia's Yacht)",
+            "Restores Mattia's yacht as a home",
+        ),
+        (
+            "sjackp/rauls-houseboat",
+            "Raul's Houseboat",
+            "Restores Raul's houseboat as a home",
+        ),
+        (
+            "sjackp/y-hotel-safehouse",
+            "The Y Hotel Safehouse",
+            "Keeps the Y Hotel suite after Chapter 4",
+        ),
+        (
+            "CrumbleCode/vi-interiors-win",
+            "VI Interiors",
+            "Makes more buildings enterable",
+        ),
+        (
+            "sjackp/glove-compartment",
+            "Glove Compartment",
+            "Unlocks hidden, story and NPC gloves in the wardrobe",
+        ),
+        (
+            "MasterRoshiHehe/Immersive-Clothing",
+            "Immersive Clothing",
+            "Reduces clipping and lets selected clothes move naturally",
+        ),
+        (
+            "Vausito/persistent-makeup",
+            "Persistent Makeup",
+            "Keeps Lucia's makeup from wearing off",
+        ),
+        (
+            "Sweet-Victory/protagonist-swap-mod",
+            "Protagonist Swap",
+            "Lets you play as a side character",
+        ),
+        (
+            "Clairikus/Purchasable-And-Wearable-Gloves-Mod",
+            "Purchasable and Wearable Gloves",
+            "Adds gloves to clothing stores and makes them wearable",
+        ),
+        (
+            "davehornik/afk-screen",
+            "AFK Screen",
+            "Shows a neon idle screen with character stats",
+        ),
+        (
+            "clemthohere/district-logos-always",
+            "District Logos Always",
+            "Displays the district logo whenever you enter a district",
+        ),
+        (
+            "lethaltoast/MinimapBlips",
+            "Minimap Blips",
+            "Restores people and police blips on the minimap",
+        ),
+        (
+            "NeuralAgent001/RIP-Advisor",
+            "RIP Advisor",
+            "Adds a parody social network for rating places on your phone",
+        ),
+        (
+            "Peron4TheWin/SideMissionMarkers",
+            "Side Mission Markers",
+            "Adds map markers and description cards for side missions",
+        ),
+        (
+            "speedlemur/dlss5-neural-sliders",
+            "DLSS 5 Neural Sliders",
+            "Adds ReShade controls for DLSS 5",
+        ),
+        (
+            "ghostinthecamera/GITC-Uplift",
+            "GITC Uplift",
+            "Enables DLSS 5 neural rendering through ReShade for virtual photography",
+        ),
+        (
+            "nocturnalworship5-glitch/gta6-golden-hour-director",
+            "Golden Hour & Neon Vice Lighting Director",
+            "Adds cinematic lighting looks, wet streets and a photo studio",
+        ),
+        ("sov87/hdr-larp", "HDR LARP", "Fixes HDR output"),
+        (
+            "dashdogy/MFG-Unlocker",
+            "MFG Unlocker",
+            "Unlocks DLSS Multi Frame Generation on supported RTX cards",
+        ),
+        (
+            "0xAuro/NativeFirstPerson",
+            "Native First Person",
+            "Toggles the native first-person camera and adjusts FOV",
+        ),
+        (
+            "FeelFried/No-star-glare-GTA6",
+            "No Star Glare",
+            "Removes star-shaped glare around bright lights",
+        ),
+        (
+            "ZBGC/Real-Brands-VI",
+            "Real Brands VI",
+            "Replaces fictional vehicle and firearm brands with real brands",
+        ),
+        (
+            "robin00795/gta6-real-car-logos",
+            "Real Car Logos",
+            "Replaces fictional vehicle badges and names with real ones",
+        ),
+        (
+            "robin00795/gta6-welcome-to-miami",
+            "Welcome to Miami",
+            "Replaces signs and place names to turn Vice City into Miami",
+        ),
     ]
     .into_iter()
     .filter(|(repo, name, summary)| {
@@ -917,7 +1279,82 @@ fn gta6mods(
                                 .ok()
                         })
                         .map(|url| url.to_string()),
-                    repository: field(item, "github_url"),
+                    repository: super::web_sources::gta6mods_git(item),
+                    sources: Vec::new(),
+                    urls: Vec::new(),
+                    installed_id: None,
+                    installed_version: None,
+                    installed_status: None,
+                })
+            })
+            .collect(),
+        more,
+    ))
+}
+
+fn sixmods(
+    client: &Client,
+    query: &str,
+    page: usize,
+) -> Result<(Vec<DiscoveryMod>, bool), CoreError> {
+    let page = page.to_string();
+    let mut params = vec![("page", page.as_str())];
+    if !query.is_empty() {
+        params.push(("q", query));
+    }
+    let data: Value = client
+        .get("https://gta6-mods.io/api/v1/mods")
+        .query(&params)
+        .send()
+        .map_err(error)?
+        .error_for_status()
+        .map_err(error)?
+        .json()
+        .map_err(error)?;
+    sixmods_items(data)
+}
+
+fn sixmods_items(data: Value) -> Result<(Vec<DiscoveryMod>, bool), CoreError> {
+    let items = data
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| error("the source did not return a mod list"))?;
+    let page = data.get("page").and_then(Value::as_u64).unwrap_or(1);
+    let more = data
+        .get("pageCount")
+        .and_then(Value::as_u64)
+        .is_some_and(|count| page < count);
+    Ok((
+        items
+            .iter()
+            .filter_map(|item| {
+                let slug = item.get("slug")?.as_str()?;
+                if slug.is_empty()
+                    || !slug
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                {
+                    return None;
+                }
+                let title = item.get("title")?.as_str()?;
+                let latest = item.get("latest");
+                Some(DiscoveryMod {
+                    id: format!("sixmods:{slug}"),
+                    name: title.into(),
+                    summary: field(item, "summary").unwrap_or_default(),
+                    source: "GTA6-Mods.io".into(),
+                    url: format!("https://gta6-mods.io/mods/{slug}"),
+                    version: latest.and_then(|value| field(value, "version")),
+                    category: field(item, "category"),
+                    added: field(item, "createdAt"),
+                    updated: field(item, "updatedAt"),
+                    downloads: item
+                        .get("stats")
+                        .and_then(|stats| stats.get("downloads"))
+                        .and_then(Value::as_u64),
+                    thumbnail: field(item, "coverUrl")
+                        .filter(|value| value.starts_with("https://media.gta6-mods.io/")),
+                    repository: super::web_sources::sixmods_git(item),
                     sources: Vec::new(),
                     urls: Vec::new(),
                     installed_id: None,
@@ -1105,6 +1542,109 @@ mod tests {
         assert_eq!(
             image.as_deref(),
             Some("https://raw.githubusercontent.com/owner/repo/HEAD/assets/preview.png")
+        );
+    }
+
+    #[test]
+    fn curated_repositories_include_verified_gameplay_mods_and_search_terms() {
+        for (query, repository) in [
+            ("bank heist", "SIEMIPIER/Bank-Heist-Mod"),
+            ("superhuman", "pbweb-studio/superhuman-mod"),
+            ("tennis", "JCdaLord/tennis-anyone"),
+            ("spotify", "MenfaMAN/auxvi"),
+            ("hairstyles", "Vausito/mirror-styles"),
+            ("tattoos", "NoseeMods/nosee-ink"),
+            ("relationship", "bwcon/vice-hud-meters"),
+            ("housing", "pictoe/vice-living"),
+            ("kerosene", "ACDevkit/Kerosene"),
+            ("wallet", "dazacode/phone-kit"),
+            ("honest races", "utachiwana/gta6-honest-races"),
+            ("grudge", "peva3/enrage-vi"),
+            ("police justice", "goox-oss/JusticeMod"),
+            ("radar", "sephirods/coil-fsd"),
+            ("boatworks", "sjackp/brians-boatworks-marina"),
+            ("makeup", "Vausito/persistent-makeup"),
+            ("minimap blips", "lethaltoast/MinimapBlips"),
+            ("hdr", "sov87/hdr-larp"),
+        ] {
+            let results = repositories(query);
+            assert!(
+                results
+                    .iter()
+                    .any(|item| item.repository.as_deref() == Some(repository)),
+                "{query}"
+            );
+            assert!(results.iter().all(|item| item.source == "Git repositories"
+                && item.url.starts_with("https://github.com/")));
+        }
+        let all = repositories("");
+        assert_eq!(
+            all.len(),
+            all.iter()
+                .map(|item| item.id.to_ascii_lowercase())
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+        );
+    }
+
+    #[test]
+    fn curated_repository_status_hides_only_confirmed_broken_links() {
+        for status in [reqwest::StatusCode::NOT_FOUND, reqwest::StatusCode::GONE] {
+            assert!(!repository_status("owner/repo", status));
+        }
+        for status in [
+            reqwest::StatusCode::OK,
+            reqwest::StatusCode::MOVED_PERMANENTLY,
+            reqwest::StatusCode::FORBIDDEN,
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            assert!(repository_status("owner/repo", status));
+        }
+    }
+
+    #[test]
+    fn curated_pagination_hides_broken_links_before_selecting_results() {
+        let mods = repositories("");
+        let broken = mods[0].repository.clone().unwrap();
+        let (page, more) = curated_page(mods.clone(), 1, |repo| repo != broken);
+        assert_eq!(page.len(), 12);
+        assert!(more);
+        assert_eq!(page[0].repository, mods[1].repository);
+        assert!(
+            !page
+                .iter()
+                .any(|item| item.repository.as_deref() == Some(broken.as_str()))
+        );
+        let (page, _) = curated_page(mods.clone(), 2, |repo| repo != broken);
+        assert_eq!(page[0].repository, mods[13].repository);
+        let (page, more) = curated_page(mods, 1, |_| false);
+        assert!(page.is_empty());
+        assert!(!more);
+    }
+
+    #[test]
+    fn sixmods_api_preserves_listing_order_and_metadata() {
+        let data = json!({"page":2,"pageCount":3,"items":[{"slug":"zeta","title":"Zeta","summary":"First","category":"characters","latest":{"version":"1.0","externalUrl":"https://github.com/owner/zeta/releases/latest"},"stats":{"downloads":10},"coverUrl":"https://media.gta6-mods.io/cover.webp"},{"slug":"alpha","title":"Alpha","summary":"Second","latest":{"version":"2.0"},"stats":{"downloads":2}}]});
+        let (items, more) = sixmods_items(data).unwrap();
+        assert!(more);
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Zeta", "Alpha"]
+        );
+        assert_eq!(items[0].source, "GTA6-Mods.io");
+        assert_eq!(items[0].url, "https://gta6-mods.io/mods/zeta");
+        assert_eq!(
+            items[0].repository.as_deref(),
+            Some("https://github.com/owner/zeta")
+        );
+        assert_eq!(items[0].downloads, Some(10));
+        assert_eq!(
+            items[0].thumbnail.as_deref(),
+            Some("https://media.gta6-mods.io/cover.webp")
         );
     }
 }

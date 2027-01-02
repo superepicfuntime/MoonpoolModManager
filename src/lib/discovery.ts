@@ -12,7 +12,7 @@ export function discoveryBrowserUrl(mod: DiscoveryMod): string {
     if (mod.repository.includes("://")) return mod.repository
     if (!mod.repository.includes("+") && mod.repository.split("/").length === 2) return `https://github.com/${mod.repository}`
   }
-  for (const domain of ["github.com", "gitlab.com", "codeberg.org", "git.gtahub.st", "gitea.com", "vise.website", "gta6mods.site", "gta6-mods.fr"]) {
+  for (const domain of ["github.com", "gitlab.com", "codeberg.org", "git.gtahub.st", "gitea.com", "vise.website", "gta6mods.site", "gta6-mods.io", "gta6-mods.fr"]) {
     const found = candidates.find((value) => host(value) === domain)
     if (found) return found
   }
@@ -31,6 +31,11 @@ export function discoveryCategory(value: string | null | undefined): string {
   if (["gameplay","game play","gameplay changes"].includes(text)) return "Gameplay"
   if (["tuning","tunes"].includes(text)) return "Tuning"
   if (["preset","presets"].includes(text)) return "Presets"
+  if (["character","characters"].includes(text)) return "Characters"
+  if (["audio","sound","sounds"].includes(text)) return "Audio"
+  if (["weapon","weapons"].includes(text)) return "Weapons"
+  if (["map","maps"].includes(text)) return "Maps"
+  if (["misc","miscellaneous"].includes(text)) return "Other"
   return value || "Other"
 }
 export function filterDiscovery(mods: DiscoveryMod[], filters: DiscoveryFilters, installed: Record<string, { version: string }>): DiscoveryMod[] {

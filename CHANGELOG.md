@@ -1,11 +1,25 @@
 # Changelog
 
-Current work: [1.7.7](#177) · Latest published: [1.7.6](#176) ·
-[First release](#100)
+[Latest published release](https://github.com/superepicfuntime/MoonpoolModManager/releases/latest) ·
+[First release](#100) ·
+[All releases](https://github.com/superepicfuntime/MoonpoolModManager/releases)
+
+Entries are grouped by version; historical versions without a standalone release
+are marked below.
+
+## 1.7.8
+
+- Automatically map `addon-packs/` and `mods/addon-packs/` to
+  `mods/addon-packs/` during import review, including wrapped archives.
+- Add GTA6-Mods.io to Discovery and supported mod-page imports; prefer linked
+  Git releases and support hosted downloads. Surface GTA6 Mods FR errors when
+  it is explicitly selected without hiding other sources in general searches.
+- Expand curated Git Discovery and automatically hide repositories that return
+  not found or gone; temporary network or rate-limit failures do not hide them.
+- Make manual import a compact asset-style option and keep Download & Review
+  as the rightmost primary action.
 
 ## 1.7.7
-
-<!-- Release status: Unreleased; current working version. -->
 
 - Highlight only new configuration settings and their values in merge previews; omit copied
   values and layout changes from the preview.
@@ -67,7 +81,7 @@ Fair Races source matching, and folder version suffixes.
 
 ## 1.7.1
 
-<!-- Release status: Unreleased; no published release. -->
+<!-- Release status: Unreleased; included in 1.7.2. -->
 
 - Add an explicit configuration merge that preserves user values while adding missing INI/CFG
   settings and comments from verified defaults.
@@ -115,7 +129,7 @@ Fair Races source matching, and folder version suffixes.
 
 ## 1.5.0
 
-<!-- Release status: Unreleased; no published release. -->
+<!-- Release status: Unreleased; no standalone release. -->
 
 - Add deployment profiles for separate game folders or multiple mod selections for the same
   runner; switching confirms before disabling old mods and deploying saved selections.
@@ -131,7 +145,7 @@ Fair Races source matching, and folder version suffixes.
 
 ## 1.4.3
 
-<!-- Release status: Unreleased; no published release. -->
+<!-- Release status: Unreleased; no standalone release. -->
 
 - Block game launch while mods are actively being deployed, including from another Moonpool window.
 - Detect the corresponding runner rather than the launcher so an open Tequila, Vodka, or LARP

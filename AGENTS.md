@@ -2,8 +2,9 @@
 
 ## Workflow
 
-See [DEVELOPMENT.md](DEVELOPMENT.md) for architecture, commands, tests, and
-release procedures.
+See [DEVELOPMENT.md](DEVELOPMENT.md) for commands, tests, and release
+procedures; see the [documentation index](docs/README.md) for user and
+architecture guides.
 
 ## Project rules
 
@@ -27,9 +28,9 @@ to match a general naming preference.
 - Use the shared shadcn components in `src/components/ui` and preserve keyboard
   and screen-reader behavior.
 - Update `README.md` for user-visible behavior, `DEVELOPMENT.md` for
-  architecture, `TODO.md` for approved roadmap changes, and `CHANGELOG.md` for
-  release changes. Put exhaustive user guidance in `docs/mods.md` or
-  `docs/settings.md`, and implementation details in `docs/architecture.md`;
-  keep the entry-point documents linked to those topics.
+  contributor workflow and architecture entry points, `TODO.md` for approved
+  roadmap changes, and `CHANGELOG.md` for release changes. Put exhaustive user
+  guidance in `docs/mods.md` or `docs/settings.md`, and implementation details
+  in `docs/architecture.md`; keep entry-point documents linked to those topics.
 - Do not add Copilot as a commit co-author or contributor. Use human author
   attribution.

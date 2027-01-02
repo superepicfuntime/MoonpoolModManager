@@ -191,6 +191,9 @@ pub fn key(path: &Path) -> String {
 
 pub fn known_destination(path: &str) -> Option<String> {
     let parts: Vec<_> = path.split('/').collect();
+    if let Some(destination) = addon_pack_destination(path) {
+        return Some(destination);
+    }
     let roots = ["plugins", "mods", "scripts", "packages", "profiles"];
     let index = parts
         .iter()
@@ -235,7 +238,35 @@ pub fn known_destination(path: &str) -> Option<String> {
     None
 }
 
+fn addon_pack_destination(path: &str) -> Option<String> {
+    let parts = path.split('/').collect::<Vec<_>>();
+    let index = parts
+        .iter()
+        .position(|part| part.eq_ignore_ascii_case("addon-packs"))?;
+    if index + 1 >= parts.len() {
+        return None;
+    }
+    let root = if index > 0 && parts[index - 1].eq_ignore_ascii_case("mods") {
+        index - 1
+    } else {
+        index
+    };
+    if root > 1
+        && !parts[1..root].iter().all(|part| {
+            ["bin", "game", "content", "root"]
+                .iter()
+                .any(|wrapper| part.eq_ignore_ascii_case(wrapper))
+        })
+    {
+        return None;
+    }
+    Some(format!("mods/addon-packs/{}", parts[index + 1..].join("/")))
+}
+
 pub fn asi_mod_destination(path: &str) -> Option<String> {
+    if addon_pack_destination(path).is_some() {
+        return None;
+    }
     let parts = path.split('/').collect::<Vec<_>>();
     let index = parts
         .iter()
@@ -371,6 +402,41 @@ mod tests {
             Some("xinput1_4.dll")
         );
         assert_eq!(known_destination("unknown.dll"), None);
+    }
+
+    #[test]
+    fn addon_packs_use_the_game_mods_destination_under_wrappers() {
+        for (path, expected) in [
+            (
+                "addon-packs/Example/data.bin",
+                "mods/addon-packs/Example/data.bin",
+            ),
+            (
+                "mods/addon-packs/Example/data.bin",
+                "mods/addon-packs/Example/data.bin",
+            ),
+            (
+                "wrapper/addon-packs/Example/data.bin",
+                "mods/addon-packs/Example/data.bin",
+            ),
+            (
+                "wrapper/bin/mods/ADDON-PACKS/Example/data.bin",
+                "mods/addon-packs/Example/data.bin",
+            ),
+        ] {
+            assert_eq!(known_destination(path).as_deref(), Some(expected));
+            assert_eq!(addon_pack_destination(path).as_deref(), Some(expected));
+        }
+        assert_eq!(addon_pack_destination("addon-packs-other/data.bin"), None);
+        assert_eq!(
+            addon_pack_destination("wrapper/other/addon-packs/data.bin"),
+            None
+        );
+        assert_eq!(asi_mod_destination("mods/addon-packs/Example.asi"), None);
+        assert_eq!(
+            asi_mod_destination("mods/Example.asi").as_deref(),
+            Some("plugins/Example.asi")
+        );
     }
 
     #[test]

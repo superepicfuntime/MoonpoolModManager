@@ -2565,6 +2565,74 @@ mod tests {
     }
 
     #[test]
+    fn addon_pack_files_default_to_game_mods_even_with_asi_plugins() {
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("packs.zip");
+        archive(
+            &source,
+            &[
+                ("addon-packs/First/data.bin", b"data"),
+                ("wrapper/mods/addon-packs/Second/data.bin", b"data"),
+                ("mods/addon-packs/Third/plugin.asi", b"asi"),
+                ("mods/regular.asi", b"asi"),
+                ("mods/regular-data.bin", b"data"),
+            ],
+        );
+        let inspection = catalog
+            .inspect_import(source.to_str().unwrap().into(), SourceKind::Archive)
+            .unwrap();
+        for (path, destination) in [
+            (
+                "addon-packs/First/data.bin",
+                "mods/addon-packs/First/data.bin",
+            ),
+            (
+                "wrapper/mods/addon-packs/Second/data.bin",
+                "mods/addon-packs/Second/data.bin",
+            ),
+            (
+                "mods/addon-packs/Third/plugin.asi",
+                "mods/addon-packs/Third/plugin.asi",
+            ),
+            ("mods/regular.asi", "plugins/regular.asi"),
+            ("mods/regular-data.bin", "plugins/regular-data.bin"),
+        ] {
+            assert_eq!(
+                inspection
+                    .files
+                    .iter()
+                    .find(|file| file.path == path)
+                    .unwrap()
+                    .destination
+                    .as_deref(),
+                Some(destination),
+                "{path}"
+            );
+        }
+        let only_pack = root.path().join("only-pack.zip");
+        archive(
+            &only_pack,
+            &[
+                ("mods/addon-packs/Third/plugin.asi", b"asi"),
+                ("mods/regular-data.bin", b"data"),
+            ],
+        );
+        let inspection = catalog
+            .inspect_import(only_pack.to_str().unwrap().into(), SourceKind::Archive)
+            .unwrap();
+        assert_eq!(
+            inspection
+                .files
+                .iter()
+                .find(|file| file.path == "mods/regular-data.bin")
+                .unwrap()
+                .destination
+                .as_deref(),
+            Some("mods/regular-data.bin")
+        );
+    }
+
+    #[test]
     fn rereads_metadata_dependencies_exclusions_destinations_and_config_files() {
         let (root, catalog, _, _) = setup();
         let source = root.path().join("metadata.zip");

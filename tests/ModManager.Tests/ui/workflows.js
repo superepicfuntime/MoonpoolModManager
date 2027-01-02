@@ -85,6 +85,16 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Clear category filter").click()
       equal(await page.getByLabel("Filter by category").inputValue(), "", "category reset")
     },
+    async "discovery searches GTA6-Mods.io and opens its mod page"() {
+      await button("Discovery").click()
+      await page.getByLabel("Filter by source").selectOption("GTA6-Mods.io")
+      await page.getByRole("textbox", { name: "Search mod websites" }).fill("pad")
+      await button("Search").click()
+      await seen("Pad Remap")
+      equal((await calls("discover_mods")).at(-1), { query: "pad", page: 1, source: "GTA6-Mods.io" }, "new source is requested separately")
+      await page.getByRole("main").getByRole("button", { name: "Add Mod", exact: true }).click()
+      equal(await page.getByRole("textbox", { name: "Git repository or mod page URL" }).inputValue(), "https://gta6-mods.io/mods/pad-remap", "source page prefilled")
+    },
     async "launch warns about staged mods and respects cancellation"() {
       await mock({ confirm: false })
       await button("Launch Game").click()
@@ -1369,6 +1379,10 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Check stable release").click()
       await seen("mod.zip")
       equal(await page.getByText("Review Mod Identity").count(), 0, "identity callout hidden with release assets")
+      const manual = await button("Import downloaded file").boundingBox()
+      const download = await button("Download & Review").boundingBox()
+      const actions = await page.locator("[data-release-actions]").boundingBox()
+      check(manual && download && actions && manual.y + manual.height <= download.y && Math.abs(download.x + download.width - actions.x - actions.width) <= 2, "manual import is an asset-style row above the right-aligned default action")
       await repository.fill("owner/other")
       await seen("Review Mod Identity")
       await button("Check stable release").click()

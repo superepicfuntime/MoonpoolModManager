@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { discoveryBrowserUrl, filterDiscovery } from "../../../src/lib/discovery.ts"
+import { discoveryBrowserUrl, discoveryCategory, filterDiscovery } from "../../../src/lib/discovery.ts"
+import { isWebSource, sourceLabel } from "../../../src/lib/github.ts"
 
 const mods = [
   { name: "A", url: "https://vise.website/mod/a", source: "VISE", category: "Scripts", compatibility: "1.0", downloads: 5, added: "2026-01-01" },
@@ -28,4 +29,13 @@ test("browser prefers Git, VISE, GTA6Mods, then GTA6 Mods FR", () => {
   assert.equal(discoveryBrowserUrl(mod), "https://vise.website/mod/mod")
   assert.equal(discoveryBrowserUrl({ ...mod, repository: "owner/repo" }), "https://github.com/owner/repo")
   assert.equal(discoveryBrowserUrl({ ...mod, urls: ["https://gta6mods.site/mod/1-mod"] }), "https://gta6mods.site/mod/1-mod")
+})
+
+test("GTA6-Mods.io is recognized independently from GTA6Mods.site", () => {
+  assert.equal(isWebSource("https://gta6-mods.io/mods/example"), true)
+  assert.equal(isWebSource("https://gta6-mods.io.example.com/mods/example"), false)
+  assert.equal(sourceLabel(null, "https://gta6-mods.io/mods/example"), "GTA6-Mods.io")
+  assert.equal(discoveryBrowserUrl({ url: "https://gta6-mods.io/mods/example" }), "https://gta6-mods.io/mods/example")
+  assert.equal(discoveryCategory("characters"), "Characters")
+  assert.equal(discoveryCategory("audio"), "Audio")
 })

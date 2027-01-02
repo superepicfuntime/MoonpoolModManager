@@ -6,11 +6,13 @@ the interface.
 
 It never replaces an unowned file or a managed file you edited without asking.
 Originals are backed up and restored when you disable a mod unless you choose
-to keep your edits. Mod configuration files are handled separately and are never
-overwritten during deployment.
+to keep your edits. Configuration files are separate: deployment creates missing
+files and can optionally carry your values into new templates. Replacing saved
+values requires an explicit choice in Mod settings.
 
-[Download](#download) · [Getting started](#getting-started) ·
-[Mod metadata](#mod-metadata) · [Settings](#settings) ·
+[Download](#download) · [Run from source](#run-from-source) ·
+[Getting started](#getting-started) · [Adding mods](#adding-mods) ·
+[Keeping mods healthy](#keeping-mods-healthy) · [Settings](#settings) ·
 [Data and logs](#data-and-logs) · [Documentation](docs/README.md)
 
 ## Download
@@ -30,9 +32,8 @@ which Windows 11 includes.
   Versions before 1.1.0 need one manual update to get the in-app updater.
 - The portable download is named **`Moonpool.exe`**. Updates replace the running
   file under its existing name; the previous executable is kept only until the
-  replacement launches successfully. Versions through 1.2.0 look for the old
-  versioned asset name, so download `Moonpool.exe` manually once when upgrading
-  from those versions to adopt the stable filename.
+  replacement launches successfully. If upgrading from 1.2.0 or earlier,
+  download `Moonpool.exe` manually once to adopt the stable filename.
 - **Remove:** use **Disable All** in the Library to remove deployed mods and
   restore your original files; it also disables staged mods. Then delete the
   app and its [data folders](#data-and-logs) if you no longer need them.
@@ -58,26 +59,28 @@ also work. Navigating to a new view clears forward history.
 1. Choose a **staging folder** (mod versions and backups) and a **game folder**
    in the setup wizard. Neither may contain the other.
 2. Use **Add Mod** to import a mod, then review its ID, name, version, and
-   destinations. Successful staging returns to Library and does not change the game folder.
+   destinations. Successful staging returns to Library without changing the
+   game folder.
 3. Use **Deploy** in the Library. It applies immediately unless a conflict
    needs your decision.
 
-Use **Mod settings** in the Library to edit detected configuration files, choose
-the primary file, or opt into automatic new defaults. The Library flags new
-defaults when they are available. VISE runtime data under `scripts/.data/` is
-never linked as mod configuration.
-See [mod configuration](docs/settings.md#mod-configuration) for editing,
-verified defaults, and backups.
+Use **Mod settings** in the Library to edit configuration files, choose the
+primary file, or opt into automatic updates. The Library flags new settings;
+the merge preview highlights only new settings and their values. VISE runtime
+data under `scripts/.data/` is never linked as mod configuration. See
+[mod configuration](docs/settings.md#mod-configuration) for previews, backups,
+and replacing saved values.
 
 ## Adding mods
 
-Moonpool can import Git releases, supported mod websites, archives, local
-folders, and standalone files. The experimental Discovery page can prefill
+Moonpool can import Git releases, supported mod websites (including
+GTA6-Mods.io), archives, local folders, and standalone files. The experimental Discovery page can prefill
 Add Mod and loads default results on your first visit each session; verify
-third-party publishers and files independently.
+third-party publishers and files independently. Import review automatically
+maps `addon-packs/` and `mods/addon-packs/` to `mods/addon-packs/`.
 
 See [adding mods and supported sources](docs/mods.md#adding-mods) for import
-rules, exclusions, and source handling.
+rules, exclusions, manual downloads, and source handling.
 
 ### Mod metadata
 
@@ -113,8 +116,8 @@ GitHub CLI sign-in and provider tokens are described in
 
 Moonpool always stores its data in AppData, wherever you keep the app:
 
-- Catalog: `%APPDATA%\moonpoolmodmanager\catalog.sqlite3`. A copy is saved
-  in `backups\` before each schema upgrade.
+- Catalog: `%APPDATA%\moonpoolmodmanager\catalog.sqlite3`. Before upgrading an
+  existing database, Moonpool saves a copy in `backups\`.
 - Logs: `%LOCALAPPDATA%\moonpoolmodmanager\logs`.
 
 Data from the earlier `app.modmanager.desktop` folders moves automatically at
@@ -126,8 +129,8 @@ the former protects database migrations, while the latter holds originals from
 the game folder. Keep the staging folder if you need those originals.
 
 See the [documentation index](docs/README.md) for topic guides,
-[CHANGELOG.md](CHANGELOG.md) for changes, and [TODO.md](TODO.md) for the
-roadmap.
+[CHANGELOG.md](CHANGELOG.md) for release history, and [TODO.md](TODO.md) for
+the roadmap.
 
 ## License
 

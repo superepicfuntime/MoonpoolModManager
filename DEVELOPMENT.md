@@ -1,7 +1,9 @@
 # Development
 
 [Setup](#setup) · [Commands](#commands) · [Testing](#testing) ·
-[Architecture](#architecture) · [Releasing](#releasing)
+[Architecture](#architecture) · [Repository](#repository) ·
+[Releasing](#releasing) · [Branding](#branding) ·
+[Application identifier](#application-identifier)
 
 ## Setup
 
@@ -33,7 +35,8 @@ results or errors. See [AGENTS.md](AGENTS.md) for contributor rules and
 [TODO.md](TODO.md) for the roadmap.
 
 See [architecture and implementation details](docs/architecture.md) for
-feature notes and the core design.
+feature notes and the core design, and the [documentation index](docs/README.md)
+for user guides.
 
 ## Commands
 
@@ -63,8 +66,8 @@ fallback handles browser file drops when a path is exposed; unsupported browser
 drops direct users to the picker. Both paths go through the normal import review.
 
 `npm run test:ui` runs the browser workflows in Microsoft Edge. Add
-`-- "part of a name"` to run only matching workflows. Run `npm ci` first to
-install the versions pinned by `package-lock.json`.
+`-- "part of a name"` to run only matching workflows. It starts its own Vite
+server on port 1430. Run `npm ci` first to install the pinned dependencies.
 
 To run them in an MCP browser instead, start `npm run dev`, open
 `http://localhost:1420/` with Playwright access, and run:
@@ -78,8 +81,7 @@ return await new Function(`${workflows}\nreturn runWorkflows`)()(page)
 ```
 
 Every result should be `ok`. Do not edit source files during a run, because
-the development server reloads the page. The standalone `npm run test:ui`
-command starts its own Vite server on port 1430.
+the development server reloads the page.
 
 To test the native app without touching your catalog, build it with another
 identifier:
@@ -91,18 +93,15 @@ npm run tauri -- build --debug --no-bundle --config '{"identifier":"moonpoolmodm
 ## Architecture
 
 See [architecture and implementation details](docs/architecture.md) for the
-core design and feature notes. The following sections are maintained there:
+core design and feature notes. Key sections:
 
 - <a id="storage"></a>[Storage](docs/architecture.md#storage)
 - <a id="imports"></a>[Imports](docs/architecture.md#imports)
 - <a id="deployment"></a>[Deployment](docs/architecture.md#deployment)
-- <a id="commands-and-threads"></a>
-  [Commands and threads](docs/architecture.md#commands-and-threads)
+- <a id="commands-and-threads"></a>[Commands and threads](docs/architecture.md#commands-and-threads)
 - <a id="git-sources"></a>[Git sources](docs/architecture.md#git-sources)
-- <a id="moonpool-updates"></a>
-  [Moonpool updates](docs/architecture.md#moonpool-updates)
-- <a id="security-settings"></a>
-  [Security settings](docs/architecture.md#security-settings)
+- <a id="moonpool-updates"></a>[Moonpool updates](docs/architecture.md#moonpool-updates)
+- <a id="security-settings"></a>[Security settings](docs/architecture.md#security-settings)
 
 ## Repository
 
@@ -118,18 +117,20 @@ format check, and lint on Windows. Dependabot proposes updates monthly.
 
 1. Set the same version in `package.json`, `src-tauri/tauri.conf.json`, and
    `src-tauri/Cargo.toml`. Use `npm version <version> --no-git-tag-version` to
-   update the npm manifest and lockfile, and `cargo check --manifest-path
-   src-tauri/Cargo.toml` to update the Cargo lockfile.
+   update the npm manifest and lockfile, and
+   `cargo check --manifest-path src-tauri/Cargo.toml` to update the Cargo lockfile.
 2. Add a `## <version>` section to `CHANGELOG.md`. It becomes the release notes.
-   Use `<!-- Release status: Unreleased; ... -->` below the heading when a
-   version is unpublished; this is excluded from generated release notes.
-   Preview them with `node scripts/release-notes.mjs v<version>`.
+   For unpublished versions, use `<!-- Release status: Unreleased; ... -->`
+   below the heading; this is excluded from generated release notes. Remove it
+   when that version is published. Preview the notes with
+   `node scripts/release-notes.mjs v<version>`.
 3. Merge to `main`, then push a `v<version>` tag.
 4. `.github/workflows/release.yml` builds and attests the portable app and
    creates a draft release. The PR/main **Checks** workflow runs the full test
    suite, formatting, and lint; tags do not repeat it. Release builds cache
    their Rust release artifacts separately from CI's debug artifacts.
-5. Test the app from the draft, then publish it.
+5. Verify the draft asset's checksum and attestation, smoke-test the executable,
+   then publish it.
 
 The portable EXE is the only application artifact; releases also include the
 license, third-party notices, and SHA-256 checksum. `bundle.active` is off, so
@@ -163,8 +164,9 @@ and timestamp. Do not commit certificates or private keys.
 ## Branding
 
 `public/moonpool.svg` is the source for all icons. After changing it, regenerate
-the 1024px `public/moonpool.png` and the native icons, keeping the 16, 24, 32, 48,
-64, 128, and 256px sizes in `icon.ico`.
+the 1024px `public/moonpool.png`, the GitHub image `public/moonpool-github.png`,
+and the native icons, keeping the 16, 24, 32, 48, 64, 128, and 256px sizes in
+`src-tauri/icons/icon.ico`.
 
 ## Application identifier
 

@@ -68,7 +68,7 @@ export function sourceLabel(repository: string | null, fallback?: string): strin
   if (!repository) {
     if (fallback && isWebSource(fallback)) {
       const host = new URL(fallback).hostname.replace(/^www\./, "")
-      return host === "vise.website" ? "VISE" : host === "gta6modding.net" ? "GTA6Modding" : host === "gta6-mods.fr" ? "GTA6 Mods FR" : host === "gta6mods.site" ? "GTA6Mods" : "LibertyCity"
+      return host === "vise.website" ? "VISE" : host === "gta6modding.net" ? "GTA6Modding" : host === "gta6-mods.fr" ? "GTA6 Mods FR" : host === "gta6mods.site" ? "GTA6Mods" : host === "gta6-mods.io" ? "GTA6-Mods.io" : "LibertyCity"
     }
     return fallback === "archive" ? "Archive" : fallback === "folder" ? "Folder" : fallback === "standalone" ? "Standalone" : "Local"
   }
@@ -102,5 +102,5 @@ export function manualSourceUrl(value: string | null): string | null {
 }
 
 export function isWebSource(value: string): boolean {
-  try { return ["vise.website", "www.vise.website", "gta6modding.net", "www.gta6modding.net", "gta6-mods.fr", "www.gta6-mods.fr", "libertycity.net", "www.libertycity.net", "gta6mods.site", "www.gta6mods.site"].includes(new URL(value).hostname) } catch { return false }
+  try { return ["vise.website", "www.vise.website", "gta6modding.net", "www.gta6modding.net", "gta6-mods.fr", "www.gta6-mods.fr", "libertycity.net", "www.libertycity.net", "gta6mods.site", "www.gta6mods.site", "gta6-mods.io", "www.gta6-mods.io"].includes(new URL(value).hostname) } catch { return false }
 }
