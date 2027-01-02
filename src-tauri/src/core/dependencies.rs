@@ -81,6 +81,7 @@ impl Catalog {
             transaction.execute("INSERT INTO version_dependencies (version_id, dependency_id, range) VALUES (?1, ?2, ?3)", params![version_id, dependency.id, dependency.range])?;
         }
         transaction.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES ((SELECT id FROM active_profile), ?1, 'dependencies_saved', ?2)", params![mod_id, format!("Updated dependencies for {version}")])?;
+        super::staging_recovery::write_mod(&transaction, &mod_id)?;
         transaction.commit()?;
         Ok(())
     }

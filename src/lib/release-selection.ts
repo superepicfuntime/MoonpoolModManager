@@ -1,4 +1,5 @@
 import type { ReleaseAsset } from "./github"
+import { linuxAsset } from "./platform.ts"
 
 export function releaseAssetKey(name: string): string {
   return name.toLowerCase().replace(/v?\d+(?:\.\d+)+(?:[-.](?:rc|beta|alpha|preview|dev)\d*)?/gi, "{version}")
@@ -22,7 +23,7 @@ export function renameReleaseAssetPreference(previousId: string, nextId: string)
 }
 
 export function preferredReleaseAsset(assets: ReleaseAsset[], selectedId: number | null, remembered?: string | null): ReleaseAsset | undefined {
-  const supported = assets.filter((asset) => asset.supported)
+  const supported = assets.filter((asset) => asset.supported && !linuxAsset(asset.name))
   const selected = supported.find((asset) => asset.id === selectedId)
   if (selected) return selected
   const matches = remembered ? supported.filter((asset) => releaseAssetKey(asset.name) === remembered) : []

@@ -509,6 +509,7 @@ export function AddModView({ stagingConfigured, onSettings, onStaged, onDeploy, 
           {inspection.source !== "folder" && !linkedRepository && <label className="block space-y-1 text-xs"><span>Manual source URL (optional)</span><Input aria-label="Manual source URL" value={manualLink} onChange={(event) => setManualLink(event.target.value)} placeholder="https://example.com/mod-page" /><span className="text-muted-foreground">A link to the mod page. Supported mod websites can also be checked for updates.</span></label>}
           {inspection.source === "folder" && inspection.id === null && inspection.name === null && <p className="text-xs text-theme-accent-soft">This folder has no reliable mod identity. Enter a mod ID and display name before staging.</p>}
           {metadataChangesList.length > 0 && <p role="status" className="text-xs text-theme-accent-soft">Metadata changed: {metadataChangesList.join(", ")}. Review before staging.</p>}
+          {inspection.metadataWarnings?.map((warning)=><p key={warning} role="status" className="text-xs text-amber-100">{warning}</p>)}
           {inspection.metadata?.destinations && <p className="text-xs text-muted-foreground">Manifest destinations: {Object.entries(inspection.metadata.destinations).map(([path, destination]) => `${path} → ${destination}`).join("; ")}</p>}
           {inspection.metadata?.configFiles?.length ? <p className="text-xs text-muted-foreground">Manifest configs: {inspection.metadata.configFiles.join(", ")}</p> : null}
           <div className="space-y-2">

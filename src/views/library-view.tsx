@@ -1,4 +1,4 @@
-import { Boxes, Search, ShieldAlert, X } from "lucide-react"
+import { Boxes, Search, ShieldAlert } from "lucide-react"
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
 import { ask, open } from "@tauri-apps/plugin-dialog"
 import { openUrl } from "@tauri-apps/plugin-opener"
@@ -7,6 +7,7 @@ import { Tooltip } from "radix-ui"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
+import { ClearButton } from "@/components/ui/clear-button"
 import { ClearableSelect } from "@/components/ui/clearable-select"
 import { classifyImportPath, discardImport, folderHasChanges, getFolderUpdates, getImportDecisions, getModEditData, inspectImport, inspectLoader, listMods, openModFolder, removeMod, stageImport, statusLabel, type CatalogMod, type FolderUpdate, type ModEditData } from "@/lib/imports"
 import { applyDeployment, disableMod, getOwnershipConflicts, getStagingIssues, isModDeploying, planDeployment, resetStaging, subscribeModDeployments, verifyDeployments, type DeploymentPlan, type DeploymentResult, type OwnershipConflict, type Resolution, type StagingIssue } from "@/lib/deployment"
@@ -114,7 +115,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
   const [updating, setUpdating] = useState(false)
   const [enableProgress, setEnableProgress] = useState<{ done: number; total: number } | null>(null)
   const handledDeploy = useRef(0)
-  const availableUpdates = mods.filter((mod) => mod.status !== "disabled" && (["newer", "manual"].includes(updates[mod.id]?.comparison ?? "") && updates[mod.id]?.release || folderHasChanges(folderChanges[mod.id], mod.version)))
+  const availableUpdates = mods.filter((mod) => ["newer", "manual"].includes(updates[mod.id]?.comparison ?? "") && updates[mod.id]?.release || folderHasChanges(folderChanges[mod.id], mod.version))
   const selectedMods = mods.filter((mod) => selection[mod.id])
   const selectedOnly = selectedMods.length > 0
   const selectedUpdates = availableUpdates.filter((mod) => !selectedOnly || selection[mod.id])
@@ -634,7 +635,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
       setBulkCheckErrors(null)
       onCheckAppUpdates()
       try {
-        const linked = mods.filter((mod) => (mod.repository || mod.loader || mod.id === "vise" || mod.sourceUrl) && mod.status !== "disabled" && (!selectedOnly || selection[mod.id]))
+        const linked = mods.filter((mod) => (mod.repository || mod.loader || mod.id === "vise" || mod.sourceUrl) && (!selectedOnly || selection[mod.id]))
         const [foldersResult, results] = await Promise.all([Promise.allSettled([getFolderUpdates()]), Promise.allSettled(linked.map(async (mod) => [mod.id, await checkModUpdates(mod.id)] as const))])
         const folders = foldersResult[0].status === "fulfilled" ? foldersResult[0].value : {}
         const relevant = Object.fromEntries(Object.entries(folders).filter(([id]) => !selectedOnly || selection[id]))
@@ -775,10 +776,10 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
       <CardHeader className="flex gap-2 border-b border-white/6 sm:flex-row sm:items-center sm:justify-between">
         <div className="shrink-0"><CardTitle>Mod Library</CardTitle><CardDescription><Button size="xs" variant="ghost" className="h-5 gap-1 px-0 text-xs font-normal text-muted-foreground" aria-label="Review conflicts and dependencies" title={`Review conflicts and dependencies${diagnosticsCount ? ` (${diagnosticsCount})` : ""}`} onClick={() => { setNotice(null); setDiagnosticsOpen(true) }}>{loading ? "Loading..." : `${filtered.length} of ${mods.length} mods`}<ShieldAlert className={diagnosticsCount ? "text-amber-200" : "text-muted-foreground"} /></Button></CardDescription></div>
         <div data-library-toolbar className="flex min-w-0 flex-1 flex-nowrap items-center gap-px overflow-x-auto py-1 min-[1100px]:gap-[3px] min-[1250px]:gap-2">
-          <div className="relative w-20 shrink-0 min-[1250px]:w-44"><Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" /><Input ref={searchInput} aria-label="Search mods" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search..." className="h-7 pl-7 pr-7 text-xs" />{query && <Button type="button" size="icon-xs" variant="ghost" aria-label="Clear library search" title="Clear search" className="absolute right-0.5 top-1/2 size-5 -translate-y-1/2" onClick={() => { setQuery(""); searchInput.current?.focus() }}><X className="size-3" /></Button>}</div>
+          <div className="relative w-20 shrink-0 min-[1250px]:w-44"><Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" /><Input ref={searchInput} aria-label="Search mods" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search..." className="h-7 pl-7 pr-7 text-xs" />{query && <ClearButton label="Clear library search" title="Clear search" className="right-0.5 size-5" onClear={() => { setQuery(""); searchInput.current?.focus() }} />}</div>
           <select aria-label="Sort mods" title={librarySorts.find((option) => option.value === sort)?.label} value={sort} style={{ width: `${Math.max(64, (librarySorts.find((option) => option.value === sort)?.label.length ?? 0) * 6 + 32)}px` }} onChange={(event) => { const next = librarySort(event.target.value); setSort(next); localStorage.setItem("modmanager.library-sort", next) }} className="h-7 shrink-0 rounded-lg border border-input bg-card px-1 text-xs">{librarySorts.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
           <ClearableSelect aria-label="Filter mods" value={filter} defaultValue="all" clearLabel="Clear mod filter" onClear={() => setFilter("all")} onChange={(event) => setFilter(libraryFilters.find((option) => option.value === event.target.value)?.value ?? "all")} className={`h-7 shrink-0 px-1 ${filter === "all" ? "w-[72px]" : "w-[100px]"}`}>{libraryFilters.map((option) => <option key={option.value} value={option.value}>{option.value === "all" ? "All mods" : option.label}</option>)}</ClearableSelect>
-          <Button variant="outline" size="xs" className={`${toolbarButton} ml-auto`} title="Check all update sources" disabled={busy || !mods.some((mod) => mod.status !== "disabled" && (mod.repository || mod.sourceUrl || mod.loader || mod.id === "vise" || mod.source === "folder"))} onClick={() => void checkAll()} aria-label="Check All Updates">Check All</Button>
+          <Button variant="outline" size="xs" className={`${toolbarButton} ml-auto`} title="Check all update sources" disabled={busy || !mods.some((mod) => mod.repository || mod.sourceUrl || mod.loader || mod.id === "vise" || mod.source === "folder")} onClick={() => void checkAll()} aria-label="Check All Updates">Check All</Button>
           {(selectedOnly ? selectedUpdates.length > 0 : availableUpdates.length > 0) && <Button variant="outline" size="xs" className={toolbarButton} title={selectedOnly ? "Update selected mods" : "Update all mods"} aria-label={selectedOnly ? `Update Selected (${selectedUpdates.length})` : `Update All (${availableUpdates.length})`} disabled={busy} onClick={openUpdateAll}>{selectedOnly ? <>Update<span className="hidden min-[1250px]:inline"> ({selectedUpdates.length})</span></> : `Update All (${availableUpdates.length})`}</Button>}
           <Button variant="outline" size="xs" className={toolbarButton} title={selectedOnly ? "Deploy selected mods" : "Deploy all staged mods"} aria-label={selectedOnly ? `Deploy Selected (${selectedStaged.length})` : "Deploy All"} disabled={busy || !(selectedOnly ? selectedStaged.length : mods.some((mod) => mod.status === "staged"))} onClick={() => void openDeployAll()}>{selectedOnly ? <>Deploy<span className="hidden min-[1250px]:inline"> ({selectedStaged.length})</span></> : "Deploy All"}</Button>
           {((selectedOnly ? selectedDisabled.length > 0 : (enabledMods.length === 0 && mods.some((mod) => mod.status === "disabled"))) || enableProgress) && <Button variant="outline" size="xs" className={toolbarButton} title={selectedOnly ? "Enable selected mods" : "Enable all disabled mods"} aria-label={enableProgress ? `Enabling... ${enableProgress.done}/${enableProgress.total}` : selectedOnly ? `Enable Selected (${selectedDisabled.length})` : "Enable All"} disabled={busy} onClick={() => void enableAll()}>{enableProgress ? `Enabling ${enableProgress.done}/${enableProgress.total}` : selectedOnly ? <>Enable<span className="hidden min-[1250px]:inline"> ({selectedDisabled.length})</span></> : "Enable All"}</Button>}

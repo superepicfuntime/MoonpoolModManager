@@ -17,8 +17,8 @@ export function matchesLibraryFilter(mod: CatalogMod, filter: LibraryFilter, upd
   if (filter === "staged" || filter === "enabled" || filter === "disabled") return mod.status === filter
   if (filter === "updates") {
     const folder = folders[mod.id]
-    return mod.status !== "disabled" && (["newer", "manual"].includes(updates[mod.id]?.comparison ?? "") || Boolean(folder && !folder.error && (folder.changed.length || folder.added.length || folder.removed.length)))
+    return ["newer", "manual"].includes(updates[mod.id]?.comparison ?? "") || Boolean(folder && !folder.error && (folder.changed.length || folder.added.length || folder.removed.length))
   }
-  if (filter === "issues") return Boolean(conflicts[mod.id] || dependencies[mod.id]?.length || (mod.status === "enabled" && verification[mod.id]?.length) || (mod.status !== "disabled" && folders[mod.id]?.error))
+  if (filter === "issues") return Boolean(conflicts[mod.id] || dependencies[mod.id]?.length || (mod.status === "enabled" && verification[mod.id]?.length) || folders[mod.id]?.error)
   return false
 }

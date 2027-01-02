@@ -83,6 +83,10 @@ pub struct Release {
     pub prerelease: bool,
     #[serde(default)]
     pub repository: Option<String>,
+    #[serde(default)]
+    pub runners: Vec<String>,
+    #[serde(default)]
+    pub linux_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,6 +112,7 @@ struct ApiRelease {
     prerelease: bool,
     draft: Option<bool>,
     assets: Vec<ApiAsset>,
+    body: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -158,7 +163,21 @@ impl GithubClient {
         if release.prerelease || release.draft.unwrap_or(false) {
             return Ok(None);
         }
-        Ok(Some(self.release(release)?))
+        let release = self.release(release)?;
+        if release.linux_only {
+            match self.releases(repository, false) {
+                Ok(releases) => {
+                    return Ok(releases
+                        .into_iter()
+                        .find(|item| !item.linux_only)
+                        .or(Some(release)));
+                }
+                Err(error) => {
+                    log::warn!("could not look for a Windows release for {repository}: {error}")
+                }
+            }
+        }
+        Ok(Some(release))
     }
 
     pub fn releases(
@@ -182,6 +201,7 @@ impl GithubClient {
                 !release.draft.unwrap_or(false) && (include_prereleases || !release.prerelease)
             })
             .map(|release| self.release(release))
+            .filter(|release| !release.as_ref().is_ok_and(|release| release.linux_only))
             .collect()
     }
 
@@ -205,13 +225,14 @@ impl GithubClient {
                 ));
             }
             let supported = supported(&asset.name);
+            let linux = super::platform::linux_asset(&asset.name);
             assets.push(ReleaseAsset {
                 id: asset.id,
                 name: asset.name,
                 url: url.to_string(),
                 size: asset.size,
                 supported,
-                reason: None,
+                reason: linux.then(|| "Linux-only asset; Moonpool runs on Windows".into()),
             });
         }
         assets.sort_by(|a, b| {
@@ -219,6 +240,23 @@ impl GithubClient {
                 .cmp(&a.supported)
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
+        let linux_only = super::platform::linux_only(&release.name.clone().unwrap_or_default())
+            || super::platform::linux_only(release.body.as_deref().unwrap_or_default())
+            || (!assets.is_empty()
+                && assets
+                    .iter()
+                    .all(|asset| super::platform::linux_asset(&asset.name)));
+        if linux_only {
+            for asset in &mut assets {
+                asset.supported = false;
+                asset.reason = Some("Linux-only asset; Moonpool runs on Windows".into());
+            }
+        }
+        let runners = super::platform::runners(&format!(
+            "{}\n{}",
+            release.name.as_deref().unwrap_or_default(),
+            release.body.as_deref().unwrap_or_default()
+        ));
         Ok(Release {
             tag: release.tag_name,
             name: release.name.unwrap_or_default(),
@@ -226,6 +264,8 @@ impl GithubClient {
             assets,
             prerelease: release.prerelease,
             repository: None,
+            runners,
+            linux_only,
         })
     }
 
@@ -471,9 +511,6 @@ impl Catalog {
                 source
             }
         };
-        if mod_disabled(&connection, &mod_id)? {
-            return Ok(Vec::new());
-        }
         let version: String = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| row.get(0))?;
         let releases = if super::web_sources::website(&repository) {
             let web = super::web_sources::WebSources::new()?;
@@ -501,7 +538,8 @@ impl Catalog {
         Ok(releases
             .into_iter()
             .filter(|release| {
-                !release.tag.trim().is_empty()
+                !release.linux_only
+                    && !release.tag.trim().is_empty()
                     && matches!(compare(&version, &release.tag), "newer" | "manual")
             })
             .collect())
@@ -557,6 +595,7 @@ impl Catalog {
             connection.execute("DELETE FROM update_checks WHERE mod_id=?1", [&mod_id])?;
         }
         connection.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES ((SELECT id FROM active_profile), ?1, 'repository_linked', ?2)", params![mod_id, repository.as_deref().unwrap_or("Repository unlinked")])?;
+        super::staging_recovery::write_mod(&connection, &mod_id)?;
         Ok(repository)
     }
 
@@ -605,14 +644,6 @@ impl Catalog {
             connection.execute("DELETE FROM update_cache WHERE mod_id=?1", [&mod_id])?;
             Self::record_check(&connection, &mod_id, Some(message))?;
             return Err(CoreError::Github(message.into()));
-        }
-        if mod_disabled(&connection, &mod_id)? {
-            connection.execute("DELETE FROM update_cache WHERE mod_id=?1", [&mod_id])?;
-            return Ok(UpdateResult {
-                repository,
-                release: None,
-                comparison: "none".into(),
-            });
         }
         let version = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&mod_id], |row| row.get::<_, String>(0))?;
         let (repository, release) = match if super::web_sources::website(&repository) {
@@ -665,11 +696,15 @@ impl Catalog {
                 comparison: "none".into(),
             });
         }
-        let comparison = release
-            .as_ref()
-            .map(|release| compare(&version, &release.tag))
-            .unwrap_or("none")
-            .into();
+        let comparison = if release.as_ref().is_some_and(|release| release.linux_only) {
+            "none"
+        } else {
+            release
+                .as_ref()
+                .map(|release| compare(&version, &release.tag))
+                .unwrap_or("none")
+        }
+        .into();
         connection.execute("UPDATE mods SET last_checked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), latest_tag=?1 WHERE id=?2", params![release.as_ref().map(|release| &release.tag), mod_id])?;
         if let Some(release) = &release {
             connection.execute("INSERT INTO update_cache (mod_id, repository, release_json, comparison) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(mod_id) DO UPDATE SET repository=excluded.repository, release_json=excluded.release_json, comparison=excluded.comparison, checked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')", params![mod_id, repository, serde_json::to_string(release).map_err(github)?, comparison])?;
@@ -713,10 +748,10 @@ impl Catalog {
             {
                 continue;
             }
-            if mod_disabled(&connection, &id)? {
+            let release: Release = serde_json::from_str(&release).map_err(github)?;
+            if release.linux_only {
                 continue;
             }
-            let release: Release = serde_json::from_str(&release).map_err(github)?;
             let version = connection.query_row("SELECT v.version FROM mod_versions v LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 ORDER BY CASE WHEN d.status='disabled' THEN 2 ELSE 0 END, v.imported_at DESC, v.id DESC LIMIT 1", [&id], |row| row.get::<_, String>(0)).optional()?;
             if let Some(version) = version {
                 comparison = compare(&version, &release.tag).into();
@@ -947,19 +982,16 @@ fn related_extension_repository(name: &str, repository: &str) -> bool {
     super::paths::distinct_mod_extension(name, basename)
 }
 
-fn mod_disabled(connection: &Connection, mod_id: &str) -> Result<bool, CoreError> {
-    connection.query_row("SELECT EXISTS(SELECT 1 FROM mod_versions v JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 AND d.status='disabled' AND v.id=(SELECT id FROM mod_versions WHERE mod_id=?1 ORDER BY imported_at DESC,id DESC LIMIT 1)) AND NOT EXISTS(SELECT 1 FROM mod_versions v JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) WHERE v.mod_id=?1 AND d.status='enabled')", [mod_id], |row| row.get(0)).map_err(CoreError::from)
-}
-
 pub(super) fn supported(name: &str) -> bool {
-    matches!(
-        Path::new(name)
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("zip" | "vmod" | "7z" | "rar" | "asi" | "dll")
-    )
+    !super::platform::linux_asset(name)
+        && matches!(
+            Path::new(name)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("zip" | "vmod" | "7z" | "rar" | "asi" | "dll")
+        )
 }
 
 fn github_host(url: &Url) -> bool {
@@ -1135,6 +1167,35 @@ mod tests {
     }
 
     #[test]
+    fn linux_assets_are_hidden_and_latest_falls_back_to_a_windows_release() {
+        let mut server = mockito::Server::new();
+        let latest=server.mock("GET","/repos/owner/repo/releases/latest").with_status(200).with_header("content-type","application/json").with_body(r#"{"tag_name":"v2.0.0","name":"Linux-only build","html_url":"https://github.com/owner/repo/releases/tag/v2.0.0","prerelease":false,"assets":[{"id":1,"name":"mod.zip","browser_download_url":"https://github.com/owner/repo/releases/download/v2.0.0/mod.zip","size":10}]}"#).create();
+        let releases=server.mock("GET","/repos/owner/repo/releases?per_page=30").with_status(200).with_header("content-type","application/json").with_body(r#"[{"tag_name":"v2.0.0","name":"Linux-only build","html_url":"https://github.com/owner/repo/releases/tag/v2.0.0","prerelease":false,"assets":[]},{"tag_name":"v1.0.0","name":"Windows","body":"Tested on Tequila and LMB.","html_url":"https://github.com/owner/repo/releases/tag/v1.0.0","prerelease":false,"assets":[{"id":2,"name":"mod-linux.zip","browser_download_url":"https://github.com/owner/repo/releases/download/v1.0.0/mod-linux.zip","size":10},{"id":3,"name":"mod-win64.zip","browser_download_url":"https://github.com/owner/repo/releases/download/v1.0.0/mod-win64.zip","size":10}]}]"#).create();
+        let client = GithubClient::with_base(&format!("{}/", server.url()), None).unwrap();
+        let release = client.latest("owner/repo").unwrap().unwrap();
+        assert_eq!(release.tag, "v1.0.0");
+        assert_eq!(release.runners, ["Tequila", "LMB"]);
+        assert!(
+            !release
+                .assets
+                .iter()
+                .find(|asset| asset.name == "mod-linux.zip")
+                .unwrap()
+                .supported
+        );
+        assert!(
+            release
+                .assets
+                .iter()
+                .find(|asset| asset.name == "mod-win64.zip")
+                .unwrap()
+                .supported
+        );
+        latest.assert();
+        releases.assert();
+    }
+
+    #[test]
     fn handles_no_stable_release_and_rejects_external_asset_hosts() {
         let mut server = mockito::Server::new();
         let missing = server
@@ -1260,12 +1321,12 @@ mod tests {
     }
 
     #[test]
-    fn disabled_mods_do_not_keep_cached_or_manual_update_prompts() {
+    fn disabled_mods_check_and_cache_available_updates() {
         let root = tempfile::tempdir().unwrap();
         let catalog = Catalog::new(crate::core::catalog::catalog_path(root.path()));
         let connection = catalog.connect().unwrap();
         connection.execute("INSERT INTO mods (id,name,source_type,repository) VALUES ('sample','Sample','folder','owner/repo')", []).unwrap();
-        connection.execute("INSERT INTO mod_versions (id,mod_id,version,payload_path) VALUES (1,'sample','1','sample/1/payload')", []).unwrap();
+        connection.execute("INSERT INTO mod_versions (id,mod_id,version,payload_path) VALUES (1,'sample','1.0.0','sample/1.0.0/payload')", []).unwrap();
         connection
             .execute(
                 "INSERT INTO deployments (profile_id,version_id,status) VALUES (1,1,'disabled')",
@@ -1274,12 +1335,24 @@ mod tests {
             .unwrap();
         drop(connection);
         let mut server = mockito::Server::new();
-        let mock = server.mock("GET", "/repos/owner/repo/releases/latest").with_status(200).with_header("content-type", "application/json").with_body(r#"{"tag_name":"v2","html_url":"https://github.com/owner/repo/releases/tag/v2","prerelease":false,"assets":[]}"#).expect(0).create();
+        let mock = server.mock("GET", "/repos/owner/repo/releases/latest").with_status(200).with_header("content-type", "application/json").with_body(r#"{"tag_name":"v2.0.0","html_url":"https://github.com/owner/repo/releases/tag/v2.0.0","prerelease":false,"assets":[]}"#).expect(1).create();
+        let releases = server.mock("GET","/repos/owner/repo/releases?per_page=30").with_status(200).with_header("content-type","application/json").with_body(r#"[{"tag_name":"v2.0.0","html_url":"https://github.com/owner/repo/releases/tag/v2.0.0","prerelease":false,"assets":[]}]"#).expect(1).create();
         let client = GithubClient::with_base(&format!("{}/", server.url()), None).unwrap();
         let result = catalog.check_mod_updates("sample".into(), &client).unwrap();
-        assert_eq!(result.comparison, "none");
-        assert!(catalog.cached_updates().unwrap().is_empty());
+        assert_eq!(result.comparison, "newer");
+        assert_eq!(
+            catalog.cached_updates().unwrap()["sample"].comparison,
+            "newer"
+        );
+        assert_eq!(
+            catalog
+                .mod_releases("sample".into(), false, &client)
+                .unwrap()[0]
+                .tag,
+            "v2.0.0"
+        );
         mock.assert();
+        releases.assert();
     }
 
     #[test]
@@ -1296,6 +1369,8 @@ mod tests {
             assets: vec![],
             prerelease: false,
             repository: None,
+            runners: Vec::new(),
+            linux_only: false,
         };
         connection.execute("INSERT INTO update_cache (mod_id,repository,release_json,comparison) VALUES ('sample','letilav0/VISE',?1,'newer')", [serde_json::to_string(&release).unwrap()]).unwrap();
         drop(connection);

@@ -17,7 +17,7 @@ export function librarySort(value: string | null): LibrarySort {
 
 function updateRank(mod: CatalogMod, updates: Record<string, UpdateResult>): number {
   const comparison = updates[mod.id]?.comparison
-  if (mod.status !== "disabled" && (comparison === "newer" || comparison === "manual")) return 0
+  if (comparison === "newer" || comparison === "manual") return 0
   if (comparison === "same" || comparison === "older") return 1
   return mod.repository ? 2 : 3
 }

@@ -15,7 +15,9 @@ source or category, sort by popularity, date, or installed update status when
 available, and use the page controls to see more results.
 
 Discovery loads default results on your first visit each session. Search with
-an empty query to reload them, or select a source to narrow them. Curated Git
+an empty query to reload them, or select a source to narrow them. Clear buttons
+reset searches and filters and return focus so you can continue typing or choosing.
+Curated Git
 results are manually selected public repositories and use repository previews.
 Repositories that return not found or gone are hidden automatically; temporary
 network or GitHub errors do not hide results. They are not endorsements or affiliations.
@@ -41,8 +43,13 @@ Supporting a website or checking a release does not mean Moonpool has vetted it.
 - Imports are limited to 2 GB uncompressed and 10,000 entries. Links, path
   traversal, encrypted archives, and multipart RAR files are rejected.
 - Known folders such as `plugins/` and `scripts/` are mapped automatically.
+  Generic `.dll` suggestions use `mods/`; `.asi` suggestions use `plugins/`.
+  Explicit folder layouts and manifest destinations are preserved.
   Files under `addon-packs/` or `mods/addon-packs/` default to
   `mods/addon-packs/`, including when the archive wraps that folder.
+  A root `.asi`, `.luau`, or `.lua` also identifies companion files: sibling
+  paths retain their layout under `plugins/` or `scripts/`, so
+  `helpme/answer.opus` maps to `scripts/helpme/answer.opus` beside `helpme.luau`.
   ASI plugins packaged under `mods/` and their accompanying assets default to
   `plugins/` instead; packages that also contain DLLs keep their original layout.
   Documentation and other non-runtime files are excluded unless you choose a
@@ -55,8 +62,16 @@ Supporting a website or checking a release does not mean Moonpool has vetted it.
 - Staged versions are read-only and never change. Updates reuse your earlier
   destinations and exclusions. If a staged file is changed outside Moonpool,
   **Review / reset staging** can restore it only from a matching known-good copy.
+- Existing staging folders are automatically imported when you select the
+  staging folder or refresh Library. Moonpool keeps a `moonpool.json` record
+  beside each version's payload to preserve its identity, sources, dependencies,
+  exclusions, and file decisions. Older versions without a record are inferred
+  from their payload and metadata; missing external folder sources are left blank.
+  Recovered versions are staged, not deployed.
 - **Add Mod** and **Edit Mod** warn when another mod uses the ID, ignoring
   case. A case-only change to the mod you are editing is allowed.
+- Renaming an enabled hard-linked mod changes its ID without moving open staged
+  files. The existing staging folder remains usable for future versions.
 - Archive filenames can infer an identity and version from either dotted or
   hyphenated versions: `Adrenaline-Plus-0-1-2.zip` becomes `Adrenaline Plus`,
   ID `adrenaline-plus`, version `0.1.2`. Metadata takes precedence.
@@ -75,10 +90,14 @@ Supporting a website or checking a release does not mean Moonpool has vetted it.
   LibertyCity, Moonpool infers a version from the filename when possible;
   otherwise enter it during import review. Unsupported checks stay marked in
   Library without generating repeated errors. GTA6Modding is update-check only.
+- Linux-only releases and assets are filtered from automatic selection.
+  Runner compatibility is informational: Moonpool shows when a source explicitly
+  lists your runner, but does not block mods when compatibility is unknown.
 - **Check All** in Library checks all eligible mod sources and folders, plus
-  Moonpool updates. When mods are selected, it checks the selection. The
+  Moonpool updates, including disabled mods. When mods are selected, it checks the selection. The
   Dashboard's **Check** also checks supported manual mod websites and VISE;
-  checks run concurrently.
+  checks run concurrently. Updates for disabled mods are shown and can be staged
+  without enabling or deploying them.
 - Repository downloads are deleted once staged, because the version keeps its
   own copy of the archive. Abandoned downloads and import reviews are removed at
   startup after seven days.
@@ -95,9 +114,10 @@ Supporting a website or checking a release does not mean Moonpool has vetted it.
 ### Mod metadata
 
 Use `vmod.json` at the archive root for a standard mod. `mod.json` is also
-recognized. `mods.json` is supported for script-only mods; it is not a
-universal or preferred format. Keep only one metadata file at the same
-directory level.
+recognized. `mods.json` is accepted for scripts, native files, and mixed
+packages; explicit VISE package schemas are recognized even in `mods.json`.
+If metadata is malformed, ambiguous, or uses an unexpected format, Moonpool
+warns and continues with safe inferred values and manual review.
 
 ```json
 {
@@ -114,9 +134,9 @@ dependency IDs or objects such as `{"id":"example-base","range":">=1.0.0"}`.
 For VISE packages, use `vise.mod.json` instead: Moonpool maps its files to
 `packages/<id>/` and automatically marks VISE as a dependency when no explicit
 VISE dependency is present.
-Script-only `mods.json` can describe a single mod or a `mods` list. Entries
-are matched to script filenames or explicit IDs; a package with several
-matching entries asks you to choose the intended entry instead of guessing.
+`mods.json` can describe a single mod or a `mods` list. Entries are matched to
+runtime filenames or explicit IDs; if several entries match, Moonpool warns
+and leaves the identity for review instead of guessing.
 
 ## Deploying
 
@@ -149,8 +169,11 @@ matching entries asks you to choose the intended entry instead of guessing.
   lets you choose staged mods and resolve conflicts individually.
 - **Versions** deploys or removes a staged version. **Disable** removes a
   mod's files but keeps its staged versions; it can also disable a staged mod
-  that has never been deployed. **Enable** puts them back, and asks only if a
-  file conflicts.
+  that has never been deployed. Managed files already missing from the game
+  are not recreated if a disable operation needs to roll back. If a backup is
+  missing, Moonpool first looks for an identical copy in staging. If none exists,
+  it reports the affected destination before changing any game files. **Enable**
+  puts them back, and asks only if a file conflicts.
 - **Clean up old versions** removes eligible staged versions in one operation
   and reports any it could not remove. It keeps the latest version and versions
   selected or enabled in any profile, along with versions that still own game

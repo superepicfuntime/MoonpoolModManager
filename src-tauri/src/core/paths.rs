@@ -189,6 +189,38 @@ pub fn key(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/").to_lowercase()
 }
 
+pub(super) fn staged_root(staging: &Path, payload: &str) -> Result<Option<PathBuf>, CoreError> {
+    let relative = relative(payload)?;
+    if relative.file_name().and_then(|name| name.to_str()) != Some("payload") {
+        return Ok(None);
+    }
+    let Some(parent) = relative.parent().and_then(Path::parent) else {
+        return Ok(None);
+    };
+    Ok((!parent.as_os_str().is_empty()).then(|| staging.join(parent)))
+}
+
+pub(super) fn mod_root(
+    connection: &rusqlite::Connection,
+    staging: &Path,
+    id: &str,
+) -> Result<PathBuf, CoreError> {
+    use rusqlite::OptionalExtension;
+    let payload: Option<String> = connection
+        .query_row(
+            "SELECT payload_path FROM mod_versions WHERE mod_id=?1 ORDER BY id LIMIT 1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(payload
+        .as_deref()
+        .map(|payload| staged_root(staging, payload))
+        .transpose()?
+        .flatten()
+        .unwrap_or_else(|| staging.join(id)))
+}
+
 pub fn known_destination(path: &str) -> Option<String> {
     let parts: Vec<_> = path.split('/').collect();
     if let Some(destination) = addon_pack_destination(path) {
@@ -236,6 +268,72 @@ pub fn known_destination(path: &str) -> Option<String> {
         }
     }
     None
+}
+
+pub(super) struct CompanionRoot {
+    base: String,
+    folder: &'static str,
+}
+
+pub(super) fn companion_root(paths: &[&str]) -> Option<CompanionRoot> {
+    let mut found = Vec::new();
+    for path in paths {
+        let parts = path.split('/').collect::<Vec<_>>();
+        let (base, name) = match parts.as_slice() {
+            [name] => (String::new(), *name),
+            [wrapper, name]
+                if ![
+                    "docs", "examples", "optional", "source", "src", "build", "dist", ".git",
+                    ".github", "__macosx", "plugins", "scripts", "mods", "packages", "profiles",
+                ]
+                .iter()
+                .any(|part| wrapper.eq_ignore_ascii_case(part)) =>
+            {
+                (wrapper.to_string(), *name)
+            }
+            _ => continue,
+        };
+        let extension = Path::new(name)
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let folder = match extension.as_str() {
+            "asi" => "plugins",
+            "luau" | "lua" => "scripts",
+            _ => continue,
+        };
+        if !found
+            .iter()
+            .any(|(old_base, old_folder)| old_base == &base && old_folder == &folder)
+        {
+            found.push((base, folder));
+        }
+    }
+    if found.len() != 1 {
+        return None;
+    }
+    let (base, folder) = found.pop()?;
+    Some(CompanionRoot { base, folder })
+}
+
+pub(super) fn companion_destination(path: &str, root: &CompanionRoot) -> Option<String> {
+    if Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("dll"))
+    {
+        return None;
+    }
+    let relative = if root.base.is_empty() {
+        path
+    } else {
+        path.strip_prefix(&format!("{}/", root.base))?
+    };
+    if relative.is_empty() {
+        return None;
+    }
+    Some(format!("{}/{relative}", root.folder))
 }
 
 fn addon_pack_destination(path: &str) -> Option<String> {
@@ -427,6 +525,7 @@ mod tests {
             assert_eq!(known_destination(path).as_deref(), Some(expected));
             assert_eq!(addon_pack_destination(path).as_deref(), Some(expected));
         }
+
         assert_eq!(addon_pack_destination("addon-packs-other/data.bin"), None);
         assert_eq!(
             addon_pack_destination("wrapper/other/addon-packs/data.bin"),
@@ -437,6 +536,17 @@ mod tests {
             asi_mod_destination("mods/Example.asi").as_deref(),
             Some("plugins/Example.asi")
         );
+    }
+
+    #[test]
+    fn companion_roots_require_an_unambiguous_runtime_anchor() {
+        let anchor = companion_root(&["helpme.luau", "helpme/answer.opus"]).unwrap();
+        assert_eq!(
+            companion_destination("helpme/answer.opus", &anchor).as_deref(),
+            Some("scripts/helpme/answer.opus")
+        );
+        assert!(companion_root(&["helpme.luau", "other.asi", "assets/data.bin"]).is_none());
+        assert!(companion_root(&["docs/example.luau", "assets/data.bin"]).is_none());
     }
 
     #[test]

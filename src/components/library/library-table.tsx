@@ -61,9 +61,9 @@ function LibraryRow({ mod, busy, updates, updateChecks, folderChanges, verificat
   const issues = enabled ? verification[mod.id] : undefined
   const filesDiffer = Boolean(issues?.length)
   const dependencies = dependencyIssues[mod.id] ?? []
-  const folder = disabled ? undefined : folderChanges[mod.id]
+  const folder = folderChanges[mod.id]
   const folderChanged = folderHasChanges(folder, mod.version)
-  const update = disabled ? undefined : updates[mod.id]
+  const update = updates[mod.id]
   const updateAvailable = update?.comparison === "newer" || update?.comparison === "manual"
   const hasUpdate = updateAvailable || folderChanged
   const check = mod.repository || mod.sourceUrl || mod.loader || mod.id === "vise" ? updateChecks[mod.id] : undefined

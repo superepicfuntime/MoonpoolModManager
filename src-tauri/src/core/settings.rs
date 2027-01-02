@@ -116,6 +116,7 @@ impl Catalog {
             [],
         )?;
         transaction.commit()?;
+        super::staging_recovery::sync(&mut connection)?;
         Ok(settings)
     }
 }

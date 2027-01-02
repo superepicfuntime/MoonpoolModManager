@@ -244,6 +244,7 @@ impl Catalog {
                 [format!("mod_primary_config:{mod_id}")],
             )?;
         }
+        super::staging_recovery::write_mod(&connection, &mod_id)?;
         Ok(())
     }
 
@@ -267,6 +268,7 @@ impl Catalog {
                 [format!("mod_auto_merge:{mod_id}")],
             )?;
         }
+        super::staging_recovery::write_mod(&connection, &mod_id)?;
         Ok(())
     }
 

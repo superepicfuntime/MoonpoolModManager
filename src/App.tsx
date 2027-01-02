@@ -258,7 +258,7 @@ function App() {
       setLoaderId(loader?.id ?? "vise")
       setPendingDeployments(mods.filter((mod) => mod.status === "staged").length)
       void refreshProfiles()
-      const linked = mods.filter((mod) => (mod.repository || mod.sourceUrl || mod.loader || mod.id === "vise") && mod.status !== "disabled")
+      const linked = mods.filter((mod) => mod.repository || mod.sourceUrl || mod.loader || mod.id === "vise")
       const result: Record<string, UpdateResult> = {}
       await Promise.allSettled(linked.map(async (mod) => {
         checkedMods.current.set(mod.id, `${mod.repository ?? mod.sourceUrl ?? "vise"}@${mod.version}`)
@@ -272,7 +272,7 @@ function App() {
           else if (!release) result[loader.id] = { repository: "letilav0/VISE", release: null, comparison: "none" }
         } catch (error) { setUpdateError(errorMessage(error)) }
       }
-      setUpdates((current) => { const next = { ...current }; for (const mod of mods.filter((mod) => mod.status === "disabled")) delete next[mod.id]; return { ...next, ...result } })
+      setUpdates((current) => ({ ...current, ...result }))
     } catch (error) { setUpdateError(errorMessage(error)) } finally { setCheckingUpdates(false); void refreshUpdateChecks() }
   }, [refreshFolders, refreshUpdateChecks])
 
@@ -293,8 +293,8 @@ function App() {
       void refreshFolders()
       setLoaderId(mods.find((mod) => mod.loader || mod.id === "vise")?.id ?? "vise")
       setPendingDeployments(mods.filter((mod) => mod.status === "staged").length)
-      // Newly linked, enabled, or switched mods have no result for their current state.
-      for (const mod of mods.filter((mod) => (mod.repository || mod.sourceUrl) && mod.status !== "disabled")) {
+      // Newly linked or switched mods have no result for their current state.
+      for (const mod of mods.filter((mod) => mod.repository || mod.sourceUrl)) {
         const state = `${mod.repository ?? mod.sourceUrl}@${mod.version}`
         if (!startupChecked.current || checkedMods.current.get(mod.id) === state) continue
         checkedMods.current.set(mod.id, state)

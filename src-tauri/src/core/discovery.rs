@@ -25,6 +25,10 @@ pub struct DiscoveryMod {
     pub installed_id: Option<String>,
     pub installed_version: Option<String>,
     pub installed_status: Option<String>,
+    #[serde(default)]
+    pub runners: Vec<String>,
+    #[serde(default)]
+    pub linux_only: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -98,6 +102,9 @@ pub fn discover(query: &str, page: usize, source: &str) -> Result<DiscoveryResul
     result.has_more |= more;
     result.mods.extend(curated);
     merge(&mut result.mods);
+    result.mods.retain(|item| {
+        !item.linux_only && !super::platform::linux_only(&format!("{} {}", item.name, item.summary))
+    });
     if result.mods.is_empty() {
         result.has_more = false;
     }
@@ -166,7 +173,7 @@ fn repository_status(repo: &str, status: reqwest::StatusCode) -> bool {
     }
 }
 
-fn enrich_repositories(client: &Client, mods: &mut [DiscoveryMod]) {
+fn enrich_repositories(client: &Client, mods: &mut Vec<DiscoveryMod>) {
     let mut candidates = mods
         .iter_mut()
         .filter(|item| {
@@ -188,7 +195,11 @@ fn enrich_repositories(client: &Client, mods: &mut [DiscoveryMod]) {
                 ));
             }
             for (item, job) in jobs {
-                if let Ok(Ok((summary, thumbnail))) = job.join() {
+                if let Ok(Ok((summary, thumbnail, runners, linux_only))) = job.join() {
+                    item.runners = super::platform::merge_runners(&item.runners, &runners);
+                    if item.sources.len() == 1 {
+                        item.linux_only |= linux_only;
+                    }
                     if (item.source == "Git repositories" || item.summary.len() < 80)
                         && let Some(summary) = summary
                     {
@@ -206,12 +217,12 @@ fn enrich_repositories(client: &Client, mods: &mut [DiscoveryMod]) {
             }
         });
     }
+    mods.retain(|item| !item.linux_only);
 }
 
-fn repository_details(
-    client: &Client,
-    repo: &str,
-) -> Result<(Option<String>, Option<String>), CoreError> {
+type RepositoryDetails = (Option<String>, Option<String>, Vec<String>, bool);
+
+fn repository_details(client: &Client, repo: &str) -> Result<RepositoryDetails, CoreError> {
     let url = format!("https://raw.githubusercontent.com/{repo}/HEAD/README.md");
     let response = client
         .get(&url)
@@ -219,7 +230,7 @@ fn repository_details(
         .send()
         .map_err(error)?;
     if !response.status().is_success() {
-        return Ok((None, None));
+        return Ok((None, None, Vec::new(), false));
     }
     let mut content = String::new();
     use std::io::Read;
@@ -227,7 +238,13 @@ fn repository_details(
         .take(256 * 1024)
         .read_to_string(&mut content)
         .map_err(error)?;
-    Ok(readme_details(&content, repo))
+    let (summary, thumbnail) = readme_details(&content, repo);
+    Ok((
+        summary,
+        thumbnail,
+        super::platform::runners(&content),
+        super::platform::linux_only(&content),
+    ))
 }
 
 fn readme_details(content: &str, repo: &str) -> (Option<String>, Option<String>) {
@@ -752,6 +769,8 @@ fn repositories(query: &str) -> Vec<DiscoveryMod> {
             installed_id: None,
             installed_version: None,
             installed_status: None,
+            runners: super::platform::runners(&format!("{name} {summary}")),
+            linux_only: super::platform::linux_only(&format!("{name} {summary}")),
         }
     })
     .collect()
@@ -776,6 +795,8 @@ fn merge(mods: &mut Vec<DiscoveryMod>) {
                 || normalized_name(&item.name) == normalized_name(&existing.name)
         });
         if let Some(existing) = existing {
+            existing.runners = super::platform::merge_runners(&existing.runners, &item.runners);
+            existing.linux_only |= item.linux_only;
             for (source, url) in item.sources.iter().zip(item.urls.iter()) {
                 if !existing.sources.contains(source) {
                     existing.sources.push(source.clone());
@@ -962,6 +983,8 @@ fn gta6mods_fr(client: &Client, query: &str) -> Result<Vec<DiscoveryMod>, CoreEr
             installed_id: None,
             installed_version: None,
             installed_status: None,
+            runners: Vec::new(),
+            linux_only: false,
         });
     }
     if found.is_empty() && html.contains("Just a moment") {
@@ -978,6 +1001,11 @@ fn gta6mods_fr(client: &Client, query: &str) -> Result<Vec<DiscoveryMod>, CoreEr
             for (item, job) in jobs {
                 if let Ok(Ok((summary, thumbnail))) = job.join() {
                     if !summary.is_empty() {
+                        item.runners = super::platform::merge_runners(
+                            &item.runners,
+                            &super::platform::runners(&summary),
+                        );
+                        item.linux_only |= super::platform::linux_only(&summary);
                         item.summary = summary;
                     }
                     if item.thumbnail.is_none() {
@@ -1216,6 +1244,16 @@ fn vise(client: &Client, query: &str, page: usize) -> Result<(Vec<DiscoveryMod>,
                     installed_id: None,
                     installed_version: None,
                     installed_status: None,
+                    runners: super::platform::runners(&format!(
+                        "{} {}",
+                        name,
+                        field(item, "summary").unwrap_or_default()
+                    )),
+                    linux_only: super::platform::linux_only(&format!(
+                        "{} {}",
+                        name,
+                        field(item, "summary").unwrap_or_default()
+                    )),
                 })
             })
             .collect(),
@@ -1285,6 +1323,16 @@ fn gta6mods(
                     installed_id: None,
                     installed_version: None,
                     installed_status: None,
+                    runners: super::platform::runners(&format!(
+                        "{} {}",
+                        name,
+                        field(item, "description").unwrap_or_default()
+                    )),
+                    linux_only: super::platform::linux_only(&format!(
+                        "{} {}",
+                        name,
+                        field(item, "description").unwrap_or_default()
+                    )),
                 })
             })
             .collect(),
@@ -1360,6 +1408,16 @@ fn sixmods_items(data: Value) -> Result<(Vec<DiscoveryMod>, bool), CoreError> {
                     installed_id: None,
                     installed_version: None,
                     installed_status: None,
+                    runners: super::platform::runners(&format!(
+                        "{} {}",
+                        title,
+                        field(item, "summary").unwrap_or_default()
+                    )),
+                    linux_only: super::platform::linux_only(&format!(
+                        "{} {}",
+                        title,
+                        field(item, "summary").unwrap_or_default()
+                    )),
                 })
             })
             .collect(),
@@ -1429,6 +1487,8 @@ mod tests {
             installed_id: None,
             installed_version: None,
             installed_status: None,
+            runners: Vec::new(),
+            linux_only: false,
         });
         merge(&mut mods);
         assert_eq!(mods.len(), 1);
@@ -1494,6 +1554,8 @@ mod tests {
             installed_id: None,
             installed_version: None,
             installed_status: None,
+            runners: Vec::new(),
+            linux_only: false,
         };
         let extension = DiscoveryMod {
             id: "extension".into(),
@@ -1543,6 +1605,19 @@ mod tests {
             image.as_deref(),
             Some("https://raw.githubusercontent.com/owner/repo/HEAD/assets/preview.png")
         );
+    }
+
+    #[test]
+    fn merged_discovery_preserves_runner_evidence() {
+        let mut first = repositories("diamond");
+        first[0].runners = vec!["Tequila".into()];
+        let mut second = first[0].clone();
+        second.id = "website:diamond".into();
+        second.source = "VISE".into();
+        second.runners = vec!["LMB".into()];
+        first.push(second);
+        merge(&mut first);
+        assert_eq!(first[0].runners, ["Tequila", "LMB"]);
     }
 
     #[test]

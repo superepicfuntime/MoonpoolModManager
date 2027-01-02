@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { librarySort, sortLibraryMods } from "../../../src/lib/library-sort.ts"
+import { matchesLibraryFilter } from "../../../src/lib/library-filters.ts"
 
 const mod = (id, name, addedAt, repository = null) => ({ id, name, addedAt, repository, source: "archive" })
 const source = (mod) => mod.repository ?? "Archive"
@@ -40,4 +41,8 @@ test("date and source sorting are explicit, and update status groups checked mod
   assert.deepEqual(sortLibraryMods(mods, "date-oldest", updates, source).map((mod) => mod.id), ["c", "b", "a"])
   assert.deepEqual(sortLibraryMods(mods, "source", updates, source).map((mod) => mod.id), ["a", "c", "b"])
   assert.deepEqual(sortLibraryMods(mods, "updates", { ...updates, a: { comparison: "same" } }, source).map((mod) => mod.id), ["b", "a", "c"])
+  const disabled={...mod("off","Off"),status:"disabled"}
+  assert.deepEqual(sortLibraryMods([disabled,mods[2]],"updates",{off:{comparison:"newer"}},source).map((mod)=>mod.id),["off","c"])
+  assert.equal(matchesLibraryFilter(disabled,"updates",{off:{comparison:"newer"}},{},{},{},{}),true)
+  assert.equal(matchesLibraryFilter(disabled,"updates",{},{off:{changed:["file"],added:[],removed:[]}}, {},{},{}),true)
 })

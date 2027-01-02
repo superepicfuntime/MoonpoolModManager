@@ -49,12 +49,16 @@ impl Catalog {
             .ok_or_else(|| error("this mod version has not been staged"))?;
         let relative = paths::relative(&payload)?;
         if !relative.ends_with("payload")
-            || relative.parent() != Some(Path::new(mod_id).join(version).as_path())
+            || relative
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                != Some(version)
         {
             return Err(error("the staged folder is outside the mod version"));
         }
         let staging = Path::new(&staging);
-        directory(&staging.join(mod_id))?;
+        directory(&paths::mod_root(&connection, staging, mod_id)?)?;
         directory(
             &staging.join(
                 relative

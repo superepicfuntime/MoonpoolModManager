@@ -337,19 +337,35 @@ impl Catalog {
             }
         }
         for (_, version, path) in &versions {
-            if old != id && path != &format!("{old}/{version}/payload") {
+            let relative = paths::relative(path)?;
+            if old != id
+                && (relative.file_name().and_then(|name| name.to_str()) != Some("payload")
+                    || relative
+                        .parent()
+                        .and_then(Path::file_name)
+                        .and_then(|name| name.to_str())
+                        != Some(version.as_str()))
+            {
                 return Err(invalid(format!(
                     "cannot rename mod {old}: unexpected staging path {path}"
                 )));
             }
         }
-        let move_paths = if old != id {
-            staging
-                .as_deref()
-                .map(|staging| rename_paths(Path::new(staging), &old, &id, !versions.is_empty()))
-                .transpose()?
-                .flatten()
+        let hardlinked: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id WHERE v.mod_id=?1 AND o.deployment_mode='hard_link')",[&old],|row|row.get(0))?;
+        let move_paths = if old != id && !hardlinked {
+            if let Some(staging) = staging.as_deref() {
+                let staging = Path::new(staging);
+                let source = paths::mod_root(&transaction, staging, &old)?;
+                rename_paths(staging, &source, &old, &id, !versions.is_empty())?
+            } else {
+                None
+            }
         } else {
+            if old != id && hardlinked {
+                log::warn!(
+                    "keeping the existing staging folder for {old} while renaming its ID; deployed hard links may be open"
+                );
+            }
             None
         };
         let result = (|| {
@@ -360,6 +376,9 @@ impl Catalog {
                     params![id, old],
                 )?;
                 for (version_id, version, _) in &versions {
+                    if move_paths.is_none() {
+                        continue;
+                    }
                     transaction.execute(
                         "UPDATE mod_versions SET payload_path=?1 WHERE id=?2",
                         params![format!("{id}/{version}/payload"), version_id],
@@ -427,7 +446,9 @@ impl Catalog {
                     "UPDATE update_cache SET mod_id=?1 WHERE mod_id=?2 COLLATE NOCASE",
                     params![id, old],
                 )?;
-                update_journals(&transaction, &old, &id)?;
+                if move_paths.is_some() {
+                    update_journals(&transaction, &old, &id)?;
+                }
             }
             transaction.execute("UPDATE mods SET name=?1 WHERE id=?2", params![name, id])?;
             if let Some(EditChanges {
@@ -524,6 +545,11 @@ impl Catalog {
             if old != id || previous_name != name {
                 transaction.execute("INSERT INTO history (profile_id,mod_id,action,detail) VALUES ((SELECT id FROM active_profile),?1,'mod_edited',?2)", params![id, if old != id { format!("Renamed {previous_name} ({old}) to {name} ({id})") } else { format!("Renamed {previous_name} to {name}") }])?;
             }
+            if let Some(staging) = &staging
+                && Path::new(staging).is_dir()
+            {
+                super::staging_recovery::write_mod(&transaction, &id)?;
+            }
             transaction.commit()?;
             Ok::<_, CoreError>(())
         })();
@@ -584,6 +610,7 @@ fn exists(path: &Path) -> Result<bool, CoreError> {
 
 fn rename_paths(
     staging: &Path,
+    source: &Path,
     old: &str,
     new: &str,
     versions: bool,
@@ -593,9 +620,8 @@ fn rename_paths(
             "the selected staging folder is no longer available",
         ));
     }
-    let source = staging.join(old);
     let target = staging.join(new);
-    if !exists(&source)? {
+    if !exists(source)? {
         if versions {
             return Err(invalid(format!("the staging folder for {old} is missing")));
         }
@@ -604,8 +630,8 @@ fn rename_paths(
         }
         return Ok(None);
     }
-    if !fs::symlink_metadata(&source)?.is_dir()
-        || fs::symlink_metadata(&source)?.file_type().is_symlink()
+    if !fs::symlink_metadata(source)?.is_dir()
+        || fs::symlink_metadata(source)?.file_type().is_symlink()
     {
         return Err(invalid("the current mod folder is not a regular directory"));
     }
@@ -627,16 +653,26 @@ fn rename_paths(
             .join(".modmanager")
             .join(format!("rename-{}", Uuid::new_v4()));
         super::import::managed_dir(staging, &[".modmanager"])?;
-        fs::rename(&source, &temporary)?;
+        if let Err(error) = rename_directory(source, &temporary) {
+            if rename_locked(&error) {
+                log::warn!("keeping staging folder {}: {error}", source.display());
+                return Ok(None);
+            }
+            return Err(error.into());
+        }
         if let Err(error) = fs::rename(&temporary, &target) {
-            if let Err(restore) = fs::rename(&temporary, &source) {
+            if let Err(restore) = fs::rename(&temporary, source) {
                 return Err(invalid(format!(
                     "{error}; could not restore staging: {restore}"
                 )));
             }
+            if rename_locked(&error) {
+                log::warn!("keeping staging folder {}: {error}", source.display());
+                return Ok(None);
+            }
             return Err(error.into());
         }
-        return Ok(Some((source, target, Some(temporary))));
+        return Ok(Some((source.to_path_buf(), target, Some(temporary))));
     }
     if let Some(entry) = fs::read_dir(staging)?.filter_map(Result::ok).find(|entry| {
         entry
@@ -649,8 +685,23 @@ fn rename_paths(
             entry.path().display()
         )));
     }
-    fs::rename(&source, &target)?;
-    Ok(Some((source, target, None)))
+    if let Err(error) = rename_directory(source, &target) {
+        if rename_locked(&error) {
+            log::warn!("keeping staging folder {}: {error}", source.display());
+            return Ok(None);
+        }
+        return Err(error.into());
+    }
+    Ok(Some((source.to_path_buf(), target, None)))
+}
+
+fn rename_locked(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::PermissionDenied
+        || cfg!(windows) && error.raw_os_error() == Some(32)
+}
+
+fn rename_directory(source: &Path, target: &Path) -> std::io::Result<()> {
+    fs::rename(source, target)
 }
 
 fn restore_paths(source: &Path, target: &Path, temporary: Option<&Path>) -> Result<(), CoreError> {
@@ -820,6 +871,44 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|item| item.id == "new" && item.loader)
+        );
+    }
+
+    #[test]
+    fn renames_hardlinked_mod_without_moving_open_staging_and_keeps_paths_usable() {
+        let (_root, catalog, staging) = setup();
+        seed(&catalog, &staging);
+        let connection = catalog.connect().unwrap();
+        connection.execute("INSERT INTO version_files (id,version_id,relative_path,destination,sha256,size_bytes) VALUES (1,1,'file','plugins/file.asi',?1,1)",[format!("{:0<64}","a")]).unwrap();
+        connection.execute("INSERT INTO file_ownership (profile_id,version_file_id,destination,staged_sha256,deployment_mode) VALUES (1,1,'plugins/file.asi',?1,'hard_link')",[format!("{:0<64}","a")]).unwrap();
+        drop(connection);
+        catalog
+            .edit_mod("old".into(), "new".into(), "New".into())
+            .unwrap();
+        assert!(staging.join("old/1/payload/file").is_file());
+        assert!(!staging.join("new").exists());
+        assert_eq!(
+            catalog.mod_folder("new", "1", false).unwrap(),
+            dunce::canonicalize(staging.join("old/1/payload")).unwrap()
+        );
+        assert_eq!(catalog.list_mods().unwrap().len(), 2);
+        let connection = catalog.connect().unwrap();
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT payload_path FROM mod_versions WHERE id=1",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+            "old/1/payload"
+        );
+        assert!(
+            connection
+                .query_row("SELECT plan FROM operation_journal", [], |row| row
+                    .get::<_, String>(0))
+                .unwrap()
+                .contains("old/1/payload/file")
         );
     }
 

@@ -29,6 +29,7 @@ struct ViseMod {
     latest_file_name: Option<String>,
     latest_file_size: Option<u64>,
     latest_sha256: Option<String>,
+    description: Option<String>,
 }
 impl WebSources {
     pub fn new() -> Result<Self, CoreError> {
@@ -435,6 +436,8 @@ fn parse_page(url: &Url, html: &str) -> Result<Release, CoreError> {
         assets: Vec::new(),
         prerelease: false,
         repository: None,
+        runners: super::platform::runners(&text(html)),
+        linux_only: super::platform::linux_only(&text(html)),
     };
     if host.contains("gta6-mods.fr") {
         let pattern = Regex::new(r#"(?is)<a[^>]+href="([^"]*/telechargement/\d+/[^"]*)"[^>]*>"#)
@@ -544,6 +547,16 @@ fn sixmods_page(url: &Url, data: Value) -> Result<Release, CoreError> {
         assets,
         prerelease: false,
         repository: sixmods_git(&data),
+        runners: super::platform::runners(&format!(
+            "{} {}",
+            field(&data, "title").unwrap_or_default(),
+            field(&data, "description").unwrap_or_default()
+        )),
+        linux_only: super::platform::linux_only(&format!(
+            "{} {}",
+            field(&data, "title").unwrap_or_default(),
+            field(&data, "description").unwrap_or_default()
+        )),
     })
 }
 
@@ -573,6 +586,16 @@ fn gta6mods_page(url: &Url, data: Value) -> Result<Release, CoreError> {
         assets,
         prerelease: false,
         repository: gta6mods_git(&data),
+        runners: super::platform::runners(&format!(
+            "{} {}",
+            field(&data, "name").unwrap_or_default(),
+            field(&data, "description").unwrap_or_default()
+        )),
+        linux_only: super::platform::linux_only(&format!(
+            "{} {}",
+            field(&data, "name").unwrap_or_default(),
+            field(&data, "description").unwrap_or_default()
+        )),
     })
 }
 
@@ -768,6 +791,16 @@ fn liberty_filename_version(filename: &str) -> Option<String> {
 fn vise_page(url: &Url, data: Value) -> Result<Release, CoreError> {
     let data = data.get("mod").cloned().unwrap_or(data);
     let data: ViseMod = serde_json::from_value(data).map_err(web)?;
+    let runners = super::platform::runners(&format!(
+        "{} {}",
+        data.title.as_deref().unwrap_or_default(),
+        data.description.as_deref().unwrap_or_default()
+    ));
+    let linux_only = super::platform::linux_only(&format!(
+        "{} {}",
+        data.title.as_deref().unwrap_or_default(),
+        data.description.as_deref().unwrap_or_default()
+    ));
     let mut release = Release {
         tag: data.latest_version,
         name: data.title.unwrap_or_default(),
@@ -775,6 +808,8 @@ fn vise_page(url: &Url, data: Value) -> Result<Release, CoreError> {
         assets: Vec::new(),
         prerelease: false,
         repository: None,
+        runners,
+        linux_only,
     };
     if let (Some(path), Some(name)) = (data.download_url, data.latest_file_name) {
         let download = url.join(&path).map_err(web)?;
@@ -874,11 +909,12 @@ fn asset(
     }
     ReleaseAsset {
         id: 0,
-        name,
+        name: name.clone(),
         url: serde_json::to_string(&params).unwrap(),
         size,
-        supported,
-        reason: None,
+        supported: supported && !super::platform::linux_asset(&name),
+        reason: super::platform::linux_asset(&name)
+            .then(|| "Linux-only asset; Moonpool runs on Windows".into()),
     }
 }
 
