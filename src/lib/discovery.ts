@@ -20,6 +20,10 @@ export function discoveryBrowserUrl(mod: DiscoveryMod): string {
   return mod.url
 }
 
+export function discoveryRequirements(mod: DiscoveryMod): Dependency[] {
+  return (mod.dependencies ?? []).filter((item) => !["vise","vicehook","vice-hook"].includes(item.id.toLowerCase()))
+}
+
 export type DiscoveryFilters = { source: string; category: string; sort: string }
 export function discoveryCategory(value: string | null | undefined): string {
   const text = (value ?? "").toLowerCase()

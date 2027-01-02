@@ -9,6 +9,7 @@ short overview. Use these documents for more detail:
 | [Settings and mod configuration](settings.md) | Configuration editing, profiles, backups, exclusions, and private repositories |
 | [Architecture](architecture.md) | Implementation details, storage, and source or deployment internals |
 | [Development](../DEVELOPMENT.md) | Commands, tests, repository conventions, and release procedures |
+| [Moonpool agent guide](dev/Moonpool.md) | MCP/desktop validation for this repository and importable mod-project instructions |
 | [Roadmap](../TODO.md) | Active priorities and roadmap-only history |
 | [Changelog](../CHANGELOG.md) | Release history and unpublished historical notes |
 

@@ -129,6 +129,34 @@ pub(super) fn warnings(
             continue;
         }
         let active = connection.query_row("SELECT v.version FROM mod_versions v JOIN deployments d ON d.version_id=v.id WHERE v.mod_id=?1 COLLATE NOCASE AND d.profile_id=(SELECT id FROM active_profile) AND d.status='enabled' LIMIT 1", [&dependency.id], |row| row.get::<_, String>(0)).optional()?;
+        let vicehook = matches!(
+            dependency.id.to_ascii_lowercase().as_str(),
+            "vicehook" | "vice-hook"
+        );
+        let vise_active = if vicehook || dependency.id.eq_ignore_ascii_case("vise") {
+            connection.query_row("SELECT v.version FROM mods m JOIN mod_versions v ON v.mod_id=m.id JOIN deployments d ON d.version_id=v.id WHERE (m.loader=1 OR lower(m.id)='vise') AND d.profile_id=(SELECT id FROM active_profile) AND d.status='enabled' LIMIT 1", [], |row| row.get::<_, String>(0)).optional()?
+        } else {
+            None
+        };
+        // VISE bundles ViceHook compatibility; its own version does not identify the ViceHook version.
+        if let Some(vise) = vise_active
+            && (active.is_none()
+                || dependency.range.as_deref().is_some_and(|range| {
+                    !active
+                        .as_deref()
+                        .and_then(parse_version)
+                        .zip(requirement(range).ok())
+                        .is_some_and(|(version, requirement)| requirement.matches(&version))
+                }))
+            && (vicehook
+                || dependency.range.as_deref().is_none_or(|range| {
+                    parse_version(&vise)
+                        .zip(requirement(range).ok())
+                        .is_some_and(|(version, requirement)| requirement.matches(&version))
+                }))
+        {
+            continue;
+        }
         let exists = connection
             .query_row(
                 "SELECT 1 FROM mods WHERE id=?1 COLLATE NOCASE",
@@ -204,12 +232,18 @@ fn suggestions(
         let (mod_id, name, loader, version, status) = row?;
         let exact = mod_id.eq_ignore_ascii_case(id);
         if !exact
-            && !(id.eq_ignore_ascii_case("vise") && loader)
+            && !((id.eq_ignore_ascii_case("vise")
+                || id.eq_ignore_ascii_case("vicehook")
+                || id.eq_ignore_ascii_case("vice-hook"))
+                && loader)
             && normalized(&name) != normalized(id)
         {
             continue;
         }
-        if let Some(requirement) = &requirement {
+        if let Some(requirement) = &requirement
+            && !(loader
+                && (id.eq_ignore_ascii_case("vicehook") || id.eq_ignore_ascii_case("vice-hook")))
+        {
             let Some(version_value) = parse_version(&version) else {
                 continue;
             };
@@ -596,6 +630,34 @@ mod tests {
             )
             .unwrap();
         assert!(warnings(&connection, 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn enabled_vise_satisfies_vicehook_including_unverified_versions() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(root.path()));
+        let connection = catalog.connect().unwrap();
+        connection.execute_batch("INSERT INTO mods (id,name,source_type,loader) VALUES ('sample','Sample','folder',0), ('custom-vise','VISE','folder',1);
+            INSERT INTO mod_versions (id,mod_id,version,payload_path) VALUES (1,'sample','1','sample'), (2,'custom-vise','1.3.0','vise');
+            INSERT INTO deployments (profile_id,version_id,status) VALUES (1,2,'disabled');
+            INSERT INTO version_dependencies (version_id,dependency_id,range) VALUES (1,'vicehook','>=99.0.0'), (1,'vise','>=1.2.0');").unwrap();
+        assert_eq!(warnings(&connection, 1).unwrap().len(), 2);
+        connection
+            .execute(
+                "UPDATE deployments SET status='enabled' WHERE version_id=2",
+                [],
+            )
+            .unwrap();
+        assert!(warnings(&connection, 1).unwrap().is_empty());
+        connection.execute("UPDATE version_dependencies SET dependency_id='vice-hook' WHERE dependency_id='vicehook'", []).unwrap();
+        assert!(warnings(&connection, 1).unwrap().is_empty());
+        connection
+            .execute(
+                "UPDATE version_dependencies SET range='>=2.0.0' WHERE dependency_id='vise'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(warnings(&connection, 1).unwrap()[0].id, "vise");
     }
 
     #[test]

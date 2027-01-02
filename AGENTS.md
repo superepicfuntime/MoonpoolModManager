@@ -6,6 +6,12 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for commands, tests, and release
 procedures; see the [documentation index](docs/README.md) for user and
 architecture guides.
 
+Use [the Moonpool MCP and desktop/UI guide](docs/dev/Moonpool.md) to validate
+changes and features from this repository automatically when an MCP tool is
+available. Prefer the fake-backend browser workflows and isolated native build;
+for live-deployment tests, follow the guide's backup and approval rules before
+making changes. Report what was tested and what could not be verified.
+
 ## Project rules
 
 Keep the existing project and language conventions unless a change is explicitly

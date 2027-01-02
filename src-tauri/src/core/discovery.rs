@@ -59,50 +59,55 @@ pub fn discover(query: &str, page: usize, source: &str) -> Result<DiscoveryResul
         errors: Vec::new(),
         has_more: false,
     };
-    if source.is_empty() || source == "VISE" {
-        match vise(&client, query, page) {
-            Ok((mods, more)) => {
+    let sources = std::thread::scope(|scope| {
+        let mut jobs = Vec::new();
+        if source.is_empty() || source == "VISE" {
+            jobs.push(("VISE", scope.spawn(|| vise(&client, query, page))));
+        }
+        if source.is_empty() || source == "GTA6Mods" {
+            jobs.push(("GTA6Mods", scope.spawn(|| gta6mods(&client, query, page))));
+        }
+        if (source.is_empty() || source == "GTA6 Mods FR") && page == 1 {
+            jobs.push((
+                "GTA6 Mods FR",
+                scope.spawn(|| gta6mods_fr(&client, query).map(|mods| (mods, false))),
+            ));
+        }
+        if source.is_empty() || source == "GTA6-Mods.io" {
+            jobs.push((
+                "GTA6-Mods.io",
+                scope.spawn(|| sixmods(&client, query, page)),
+            ));
+        }
+        if source.is_empty() || source == "Git repositories" {
+            jobs.push((
+                "Git repositories",
+                scope.spawn(|| {
+                    Ok(curated_page(repositories(query), page, |repo| {
+                        repository_available(&client, repo)
+                    }))
+                }),
+            ));
+        }
+        jobs.into_iter()
+            .map(|(name, job)| (name, job.join()))
+            .collect::<Vec<_>>()
+    });
+    for (name, outcome) in sources {
+        match outcome {
+            Ok(Ok((mods, more))) => {
                 result.mods.extend(mods);
                 result.has_more |= more;
             }
-            Err(error) => result.errors.push(format!("VISE: {error}")),
-        }
-    }
-    if source.is_empty() || source == "GTA6Mods" {
-        match gta6mods(&client, query, page) {
-            Ok((mods, more)) => {
-                result.mods.extend(mods);
-                result.has_more |= more;
+            Ok(Err(error)) if name != "GTA6 Mods FR" || source == name => {
+                result.errors.push(format!("{name}: {error}"))
             }
-            Err(error) => result.errors.push(format!("GTA6Mods: {error}")),
+            Ok(Err(_)) => {}
+            Err(_) => result
+                .errors
+                .push(format!("{name}: discovery request failed")),
         }
     }
-    if (source.is_empty() || source == "GTA6 Mods FR") && page == 1 {
-        match gta6mods_fr(&client, query) {
-            Ok(mods) => result.mods.extend(mods),
-            Err(error) if source == "GTA6 Mods FR" => {
-                result.errors.push(format!("GTA6 Mods FR: {error}"))
-            }
-            Err(_) => {}
-        }
-    }
-    if source.is_empty() || source == "GTA6-Mods.io" {
-        match sixmods(&client, query, page) {
-            Ok((mods, more)) => {
-                result.mods.extend(mods);
-                result.has_more |= more;
-            }
-            Err(error) => result.errors.push(format!("GTA6-Mods.io: {error}")),
-        }
-    }
-    let curated = if source.is_empty() || source == "Git repositories" {
-        repositories(query)
-    } else {
-        Vec::new()
-    };
-    let (curated, more) = curated_page(curated, page, |repo| repository_available(&client, repo));
-    result.has_more |= more;
-    result.mods.extend(curated);
     merge(&mut result.mods);
     result.mods.retain(|item| {
         !item.linux_only && !super::platform::linux_only(&format!("{} {}", item.name, item.summary))
@@ -120,7 +125,9 @@ fn curated_page(
     available: impl Fn(&str) -> bool + Send + Sync,
 ) -> (Vec<DiscoveryMod>, bool) {
     let available = &available;
-    let mut states = Vec::with_capacity(mods.len());
+    let mut selected = Vec::new();
+    let offset = (page - 1) * 12;
+    let mut more = false;
     for chunk in (0..mods.len()).step_by(8) {
         let end = (chunk + 8).min(mods.len());
         let checked = std::thread::scope(|scope| {
@@ -135,16 +142,21 @@ fn curated_page(
                 .map(|job| job.join().unwrap_or(true))
                 .collect::<Vec<_>>()
         });
-        states.extend(checked);
+        for (item, available) in mods[chunk..end].iter().zip(checked) {
+            if !available {
+                continue;
+            }
+            if selected.len() == offset + 12 {
+                more = true;
+                break;
+            }
+            selected.push(item.clone());
+        }
+        if more {
+            break;
+        }
     }
-    let mods = mods
-        .into_iter()
-        .zip(states)
-        .filter_map(|(item, available)| available.then_some(item))
-        .collect::<Vec<_>>();
-    let offset = (page - 1) * 12;
-    let more = mods.len() > offset + 12;
-    (mods.into_iter().skip(offset).take(12).collect(), more)
+    (selected.into_iter().skip(offset).collect(), more)
 }
 
 fn repository_available(client: &Client, repo: &str) -> bool {
@@ -185,7 +197,7 @@ fn enrich_repositories(client: &Client, mods: &mut Vec<DiscoveryMod>) {
                 && item.repository.is_some()
         })
         .collect::<Vec<_>>();
-    for chunk in candidates.chunks_mut(4) {
+    for chunk in candidates.chunks_mut(8) {
         std::thread::scope(|scope| {
             let mut jobs = Vec::new();
             for item in chunk {
@@ -1720,6 +1732,22 @@ mod tests {
         );
         let (page, _) = curated_page(mods.clone(), 2, |repo| repo != broken);
         assert_eq!(page[0].repository, mods[13].repository);
+        let (page, more) = curated_page(mods, 1, |_| false);
+        assert!(page.is_empty());
+        assert!(!more);
+    }
+
+    #[test]
+    fn curated_pagination_stops_checking_after_finding_the_next_available_item() {
+        let mods = repositories("");
+        let checked = std::sync::atomic::AtomicUsize::new(0);
+        let (page, more) = curated_page(mods.clone(), 1, |_| {
+            checked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            true
+        });
+        assert_eq!(page.len(), 12);
+        assert!(more);
+        assert_eq!(checked.load(std::sync::atomic::Ordering::Relaxed), 16);
         let (page, more) = curated_page(mods, 1, |_| false);
         assert!(page.is_empty());
         assert!(!more);

@@ -82,8 +82,9 @@ Companion files beside a root script or plugin keep their relative paths under
 `scripts/` or `plugins/`.
 Existing staging folders are recovered automatically as staged mods, with
 per-version records that preserve their sources and file decisions.
-Linux-only releases are filtered; runner compatibility is shown when a source
-lists supported runners and never blocks an import.
+Linux-only releases are filtered. Discovery shows a runner compatibility icon
+only when a source confirms support for your configured runner; it never blocks
+an import. VISE includes ViceHook compatibility.
 Known Git URLs entered as manual sources are linked automatically. Imports can
 offer optional mod files through compatibility rules, and optional dependencies
 do not prevent deployment.

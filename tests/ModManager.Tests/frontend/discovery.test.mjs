@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { discoveryBrowserUrl, discoveryCategory, filterDiscovery } from "../../../src/lib/discovery.ts"
+import { discoveryBrowserUrl, discoveryCategory, discoveryRequirements, filterDiscovery } from "../../../src/lib/discovery.ts"
 import { isWebSource, sourceLabel } from "../../../src/lib/github.ts"
 
 const mods = [
@@ -38,4 +38,10 @@ test("GTA6-Mods.io is recognized independently from GTA6Mods.site", () => {
   assert.equal(discoveryBrowserUrl({ url: "https://gta6-mods.io/mods/example" }), "https://gta6-mods.io/mods/example")
   assert.equal(discoveryCategory("characters"), "Characters")
   assert.equal(discoveryCategory("audio"), "Audio")
+})
+
+test("discovery hides bundled VISE and ViceHook requirements but preserves other requirements", () => {
+  const dependencies = [{id:"VISE",range:">=1.2.0"},{id:"vicehook",range:">=1.0.0"},{id:"vice-hook",range:null},{id:"base",range:">=2.0.0"},{id:"other",range:null}]
+  assert.deepEqual(discoveryRequirements({dependencies}),dependencies.slice(3))
+  assert.deepEqual(discoveryRequirements({}),[])
 })
