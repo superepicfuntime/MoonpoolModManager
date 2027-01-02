@@ -7,6 +7,18 @@
 Entries are grouped by version; historical versions without a standalone release
 are marked below.
 
+## 1.7.13
+
+- Add **Hide Installed** to Discovery, including staged, deployed, and disabled
+  mods, without losing pagination when a page contains only installed results.
+- Pair Discovery results for the default two-column layout without duplicates,
+  center the loading indicator, and increase thumbnail previews.
+- Refresh curated Git listings with SuperEpicFuntime's Windows/VISE mods,
+  including Universal Settings, Panda Mart, No Witnesses, Lively NPCs,
+  Better Partner, and Steam Controller Plus. Exclude Linux/PengVIn-only
+  originals when a Windows fork is available; Steam Controller Plus is marked
+  as in development.
+
 ## 1.7.12
 
 - Add an offline Changelog popup beside the sidebar version.

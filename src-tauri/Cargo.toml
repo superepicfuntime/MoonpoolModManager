@@ -1,6 +1,6 @@
 [package]
 name = "modmanager"
-version = "1.7.12"
+version = "1.7.13"
 description = "Moonpool Mod Manager: stage, deploy, and roll back GTA VI mods"
 edition = "2024"
 rust-version = "1.89"

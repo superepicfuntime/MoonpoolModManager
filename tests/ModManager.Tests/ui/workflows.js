@@ -133,6 +133,11 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       check(await button("Go forward").isDisabled(), "new navigation clears forward history")
     },
     async "experimental discovery searches sources and sends a result to Add Mod"() {
+      const mod = (name) => ({ id: name, name, summary: name, source: "VISE", url: `https://vise.website/mod/${name}`, version: null, category: null })
+      await mock({ discoveryResults: {
+        "casino:1:": { mods: [mod("diamond-casino")], errors: [], hasMore: true },
+        "casino:2:": { mods: [mod("second"), mod("third")], errors: [], hasMore: false },
+      } })
       equal(await calls("discover_mods"), [], "startup does not request discovery")
       await button("Discovery").click()
       await seen("Experimental. Results are not vetted or endorsed; verify mods before installing.")
@@ -140,18 +145,18 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal(await calls("discover_mods"), [{ query: "", page: 1, source: "" }], "opening discovery requests defaults once")
       await page.getByRole("textbox", { name: "Search mod websites" }).fill("casino")
       await button("Search").click()
-      await seen("Diamond Casino")
+      await seen("diamond-casino")
       await button("Next page").click()
       await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "discover_mods" && call.args.page === 2))
       await button("Previous page").click()
-      await seen("Diamond Casino")
+      await seen("diamond-casino")
       await page.getByLabel("Filter by source").selectOption("Git repositories")
       await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "discover_mods" && call.args.source === "Git repositories" && call.args.page === 1))
       await seen("No mods found.")
       check(await button("Next page").count() === 0 || await button("Next page").isDisabled(), "empty source pages cannot advance")
       await page.getByLabel("Filter by source").selectOption("")
-      await seen("Diamond Casino")
-      await page.getByRole("main").getByRole("button", { name: "Add Mod", exact: true }).last().click()
+      await seen("diamond-casino")
+      await page.getByRole("main").getByRole("button", { name: "Add Mod", exact: true }).first().click()
       equal(await page.getByRole("textbox", { name: "Git repository or mod page URL" }).inputValue(), "https://vise.website/mod/diamond-casino", "discovered URL prefilled")
     },
     async "discovery loads once per session and empty search reloads defaults"() {
@@ -176,6 +181,17 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await page.setViewportSize({ width: 1040, height: 680 })
       equal(await columns(), 2, "minimum-width discovery keeps two columns")
     },
+    async "discovery thumbnails use taller previews across layouts"() {
+      const mod = (name) => ({ id: name, name, summary: name, source: "VISE", url: `https://vise.website/mod/${name}`, version: null, category: null, thumbnail: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" })
+      await mock({ discoveryResults: { default: { mods: [mod("First"), mod("Second")], errors: [], hasMore: false } } })
+      await button("Discovery").click()
+      await seen("First")
+      for (const width of [1040, 1440, 1600]) {
+        await page.setViewportSize({ width, height: 900 })
+        const heights = await page.locator("[data-discovery-thumbnail]").evaluateAll((elements) => elements.map((element) => ({ box: element.getBoundingClientRect().height, image: element.querySelector("img").getBoundingClientRect().height })))
+        equal(heights, [{ box: 224, image: 224 }, { box: 224, image: 224 }], `taller thumbnails at ${width}px`)
+      }
+    },
     async "discovery search can be cleared and resets to default results"() {
       await button("Discovery").click()
       await page.getByRole("textbox", { name: "Search mod websites" }).fill("casino")
@@ -198,15 +214,48 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await page.keyboard.press("Enter")
       equal(await page.getByLabel("Filter by category").inputValue(), "", "category reset")
     },
+    async "discovery hide installed filters known mods and keeps pagination available"() {
+      const mod = (name, extra = {}) => ({ id: name, name, summary: name, source: "VISE", url: `https://vise.website/mod/${name}`, version: null, category: null, ...extra })
+      await mock({ discoveryResults: {
+        "installed:1:": { mods: [mod("Staged", { installedId: "staged", installedStatus: "staged" }), mod("Disabled", { installedId: "disabled", installedStatus: "disabled" }), mod("Deployed", { installedId: "active", installedStatus: "enabled" })], errors: [], hasMore: true },
+        "installed:2:": { mods: [mod("Available")], errors: [], hasMore: false },
+      } })
+      await button("Discovery").click()
+      await page.getByRole("textbox", { name: "Search mod websites" }).fill("installed")
+      await button("Search").click()
+      const grid = page.locator("[data-discovery-grid]")
+      await seen("Staged", grid)
+      const checkbox = page.getByRole("checkbox", { name: "Hide Installed" })
+      check(!await checkbox.isChecked(), "installed mods are visible by default")
+      const before = (await calls("discover_mods")).filter((call) => call.query === "installed").length
+      await checkbox.check()
+      await seen("No uninstalled mods found on this page.")
+      check(await button("Next page").isEnabled(), "pagination remains available when every result is installed")
+      equal((await calls("discover_mods")).filter((call) => call.query === "installed").length, before, "checkbox filters locally without another search")
+      await button("Next page").click()
+      await seen("Available", grid)
+      await button("Previous page").click()
+      await seen("No uninstalled mods found on this page.")
+      await checkbox.uncheck()
+      await seen("Staged", grid)
+      await seen("Disabled", grid)
+      await seen("Deployed", grid)
+    },
     async "discovery clears old results while loading and shows only confirmed runner icons"() {
       const mod = (name,runners,dependencies=[]) => ({id:name,name,summary:name,source:"VISE",url:`https://vise.website/mod/${name}`,version:null,category:null,runners,dependencies})
-      await mock({ discoveryResults: { "casino:1:": {mods:[mod("Confirmed",["LARP"],[{id:"vise",range:">=1.2.0"},{id:"vicehook",range:">=1.0.0"},{id:"base",range:">=2.0.0"}]),mod("Unknown",[]),mod("Unconfirmed",["Tequila"])],errors:[],hasMore:true}, "casino:2:": {mods:[mod("Next page mod",[])],errors:[],hasMore:false} } })
+      await mock({ discoveryResults: { "casino:1:": {mods:[mod("Confirmed",["LARP"],[{id:"vise",range:">=1.2.0"},{id:"vicehook",range:">=1.0.0"},{id:"base",range:">=2.0.0"}]),mod("Unknown",[]),mod("Unconfirmed",["Tequila"]),mod("Another",[])],errors:[],hasMore:true}, "casino:2:": {mods:[mod("Next page mod",[])],errors:[],hasMore:false} } })
       await button("Discovery").click()
       await seen("No mods found.")
       await page.getByRole("textbox",{name:"Search mod websites"}).fill("casino")
       await mock({delays:{discover_mods:650}})
       await button("Search").click()
       await seen("Loading mods...")
+      const loading = await page.locator("[data-discovery-loading]").evaluate((element) => {
+        const box = element.getBoundingClientRect()
+        const icon = element.querySelector("svg").getBoundingClientRect()
+        return { icon: icon.left + icon.width / 2, center: box.left + box.width / 2, height: box.height }
+      })
+      check(Math.abs(loading.icon - loading.center) < 2 && loading.height >= 150, `loading icon is centered in a spacious results area: ${JSON.stringify(loading)}`)
       equal(await page.getByText("No mods found.",{exact:true}).count(),0,"previous empty state clears while loading")
       await seen("Confirmed")
       await seen("Requirements: base >=2.0.0")
@@ -225,14 +274,42 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await seen("Confirmed")
       equal((await calls("discover_mods")).filter((call)=>call.query==="casino" && call.page===1).length,1,"previous page reuses its result")
     },
+    async "discovery pairs odd pages without duplicates and balances the final row"() {
+      const mod = (name) => ({ id: name, name, summary: name, source: "VISE", url: `https://vise.website/mod/${name}`, version: null, category: null })
+      await mock({ discoveryResults: {
+        "pairs:1:": { mods: [mod("One"), mod("Two"), mod("Three")], errors: [], hasMore: true },
+        "pairs:2:": { mods: [mod("Four"), mod("Five"), mod("Six")], errors: [], hasMore: true },
+        "pairs:3:": { mods: [mod("Seven")], errors: [], hasMore: false },
+      } })
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await button("Discovery").click()
+      await page.getByRole("textbox", { name: "Search mod websites" }).fill("pairs")
+      await button("Search").click()
+      const grid = page.locator("[data-discovery-grid]")
+      await seen("Four", grid)
+      equal(await grid.locator("[data-slot=card-title]").allTextContents(), ["One", "Two", "Three", "Four"], "odd raw page gets a partner")
+      await button("Next page").click()
+      await seen("Five", grid)
+      equal(await grid.locator("[data-slot=card-title]").allTextContents(), ["Five", "Six"], "following page does not repeat the carried entry")
+      await button("Next page").click()
+      await seen("Seven", grid)
+      equal(await grid.locator("[data-slot=card-title]").allTextContents(), ["Seven"], "final unmatched entry remains visible")
+      equal(await grid.locator("[data-discovery-spacer]").count(), 1, "final odd entry has an empty visual slot")
+      check(await grid.locator("[data-discovery-spacer]").isVisible(), "the empty slot balances the default two-column layout")
+      await button("Previous page").click()
+      await seen("Five", grid)
+      await button("Previous page").click()
+      await seen("Four", grid)
+      equal(await grid.locator("[data-slot=card-title]").allTextContents(), ["One", "Two", "Three", "Four"], "previous page remains stable")
+    },
     async "discovery searches GTA6-Mods.io and opens its mod page"() {
       await button("Discovery").click()
       await page.getByLabel("Filter by source").selectOption("GTA6-Mods.io")
       await page.getByRole("textbox", { name: "Search mod websites" }).fill("pad")
       await button("Search").click()
       await seen("Pad Remap")
-      equal((await calls("discover_mods")).at(-1), { query: "pad", page: 1, source: "GTA6-Mods.io" }, "new source is requested separately")
-      await page.getByRole("main").getByRole("button", { name: "Add Mod", exact: true }).click()
+      check((await calls("discover_mods")).some((call) => call.query === "pad" && call.page === 1 && call.source === "GTA6-Mods.io"), "new source is requested separately")
+      await page.getByRole("main").getByRole("button", { name: "Add Mod", exact: true }).first().click()
       equal(await page.getByRole("textbox", { name: "Git repository or mod page URL" }).inputValue(), "https://gta6-mods.io/mods/pad-remap", "source page prefilled")
     },
     async "launch warns about staged mods and respects cancellation"() {

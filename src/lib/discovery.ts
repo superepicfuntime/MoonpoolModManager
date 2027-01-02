@@ -24,7 +24,16 @@ export function discoveryRequirements(mod: DiscoveryMod): Dependency[] {
   return (mod.dependencies ?? []).filter((item) => !["vise","vicehook","vice-hook"].includes(item.id.toLowerCase()))
 }
 
-export type DiscoveryFilters = { source: string; category: string; sort: string }
+export type DiscoveryFilters = { source: string; category: string; sort: string; hideInstalled?: boolean }
+export function discoveryInstalledKey(value: string | null | undefined): string {
+  const text = (value ?? "").trim().toLowerCase()
+  if (!text) return ""
+  const url = /^[\w.-]+\/[\w.-]+$/.test(text) ? `https://github.com/${text}` : text
+  return url.replace(/\/+$/, "")
+}
+export function discoveryInstalled(mod: DiscoveryMod, installed: Record<string, { version: string }>): boolean {
+  return Boolean(mod.installedId || mod.installedStatus || [mod.url, ...(mod.urls ?? []), mod.repository].some((value) => Boolean(installed[discoveryInstalledKey(value)])))
+}
 export function discoveryCategory(value: string | null | undefined): string {
   const text = (value ?? "").toLowerCase()
   if (["script","scripts","luau"].includes(text)) return "Scripts"
@@ -45,10 +54,8 @@ export function discoveryCategory(value: string | null | undefined): string {
 }
 export function filterDiscovery(mods: DiscoveryMod[], filters: DiscoveryFilters, installed: Record<string, { version: string }>): DiscoveryMod[] {
   const normalized = (value: string | null | undefined) => (value ?? "").toLowerCase()
-  const status = (mod: DiscoveryMod) => {
-    return mod.installedStatus === "enabled" ? 2 : mod.installedId || installed[mod.url.toLowerCase()] ? 1 : 0
-  }
-  return mods.filter((mod) => !mod.linuxOnly && (!filters.source || mod.source === filters.source) && (!filters.category || normalized(discoveryCategory(mod.category)) === normalized(filters.category))).sort((left, right) => {
+  const status = (mod: DiscoveryMod) => mod.installedStatus === "enabled" ? 2 : discoveryInstalled(mod, installed) ? 1 : 0
+  return mods.filter((mod) => !mod.linuxOnly && (!filters.hideInstalled || !discoveryInstalled(mod, installed)) && (!filters.source || mod.source === filters.source) && (!filters.category || normalized(discoveryCategory(mod.category)) === normalized(filters.category))).sort((left, right) => {
     if (filters.sort === "source") return 0
     if (filters.sort === "popular") return (right.downloads ?? 0) - (left.downloads ?? 0) || left.name.localeCompare(right.name)
     if (filters.sort === "added") return (right.added ?? "").localeCompare(left.added ?? "") || left.name.localeCompare(right.name)
@@ -56,4 +63,54 @@ export function filterDiscovery(mods: DiscoveryMod[], filters: DiscoveryFilters,
     if (filters.sort === "status") return status(right) - status(left) || left.name.localeCompare(right.name)
     return left.name.localeCompare(right.name)
   })
+}
+
+export async function discoveryPage(page: number, filters: DiscoveryFilters, installed: Record<string, { version: string }>, load: (page: number) => Promise<DiscoveryResult>): Promise<DiscoveryResult> {
+  type RawPage = { page: number; mods: DiscoveryMod[]; errors: string[]; more: boolean; consumed?: boolean }
+  const seen = new Set<string>()
+  const identity = (mod: DiscoveryMod) => mod.id || mod.url || mod.name
+  const read = async (page: number): Promise<RawPage> => {
+    const raw = await load(page)
+    const ids = new Set<string>()
+    const mods = filterDiscovery(raw.mods, { ...filters, sort: "source" }, installed).filter((mod) => {
+      const id = identity(mod)
+      if (seen.has(id) || ids.has(id)) return false
+      ids.add(id)
+      return true
+    })
+    return { page, mods, errors: raw.errors, more: Boolean(raw.hasMore) }
+  }
+  let cursor = 1
+  let carry: RawPage | undefined
+  let output: DiscoveryResult = { mods: [], errors: [], hasMore: false }
+  for (let index = 1; index <= page; index++) {
+    let current = carry ?? await read(cursor)
+    carry = undefined
+    const errors = new Set(current.errors)
+    while (!current.mods.length && current.consumed && current.more && current.page < 100) {
+      current = await read(current.page + 1)
+      current.errors.forEach((error) => errors.add(error))
+    }
+    if (current.mods.length % 2 && current.more) {
+      let next = current.page
+      current.mods.forEach((mod) => seen.add(identity(mod)))
+      while (next < 100) {
+        const look = await read(++next)
+        look.errors.forEach((error) => errors.add(error))
+        if (look.mods.length) {
+          current.mods.push(look.mods.shift()!)
+          carry = { ...look, consumed: true }
+          break
+        }
+        if (!look.more) break
+      }
+    }
+    current.mods.forEach((mod) => seen.add(identity(mod)))
+    cursor = carry?.page ?? current.page + 1
+    if (carry) cursor = carry.page
+    output = { mods: current.mods, errors: [...errors], hasMore: Boolean(carry ? carry.mods.length || carry.more : current.more && current.page < 100) }
+    if (current.mods.length % 2 && !carry) output.hasMore = false
+    if (!output.hasMore && index < page) return { mods: [], errors: output.errors, hasMore: false }
+  }
+  return output
 }
