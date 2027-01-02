@@ -612,7 +612,11 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
     let deployed = 0
     let conflicts = 0
     let failedDeployments = 0
-    const staged = await stageUpdates(targets, updateOperations, (id, progress) => setUpdateProgress((current) => ({ ...current, [id]: progress })), async (mod, result) => {
+    const disabled = new Set<string>()
+    const staged = await stageUpdates(targets, updateOperations, (id, progress) => {
+      if (progress.status === "staged" && targets.some(({ mod }) => mod.id === id && mod.status === "disabled")) disabled.add(id)
+      setUpdateProgress((current) => ({ ...current, [id]: progress }))
+    }, async (mod, result) => {
       if (targets.some((target) => target.mod.id === mod.id && target.folder)) clearFolderChange(mod.id)
       try {
         const deployment = await deployUpdatedMod(mod.id, result.version, mod.status === "enabled")
@@ -621,7 +625,9 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
         return deployment.deployed ? "deployed" : deployment.conflict ? `staged; review conflicts for ${deployment.detail}` : "staged"
       } catch (error) { failedDeployments++; throw error }
     })
-    if (staged) setNotice(`Updated ${staged} mod(s): ${deployed} deployed automatically; ${staged - deployed} remain staged.${conflicts ? " Review conflicts." : ""}${failedDeployments ? " Deployment failed for some mods." : ""}`)
+    if (staged) {
+      setNotice(`Updated ${staged} mod(s): ${deployed} deployed automatically; ${staged - deployed - disabled.size} remain staged${disabled.size ? `; ${disabled.size} remain disabled` : ""}.${conflicts ? " Review conflicts." : ""}${failedDeployments ? " Deployment failed for some mods." : ""}`)
+    }
     await recheck()
     setUpdating(false)
     setBusy(false)
@@ -670,7 +676,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
         const staged = await stageUpdate({ mod, update: current }, updateOperations, asset)
         setSourceMod(null)
         const deployment = await deployUpdatedMod(mod.id, staged.version, mod.status === "enabled")
-        setNotice(updateDeploymentMessage(mod.name, staged.version, deployment))
+        setNotice(updateDeploymentMessage(mod.name, staged.version, deployment, mod.status === "disabled"))
         await recheck()
       } catch (error) {
         const message = errorMessage(error)
@@ -705,7 +711,7 @@ export function LibraryView({ onOpenImport, updates, updateChecks, folderChanges
       const staged = await stageUpdate({ mod, update: { repository: "", release: null, comparison: "newer" }, folder: update }, updateOperations)
       clearFolderChange(mod.id)
       const deployment = await deployUpdatedMod(mod.id, staged.version, mod.status === "enabled")
-      setNotice(updateDeploymentMessage(mod.name, staged.version, deployment))
+      setNotice(updateDeploymentMessage(mod.name, staged.version, deployment, mod.status === "disabled"))
       await recheck()
     } catch (error) {
       if (error instanceof UpdateReviewError) onOpenImport({ path: update.path, source: "folder", modId: mod.id, name: mod.name, repository: "", version: update.suggestedVersion ?? "", currentVersion: mod.version })

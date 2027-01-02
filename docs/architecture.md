@@ -19,6 +19,8 @@ Dialogs keep their title and close control visible while the content scrolls.
 Activity headers place actions beside descriptions when space allows, and
 Discovery adds a third result column on wide windows. Import and edit
 destination controls wrap instead of shrinking the text field below 120px.
+Overlay scrollbars use corner insets for the window and rounded containers;
+drag calculations use the same track geometry as rendering.
 
 `core/mod_settings.rs` resolves configuration files for the current profile and
 version from explicit/import metadata and known configuration destinations.

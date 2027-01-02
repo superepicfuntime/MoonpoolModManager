@@ -165,7 +165,7 @@
     discard_import: () => null,
     set_repository: ({ repository }) => repository,
     save_game_launch: ({ settings }) => ({ ...commands.get_game_launch(), ...settings }),
-    stage_import: ({ request }) => { const existing = find(request.id); const next = mod(request.id, request.name, "staged", { version: request.version, loader: request.id === "vise" || Boolean(existing?.loader), source: existing?.source ?? "archive", repository: existing?.repository ?? null, sourceUrl: request.sourceUrl ?? existing?.sourceUrl ?? null }); if (existing) Object.assign(existing, next); else state.mods.push(next); delete state.updates[request.id]; return next },
+    stage_import: ({ request }) => { const existing = find(request.id); const next = mod(request.id, request.name, existing?.status === "disabled" ? "disabled" : "staged", { version: request.version, loader: request.id === "vise" || Boolean(existing?.loader), source: existing?.source ?? "archive", repository: existing?.repository ?? null, sourceUrl: request.sourceUrl ?? existing?.sourceUrl ?? null }); if (existing) Object.assign(existing, next); else state.mods.push(next); delete state.updates[request.id]; return next },
     "plugin:dialog|message": ({ buttons }) => (state.confirm ? buttons?.OkCancelCustom?.[0] ?? "Yes" : "Cancel"),
     "plugin:dialog|open": () => state.picked,
     "plugin:opener|open_url": () => null,

@@ -86,7 +86,7 @@ export async function stageUpdates(targets: UpdateTarget[], operations: UpdateOp
         if (target.mod.status === "enabled") report(target.mod.id, { status: "running", detail: `Staged ${result.version}; deploying automatically…` })
         try {
           const detail = await afterStage(target.mod, result)
-          report(target.mod.id, { status: "staged", detail: detail === "staged" ? `Staged ${result.version}` : detail === "deployed" ? `Deployed ${result.version}` : detail })
+          report(target.mod.id, { status: "staged", detail: detail === "staged" ? target.mod.status === "disabled" ? `Updated ${result.version}; remains disabled` : `Staged ${result.version}` : detail === "deployed" ? `Deployed ${result.version}` : detail })
         } catch (error) { report(target.mod.id, { status: "staged", detail: `Staged ${result.version}; deployment failed: ${errorMessage(error)}` }) }
       } else report(target.mod.id, { status: "staged", detail: `Staged ${result.version}` })
     } catch (error) { report(target.mod.id, { status: "failed", detail: errorMessage(error) }) }

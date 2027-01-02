@@ -248,7 +248,8 @@ excludes release documentation and images from deployment.
   **Review releases** to choose another asset.
 - Updates to already deployed mods are applied automatically when safe. New
   files or changed metadata may still need review; conflicts remain staged for
-  manual resolution. Mods that were not deployed stay staged.
+  manual resolution. Previously disabled mods remain disabled after updating;
+  new mods that were not deployed stay staged.
 - **Versions → Roll back to previous** and **Settings → Profiles → Roll back
   profile** restore previous successfully deployed versions when safe. Conflicts
   are reported without overwriting files. Launch warns about deployed dependency

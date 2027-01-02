@@ -3,6 +3,21 @@ import { createPortal } from "react-dom"
 
 type Indicator = { key: string; target: HTMLElement; horizontal: boolean; left: number; top: number; length: number; thumb: number; position: number }
 
+function trackInsets(target: HTMLElement, root: HTMLElement, horizontal: boolean): [number, number] {
+  if (target === root) return [12, 12]
+  const style = getComputedStyle(target)
+  const radius = (value: string) => Math.max(2, Math.ceil((parseFloat(value) || 0) * 0.65))
+  return horizontal
+    ? [radius(style.borderBottomLeftRadius), radius(style.borderBottomRightRadius)]
+    : [radius(style.borderTopRightRadius), radius(style.borderBottomRightRadius)]
+}
+
+function trackLength(target: HTMLElement, root: HTMLElement, horizontal: boolean): number {
+  const [start, end] = trackInsets(target, root, horizontal)
+  const size = target === root ? (horizontal ? window.innerWidth : window.innerHeight) : (horizontal ? target.getBoundingClientRect().width : target.getBoundingClientRect().height)
+  return size - start - end
+}
+
 export function OverlayScrollbars() {
   const [indicators, setIndicators] = useState<Indicator[]>([])
   const [active, setActive] = useState<string | null>(null)
@@ -24,9 +39,11 @@ export function OverlayScrollbars() {
         const rect = target === root ? { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight } : target.getBoundingClientRect()
         const vertical = target === root ? window.innerHeight : target.clientHeight
         const horizontal = target === root ? window.innerWidth : target.clientWidth
+        const [verticalStart] = trackInsets(target, root, false)
+        const [horizontalStart] = trackInsets(target, root, true)
         const dimensions = [
-          { horizontal: false, viewport: vertical, total: target.scrollHeight, scroll: target.scrollTop, length: rect.bottom - rect.top - 4, left: rect.right - 8, top: rect.top + 2 },
-          { horizontal: true, viewport: horizontal, total: target.scrollWidth, scroll: target.scrollLeft, length: rect.right - rect.left - 4, left: rect.left + 2, top: rect.bottom - 8 },
+          { horizontal: false, viewport: vertical, total: target.scrollHeight, scroll: target.scrollTop, length: trackLength(target, root, false), left: rect.right - 8, top: rect.top + verticalStart },
+          { horizontal: true, viewport: horizontal, total: target.scrollWidth, scroll: target.scrollLeft, length: trackLength(target, root, true), left: rect.left + horizontalStart, top: rect.bottom - 8 },
         ]
         for (const dimension of dimensions) {
           if (dimension.total <= dimension.viewport + 1 || dimension.length < 30) continue
@@ -69,10 +86,10 @@ export function OverlayScrollbars() {
       const { target, horizontal, coordinate, scroll } = drag.current
       const viewport = horizontal ? target.clientWidth : target.clientHeight
       const total = horizontal ? target.scrollWidth : target.scrollHeight
-      const track = (horizontal ? target.clientWidth : target.clientHeight) - 4
+      const track = trackLength(target, root, horizontal)
       const thumb = Math.max(28, track * viewport / total)
       const delta = (horizontal ? event.clientX : event.clientY) - coordinate
-      const next = scroll + delta * (total - viewport) / (track - thumb)
+      const next = track > thumb ? scroll + delta * (total - viewport) / (track - thumb) : scroll
       if (horizontal) target.scrollLeft = next; else target.scrollTop = next
     }
     const onUp = () => { if (!drag.current) return; drag.current = null; if (timer.current) clearTimeout(timer.current); timer.current = setTimeout(() => setActive(null), 450) }
@@ -98,5 +115,5 @@ export function OverlayScrollbars() {
     }
   }, [])
 
-  return createPortal(indicators.map((indicator) => <div key={indicator.key} aria-hidden="true" className="overlay-scrollbar" style={{ left: indicator.left, top: indicator.top, width: indicator.horizontal ? indicator.length : 6, height: indicator.horizontal ? 6 : indicator.length, opacity: active === indicator.key ? 1 : 0, pointerEvents: active === indicator.key ? "auto" : "none" }}><div className="overlay-scrollbar-thumb" style={{ left: indicator.horizontal ? indicator.position : 0, top: indicator.horizontal ? 0 : indicator.position, width: indicator.horizontal ? indicator.thumb : 6, height: indicator.horizontal ? 6 : indicator.thumb }} onPointerDown={(event) => { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); drag.current = { target: indicator.target, horizontal: indicator.horizontal, coordinate: indicator.horizontal ? event.clientX : event.clientY, scroll: indicator.horizontal ? indicator.target.scrollLeft : indicator.target.scrollTop } }} /></div>), document.body)
+  return createPortal(indicators.map((indicator) => <div key={indicator.key} data-scrollbar-key={indicator.key} aria-hidden="true" className="overlay-scrollbar" style={{ left: indicator.left, top: indicator.top, width: indicator.horizontal ? indicator.length : 6, height: indicator.horizontal ? 6 : indicator.length, opacity: active === indicator.key ? 1 : 0, pointerEvents: active === indicator.key ? "auto" : "none" }}><div className="overlay-scrollbar-thumb" style={{ left: indicator.horizontal ? indicator.position : 0, top: indicator.horizontal ? 0 : indicator.position, width: indicator.horizontal ? indicator.thumb : 6, height: indicator.horizontal ? 6 : indicator.thumb }} onPointerDown={(event) => { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); drag.current = { target: indicator.target, horizontal: indicator.horizontal, coordinate: indicator.horizontal ? event.clientX : event.clientY, scroll: indicator.horizontal ? indicator.target.scrollLeft : indicator.target.scrollTop } }} /></div>), document.body)
 }

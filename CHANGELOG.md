@@ -19,9 +19,11 @@ are marked below.
   launch request before checking whether the game opened. Failed launches unlock
   immediately.
 - Keep bulk update failures visible in Library without adding them to Activity
-  Errors. Use silent, Moonpool-styled confirmation dialogs with custom buttons.
+  Errors. Updating a disabled mod keeps it disabled. Use silent, Moonpool-styled
+  confirmation dialogs with custom buttons.
 - Improve narrow layouts, keep dialog headers and close controls visible while
-  scrolling, and use a third Discovery column on wide windows.
+  scrolling, inset scrollbars from rounded edges, and use a third Discovery
+  column on wide windows.
 - Speed up filesystem and diagnostics work: reuse website data, Discovery
   enrichment, ownership and process observations, config parsing and archive
   scans, and add scoped history indexes. Restore all missing staging records in

@@ -364,7 +364,10 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Update to v1.1.0",row("Off Mod")).click()
       try { await page.waitForFunction(() => window.__MOCK__.calls.some((call)=>call.name==="stage_import")) } catch { throw new Error(`disabled update did not stage: ${JSON.stringify(await calls("download_git"))}; ${JSON.stringify(await calls("inspect_import"))}; ${await page.getByRole("main").innerText()}`) }
       equal(await calls("apply_deployment"),[],"a disabled mod update is staged without enabling it")
-      equal(await row("Off Mod").getByText("Enabled",{exact:true}).count(),0,"disabled mod is not enabled")
+      await seen("Updated Off Mod 1.1.0. It remains disabled.")
+      await page.getByLabel("Filter mods").selectOption("all")
+      await row("Off Mod").getByText("Disabled",{exact:true}).waitFor()
+      check(await button("Enable", row("Off Mod")).isVisible(), "disabled mod remains disabled and offers Enable")
     },
     async "clear controls stay clickable at the minimum window width"() {
       await page.setViewportSize({ width: 1040, height: 800 })
@@ -905,7 +908,8 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await page.waitForTimeout(100)
       equal(await page.evaluate(() => window.__MOCK__.errors.filter((item) => item.message === "that version is already staged").length), 0, "bulk staging failure stays in the dialog without logging an Activity error")
       equal((await calls("stage_import")).map((call) => call.request.id), ["active", "base", "conflict", "off"], "attempted updates")
-      equal(await dialog().getByText("Staged 1.1.0").count(), 2, "staged updates include disabled mods")
+      equal(await dialog().getByText("Staged 1.1.0").count(), 1, "only staged mods are labeled staged")
+      equal(await dialog().getByText("Updated 1.1.0; remains disabled").count(), 1, "disabled update remains disabled")
       equal(await dialog().getByText("Deployed 1.1.0").count(), 1, "deployed updates")
       await button("Review", dialog()).click()
       await dialog().getByRole("heading", { name: "Update: Base Mod" }).waitFor()
@@ -1841,6 +1845,35 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await page.waitForFunction(() => document.querySelector('[data-scroll-overlay="library-table"]').scrollLeft > 0)
       await page.setViewportSize({ width: 1700, height: 900 })
       await button("Scroll right").waitFor({ state: "detached" })
+    },
+    async "overlay scrollbars stay inside rounded window and dialog edges"() {
+      await page.setViewportSize({ width: 1040, height: 680 })
+      await button("Settings").click()
+      await page.getByRole("heading", { name: "Folders", exact: true }).waitFor()
+      await page.waitForFunction(() => document.scrollingElement.scrollHeight > innerHeight)
+      await page.evaluate(() => { window.scrollTo(0, 0); document.documentElement.scrollTop = 1 })
+      await page.waitForFunction(() => document.querySelector('[data-scrollbar-key="page-y"]')?.style.opacity === "1")
+      const root = await page.locator('[data-scrollbar-key="page-y"]').evaluate((element) => {
+        const track = element.getBoundingClientRect()
+        const thumb = element.firstElementChild.getBoundingClientRect()
+        return { top: track.top, bottom: innerHeight - track.bottom, thumbTop: thumb.top, thumbBottom: innerHeight - thumb.bottom }
+      })
+      check(root.top >= 12 && root.bottom >= 12 && root.thumbTop >= 12, `page track clears rounded corners: ${JSON.stringify(root)}`)
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+      await page.waitForFunction(() => {
+        const element = document.querySelector('[data-scrollbar-key="page-y"]')
+        return element && Math.abs(element.firstElementChild.getBoundingClientRect().bottom - element.getBoundingClientRect().bottom) < 1
+      })
+      await button("Changelog").click()
+      const modal = dialog()
+      await modal.getByRole("heading", { name: "Changelog" }).waitFor()
+      await page.waitForFunction(() => document.querySelector('[data-scrollbar-key="modal-y"]'))
+      const inset = await page.locator('[data-scrollbar-key="modal-y"]').evaluate((element) => {
+        const rect = element.getBoundingClientRect()
+        const modal = document.querySelector('[data-scroll-overlay="modal"]').getBoundingClientRect()
+        return { top: rect.top - modal.top, bottom: modal.bottom - rect.bottom }
+      })
+      check(inset.top >= 10 && inset.bottom >= 10, `dialog track clears rounded corners: ${JSON.stringify(inset)}`)
     },
   }
 

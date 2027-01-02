@@ -977,6 +977,14 @@ impl Catalog {
             .query_row("SELECT 1 FROM mods WHERE id=?1", [&request.id], |_| Ok(()))
             .optional()?
             .is_some();
+        let active_profile = super::profiles::active_id(&transaction)?;
+        let disabled_profiles = {
+            let mut query = transaction.prepare("SELECT p.id FROM profiles p WHERE EXISTS (SELECT 1 FROM mod_versions v JOIN deployments d ON d.version_id=v.id AND d.profile_id=p.id WHERE v.mod_id=?1 AND d.status='disabled' AND v.id=(SELECT id FROM mod_versions WHERE mod_id=?1 ORDER BY imported_at DESC,id DESC LIMIT 1)) AND NOT EXISTS (SELECT 1 FROM mod_versions v JOIN deployments d ON d.version_id=v.id AND d.profile_id=p.id WHERE v.mod_id=?1 AND d.status='enabled')")?;
+            query
+                .query_map([&request.id], |row| row.get::<_, i64>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let stays_disabled = disabled_profiles.contains(&active_profile);
         if !known_mod && staging.join(&request.id).exists() {
             return Err(invalid(
                 "the staging destination already exists and is not owned by this mod",
@@ -1066,6 +1074,9 @@ impl Catalog {
             .to_string_lossy()
             .replace('\\', "/");
         let version_id = transaction.query_row("INSERT INTO mod_versions (mod_id, version, payload_path, original_archive_path) VALUES (?1, ?2, ?3, ?4) RETURNING id", params![request.id, request.version, payload_path, archive], |row| row.get::<_, i64>(0))?;
+        for profile in &disabled_profiles {
+            transaction.execute("INSERT INTO deployments (profile_id,version_id,status) VALUES (?1,?2,'disabled') ON CONFLICT(profile_id,version_id) DO UPDATE SET status='disabled'", params![profile, version_id])?;
+        }
         for dependency in &request.dependencies {
             transaction.execute("INSERT INTO version_dependencies (version_id, dependency_id, range, optional) VALUES (?1, ?2, ?3, ?4)", params![version_id, dependency.id, dependency.range,dependency.optional])?;
         }
@@ -1130,7 +1141,7 @@ impl Catalog {
             name: request.name,
             version: request.version,
             source: source_name(inspection.source).into(),
-            status: "staged".into(),
+            status: if stays_disabled { "disabled" } else { "staged" }.into(),
             repository,
             source_url: saved_url,
             added_at,
@@ -2632,6 +2643,36 @@ mod tests {
             })
             .unwrap();
         (root, catalog, staging, game)
+    }
+
+    #[test]
+    fn updating_a_disabled_mod_keeps_the_new_version_disabled_in_its_profile() {
+        let (root, catalog, _, _) = setup();
+        let source = root.path().join("source");
+        fs::create_dir_all(source.join("plugins")).unwrap();
+        fs::write(source.join("plugins/sample.asi"), b"mod").unwrap();
+        for version in ["1", "2"] {
+            let inspection = catalog
+                .inspect_import(source.to_string_lossy().into(), SourceKind::Folder)
+                .unwrap();
+            let staged = catalog
+                .stage_import(request(&inspection, "sample", "Sample", version))
+                .unwrap();
+            assert_eq!(
+                staged.status,
+                if version == "1" { "staged" } else { "disabled" }
+            );
+            if version == "1" {
+                catalog.disable_mod("sample".into(), false).unwrap();
+                assert_eq!(catalog.list_mods().unwrap()[0].status, "disabled");
+            }
+        }
+        let mods = catalog.list_mods().unwrap();
+        assert_eq!(mods[0].version, "2");
+        assert_eq!(mods[0].status, "disabled");
+        let connection = catalog.connect().unwrap();
+        let disabled: i64 = connection.query_row("SELECT COUNT(*) FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE v.mod_id='sample' AND d.status='disabled'", [], |row| row.get(0)).unwrap();
+        assert_eq!(disabled, 2);
     }
 
     fn archive(path: &Path, entries: &[(&str, &[u8])]) {
