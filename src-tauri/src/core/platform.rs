@@ -28,6 +28,21 @@ pub fn linux_asset(name: &str) -> bool {
 
 pub fn linux_only(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
+    let windows_supported = text.lines().any(|line| {
+        line.contains("windows")
+            && ![
+                "not for windows",
+                "windows is not supported",
+                "windows unsupported",
+                "windows not supported",
+                "windows not available",
+                "not tested on windows",
+                "windows not tested",
+                "does not support windows",
+            ]
+            .iter()
+            .any(|phrase| line.contains(phrase))
+    });
     text.lines().any(|line| {
         if line.contains("windows")
             && ![
@@ -46,6 +61,24 @@ pub fn linux_only(text: &str) -> bool {
             .split(|c: char| !c.is_ascii_alphanumeric())
             .filter(|word| !word.is_empty())
             .collect::<Vec<_>>();
+        if line.contains("pengvin")
+            && !windows_supported
+            && ![
+                "not for pengvin",
+                "not pengvin",
+                "no pengvin",
+                "not available for pengvin",
+            ]
+            .iter()
+            .any(|phrase| line.contains(phrase))
+            && (line.contains("for pengvin")
+                || line.contains("pengvin only")
+                || line.contains("only pengvin")
+                || line.contains("pengvin (linux)")
+                || line.contains("pengvin mod"))
+        {
+            return true;
+        }
         words.windows(2).any(|pair| {
             matches!(
                 pair,
@@ -150,6 +183,16 @@ mod tests {
         assert!(runners("VISE is required; Windows only.").is_empty());
         assert!(linux_only("Linux-only build"));
         assert!(linux_only("Only for Linux"));
+        assert!(linux_only("A native PengVIn mod for GTA VI"));
+        assert!(linux_only("For PengVIn, needs VISE."));
+        assert!(linux_only("PengVIn (Linux) only"));
+        assert!(!linux_only("Works on Windows and PengVIn"));
+        assert!(!linux_only(
+            "This fork targets Windows; the separate PengVIn implementation is excluded."
+        ));
+        assert!(!linux_only("Install for Windows.\nInstall for PengVIn."));
+        assert!(linux_only("Not for Windows.\nFor PengVIn, needs VISE."));
+        assert!(!linux_only("Not for PengVIn"));
         assert!(!linux_only("Windows and Linux builds"));
     }
 }

@@ -12,7 +12,10 @@ The experimental **Discovery** page searches VISE, GTA6Mods, GTA6 Mods FR,
 GTA6-Mods.io, and known public Git repositories. It can prefill a result in
 **Add Mod**. Matching website and Git listings are grouped; installed mods are identified. Filter by
 source or category, sort by popularity, date, or installed update status when
-available, and use the page controls to see more results.
+available, and use the page controls to see more results. Enable **Hide
+Installed** to omit mods already in your catalog, including staged, deployed,
+and disabled mods. It filters the current page; pagination remains available
+when that page contains only installed mods.
 
 Discovery loads default results on your first visit each session. Search with
 an empty query to reload them, or select a source to narrow them. Clear buttons
@@ -22,12 +25,19 @@ listing's source means a source confirms compatibility with your configured
 runner; hover or focus it for details. Unconfirmed or unlisted compatibility is
 not shown. VISE and ViceHook requirements are omitted because VISE includes
 ViceHook compatibility; other listed requirements remain visible.
+Results are paired for the default two-column layout when more are available;
+an unmatched final result leaves an empty slot instead of duplicating a listing.
 Curated Git
 results are manually selected public repositories and use repository previews.
 Repositories that return not found or gone are hidden automatically; temporary
 network or GitHub errors do not hide results. They are not endorsements or affiliations.
+The curated list includes SuperEpicFuntime's public GTA VI mods. Where a Windows
+VISE fork exists, it is preferred over a Linux/PengVIn-only original; explicitly
+Linux/PengVIn-only projects are excluded. Projects in development may not yet
+have a stable release.
 GTA6 Mods FR navigation and legal pages are excluded. Its thumbnails and
-descriptions appear when its public pages are accessible; if it blocks requests,
+descriptions appear when its public pages are accessible; Discovery uses taller
+previews across window sizes. If it blocks requests,
 results from the other sources remain usable.
 GTA6-Mods.io lists public mods and supports hosted downloads or linked Git releases.
 

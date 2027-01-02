@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { discoveryBrowserUrl, discoveryCategory, discoveryRequirements, filterDiscovery } from "../../../src/lib/discovery.ts"
+import { discoveryBrowserUrl, discoveryCategory, discoveryPage, discoveryRequirements, filterDiscovery } from "../../../src/lib/discovery.ts"
 import { isWebSource, sourceLabel } from "../../../src/lib/github.ts"
 
 const mods = [
@@ -22,6 +22,49 @@ test("discovery sorts installed updates ahead of installed and unknown mods", ()
 
 test("default source order preserves each provider's listing order", () => {
   assert.deepEqual(filterDiscovery([mods[2], mods[0], mods[1]], { source: "", category: "", sort: "source" }, {}).map((mod) => mod.name), ["C", "A", "B"])
+})
+
+test("hide installed filters staged, disabled and deployed mods across matched URLs", () => {
+  const entries = [
+    { ...mods[0], installedId: "a", installedStatus: "staged" },
+    { ...mods[1], installedId: "b", installedStatus: "disabled" },
+    { ...mods[2], installedStatus: "enabled" },
+    { name: "D", url: "https://vise.website/mod/d", urls: ["https://gta6-mods.io/mods/d"] },
+    { name: "E", url: "https://vise.website/mod/e", repository: "owner/e" },
+    { name: "F", url: "https://vise.website/mod/f" },
+  ]
+  const installed = { "https://gta6-mods.io/mods/d": { version: "1" }, "https://github.com/owner/e": { version: "1" } }
+  assert.deepEqual(filterDiscovery(entries, { source: "", category: "", sort: "source", hideInstalled: true }, installed).map((mod) => mod.name), ["F"])
+  assert.equal(filterDiscovery(entries, { source: "", category: "", sort: "source", hideInstalled: false }, installed).length, 6)
+  assert.deepEqual(filterDiscovery(entries, { source: "VISE", category: "Scripts", sort: "source", hideInstalled: true }, installed), [])
+})
+
+test("discovery pairs odd pages with the next result without duplicates or dropping entries", async () => {
+  const filters = { source: "", category: "", sort: "source" }
+  const raw = [
+    { mods: [mods[0], mods[1], mods[2]], errors: [], hasMore: true },
+    { mods: [{ name: "D" }, { name: "E" }, { name: "F" }], errors: [], hasMore: true },
+    { mods: [{ name: "G" }], errors: [], hasMore: false },
+  ]
+  const calls = []
+  const load = async (page) => { calls.push(page); return raw[page - 1] }
+  assert.deepEqual((await discoveryPage(1, filters, {}, load)).mods.map((mod) => mod.name), ["A", "B", "C", "D"])
+  assert.deepEqual((await discoveryPage(2, filters, {}, load)).mods.map((mod) => mod.name), ["E", "F"])
+  assert.equal((await discoveryPage(2, filters, {}, load)).hasMore, true)
+  assert.deepEqual((await discoveryPage(3, filters, {}, load)).mods.map((mod) => mod.name), ["G"])
+  assert.equal((await discoveryPage(3, filters, {}, load)).hasMore, false)
+  assert.deepEqual(raw[1].mods.map((mod) => mod.name), ["D", "E", "F"])
+})
+
+test("discovery keeps a filtered empty page navigable and balances the last available page", async () => {
+  const filters = { source: "", category: "", sort: "source", hideInstalled: true }
+  const raw = [
+    { mods: [{ name: "A", installedId: "a" }], errors: [], hasMore: true },
+    { mods: [{ name: "B" }], errors: [], hasMore: false },
+  ]
+  const load = async (page) => raw[page - 1]
+  assert.deepEqual(await discoveryPage(1, filters, {}, load), { mods: [], errors: [], hasMore: true })
+  assert.deepEqual(await discoveryPage(2, filters, {}, load), { mods: [{ name: "B" }], errors: [], hasMore: false })
 })
 
 test("browser prefers Git, VISE, GTA6Mods, then GTA6 Mods FR", () => {

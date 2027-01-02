@@ -84,7 +84,11 @@ and replacing saved values.
 Moonpool can import Git releases, supported mod websites (including
 GTA6-Mods.io), archives, local folders, and standalone files. The experimental Discovery page can prefill
 Add Mod and loads default results on your first visit each session; verify
-third-party publishers and files independently. Import review automatically
+third-party publishers and files independently. Enable **Hide Installed** to
+omit mods already in your catalog; Discovery shows taller image previews.
+Curated Git results include SuperEpicFuntime's public GTA VI mods and prefer
+Windows/VISE forks over Linux/PengVIn-only originals.
+Import review automatically
 maps `addon-packs/` and `mods/addon-packs/` to `mods/addon-packs/`.
 Companion files beside a root script or plugin keep their relative paths under
 `scripts/` or `plugins/`.

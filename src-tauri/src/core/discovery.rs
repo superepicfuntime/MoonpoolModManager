@@ -472,6 +472,36 @@ fn repositories(query: &str) -> Vec<DiscoveryMod> {
             "Native GTA VI mod loader for Lua scripts and plugins",
         ),
         (
+            "superepicfuntime/UniversalSettings",
+            "Universal Settings",
+            "Native pause-menu settings for installed VISE mods",
+        ),
+        (
+            "superepicfuntime/PandaMart",
+            "Panda Mart",
+            "Adds VISE phone apps for gameplay and money-based purchases",
+        ),
+        (
+            "superepicfuntime/NoWitnesses",
+            "No Witnesses",
+            "Prevents unseen quiet kills from giving a wanted level; Windows VISE fork",
+        ),
+        (
+            "superepicfuntime/LivelyNPCs",
+            "Lively NPCs",
+            "Adapts street life to time, weather and wanted level; Windows VISE fork",
+        ),
+        (
+            "superepicfuntime/BetterPartner",
+            "Better Partner",
+            "Adds a partner to GTA VI through VISE",
+        ),
+        (
+            "superepicfuntime/SteamControllerPlus",
+            "Steam Controller Plus",
+            "Steam Controller support for GTA VI using Tequila Native; in development",
+        ),
+        (
             "dtrack2/better-exhaust-flames",
             "Better Exhaust Flames",
             "Adds customizable exhaust flames to vehicles",
@@ -516,7 +546,6 @@ fn repositories(query: &str) -> Vec<DiscoveryMod> {
             "Nearby Secrets",
             "Helps locate nearby secrets in GTA VI",
         ),
-        ("Leering/PandaMart", "Panda Mart", "Panda Mart gameplay mod"),
         (
             "jnsdias/smart-trunk",
             "Smart Trunk",
@@ -674,16 +703,6 @@ fn repositories(query: &str) -> Vec<DiscoveryMod> {
             "Removes rubber banding from races",
         ),
         (
-            "mirrox1337/lively-npcs",
-            "Lively NPCs",
-            "Adapts street life to time, weather and wanted level",
-        ),
-        (
-            "SilentProvider244/no-witnesses",
-            "No Witnesses",
-            "Prevents unseen quiet kills from giving a wanted level",
-        ),
-        (
             "AvixWinner/open-all-interiors",
             "Open All Interiors",
             "Opens locked interiors and adds indoor weapons and teleports",
@@ -737,11 +756,6 @@ fn repositories(query: &str) -> Vec<DiscoveryMod> {
             "KronosQC21/Kronos-True-Traffic",
             "Kronos True Traffic",
             "Adds traffic reactions to sirens, lane changes and flashing lights",
-        ),
-        (
-            "SilentProvider244/radio-memory",
-            "Radio Memory",
-            "Remembers whether the radio was on when switching cars",
         ),
         (
             "maltyjava/VI-Reinforced-Vehicle-Parts",
@@ -1838,6 +1852,40 @@ mod tests {
                 .collect::<std::collections::HashSet<_>>()
                 .len()
         );
+    }
+
+    #[test]
+    fn curated_repositories_include_owned_windows_mods_and_exclude_pengvin_originals() {
+        for (query, repository) in [
+            ("universal settings", "superepicfuntime/UniversalSettings"),
+            ("panda mart", "superepicfuntime/PandaMart"),
+            ("no witnesses", "superepicfuntime/NoWitnesses"),
+            ("lively npcs", "superepicfuntime/LivelyNPCs"),
+            ("better partner", "superepicfuntime/BetterPartner"),
+            ("steam controller", "superepicfuntime/SteamControllerPlus"),
+        ] {
+            assert!(
+                repositories(query)
+                    .iter()
+                    .any(|item| item.repository.as_deref() == Some(repository)),
+                "{query}"
+            );
+        }
+        for repository in [
+            "SilentProvider244/no-witnesses",
+            "mirrox1337/lively-npcs",
+            "SilentProvider244/radio-memory",
+            "Leering/PandaMart",
+            "superepicfuntime/ViseTweaks",
+            "superepicfuntime/ViDiag",
+        ] {
+            assert!(
+                !repositories("")
+                    .iter()
+                    .any(|item| item.repository.as_deref() == Some(repository)),
+                "{repository}"
+            );
+        }
     }
 
     #[test]
