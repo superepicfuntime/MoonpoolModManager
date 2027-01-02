@@ -2370,7 +2370,7 @@ dependencies = [
 
 [[package]]
 name = "modmanager"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "dirs",
  "dunce",
@@ -2380,6 +2380,7 @@ dependencies = [
  "regex",
  "reqwest 0.12.28",
  "rusqlite",
+ "same-file",
  "semver",
  "serde",
  "serde_json",

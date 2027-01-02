@@ -1,9 +1,77 @@
 use reqwest::blocking::Client;
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use super::error::CoreError;
 use super::github::AGENT;
+
+static README_HTML_IMAGE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r#"(?is)<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']"#).unwrap());
+static README_MARKDOWN_IMAGE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?i)!\[[^\]]*]\(([^)\s]+)").unwrap());
+static README_LINK: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\[([^\]]+)]\([^)]+\)").unwrap());
+static FR_LINKS: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r#"(?is)<a\b[^>]*href=["']([^"']+)["'][^>]*>(.*?)</a>"#).unwrap()
+});
+static FR_IMAGES: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r#"(?is)<img\b[^>]*>"#).unwrap());
+static FR_SOURCE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r#"(?i)\bdata-src\s*=\s*["']([^"']+)["']"#).unwrap());
+static FR_FALLBACK: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r#"(?i)\bsrc\s*=\s*["']([^"']+)["']"#).unwrap());
+static FR_TITLE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?is)<h[1-6]\b[^>]*>(.*?)</h[1-6]>").unwrap());
+static FR_META: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r#"(?is)<meta\b[^>]*property\s*=\s*["']og:image["'][^>]*content\s*=\s*["']([^"']+)["'][^>]*>"#).unwrap()
+});
+static FR_OPEN: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r#"(?is)<div\b[^>]*\bclass\s*=\s*["'][^"']*\bcdt-translated-content-description\b[^"']*["'][^>]*>"#).unwrap()
+});
+static FR_TAGS: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?is)</?div\b[^>]*>").unwrap());
+static FR_PARAGRAPHS: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?is)<p\b[^>]*>(.*?)</p>").unwrap());
+static HTML_TAG: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?is)<[^>]+>").unwrap());
+
+#[derive(Default)]
+pub(crate) struct DiscoveryCache {
+    available: std::collections::HashMap<String, (bool, Instant)>,
+    details: std::collections::HashMap<String, (RepositoryDetails, Instant)>,
+}
+
+impl DiscoveryCache {
+    fn cached_available(&self, repo: &str) -> Option<bool> {
+        self.available
+            .get(repo)
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(60))
+            .map(|(value, _)| *value)
+    }
+    fn store_available(&mut self, repo: &str, value: Option<bool>) {
+        if let Some(value) = value {
+            self.available.insert(repo.into(), (value, Instant::now()));
+        }
+    }
+    fn cached_details(&self, repo: &str) -> Option<RepositoryDetails> {
+        self.details
+            .get(repo)
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(120))
+            .map(|(value, _)| value.clone())
+    }
+    fn store_details(&mut self, repo: &str, value: RepositoryDetails) {
+        if value.0.is_some()
+            || value.1.is_some()
+            || !value.2.is_empty()
+            || value.3
+            || !value.4.is_empty()
+        {
+            self.details.insert(repo.into(), (value, Instant::now()));
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,7 +109,12 @@ pub struct DiscoveryResult {
     pub has_more: bool,
 }
 
-pub fn discover(query: &str, page: usize, source: &str) -> Result<DiscoveryResult, CoreError> {
+pub(crate) fn discover(
+    query: &str,
+    page: usize,
+    source: &str,
+    cache: &std::sync::Mutex<DiscoveryCache>,
+) -> Result<DiscoveryResult, CoreError> {
     let query = query.trim();
     if query.len() > 100 {
         return Err(error("search must be 100 characters or fewer"));
@@ -84,7 +157,18 @@ pub fn discover(query: &str, page: usize, source: &str) -> Result<DiscoveryResul
                 "Git repositories",
                 scope.spawn(|| {
                     Ok(curated_page(repositories(query), page, |repo| {
-                        repository_available(&client, repo)
+                        let cached = cache
+                            .lock()
+                            .ok()
+                            .and_then(|cache| cache.cached_available(repo));
+                        if let Some(value) = cached {
+                            return value;
+                        }
+                        let value = repository_available_status(&client, repo);
+                        if let Ok(mut cache) = cache.lock() {
+                            cache.store_available(repo, value);
+                        }
+                        value.unwrap_or(true)
                     }))
                 }),
             ));
@@ -115,7 +199,7 @@ pub fn discover(query: &str, page: usize, source: &str) -> Result<DiscoveryResul
     if result.mods.is_empty() {
         result.has_more = false;
     }
-    enrich_repositories(&client, &mut result.mods);
+    enrich_repositories(&client, &mut result.mods, cache);
     Ok(result)
 }
 
@@ -159,9 +243,9 @@ fn curated_page(
     (selected.into_iter().skip(offset).collect(), more)
 }
 
-fn repository_available(client: &Client, repo: &str) -> bool {
+fn repository_available_status(client: &Client, repo: &str) -> Option<bool> {
     if repo.is_empty() {
-        return false;
+        return Some(false);
     }
     let response = client
         .head(format!("https://github.com/{repo}"))
@@ -171,23 +255,27 @@ fn repository_available(client: &Client, repo: &str) -> bool {
         Ok(response) => repository_status(repo, response.status()),
         Err(error) => {
             log::warn!("could not check curated repository {repo}: {error}");
-            true
+            None
         }
     }
 }
 
-fn repository_status(repo: &str, status: reqwest::StatusCode) -> bool {
+fn repository_status(repo: &str, status: reqwest::StatusCode) -> Option<bool> {
     match status {
-        reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE => false,
-        status if status.is_success() || status.is_redirection() => true,
+        reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE => Some(false),
+        status if status.is_success() || status.is_redirection() => Some(true),
         status => {
             log::warn!("could not check curated repository {repo}: {status}");
-            true
+            None
         }
     }
 }
 
-fn enrich_repositories(client: &Client, mods: &mut Vec<DiscoveryMod>) {
+fn enrich_repositories(
+    client: &Client,
+    mods: &mut Vec<DiscoveryMod>,
+    cache: &std::sync::Mutex<DiscoveryCache>,
+) {
     let mut candidates = mods
         .iter_mut()
         .filter(|item| {
@@ -203,14 +291,29 @@ fn enrich_repositories(client: &Client, mods: &mut Vec<DiscoveryMod>) {
             for item in chunk {
                 let repo = item.repository.clone().unwrap();
                 let client = client.clone();
-                jobs.push((
-                    item,
-                    scope.spawn(move || repository_details(&client, &repo)),
-                ));
+                let cached = cache
+                    .lock()
+                    .ok()
+                    .and_then(|cache| cache.cached_details(&repo));
+                if let Some(details) = cached {
+                    jobs.push((item, Some(details), None));
+                } else {
+                    jobs.push((
+                        item,
+                        None,
+                        Some(scope.spawn(move || repository_details(&client, &repo))),
+                    ));
+                }
             }
-            for (item, job) in jobs {
-                if let Ok(Ok((summary, thumbnail, runners, linux_only, dependencies))) = job.join()
-                {
+            for (item, details, job) in jobs {
+                let details = details.or_else(|| {
+                    let value = job?.join().ok()?.ok()?;
+                    if let Ok(mut cache) = cache.lock() {
+                        cache.store_details(item.repository.as_deref()?, value.clone());
+                    }
+                    Some(value)
+                });
+                if let Some((summary, thumbnail, runners, linux_only, dependencies)) = details {
                     item.dependencies = dependencies;
                     item.runners = super::platform::merge_runners(&item.runners, &runners);
                     if item.sources.len() == 1 {
@@ -252,6 +355,14 @@ fn repository_details(client: &Client, repo: &str) -> Result<RepositoryDetails, 
         .send()
         .map_err(error)?;
     if !response.status().is_success() {
+        if response.status() != reqwest::StatusCode::NOT_FOUND
+            && response.status() != reqwest::StatusCode::GONE
+        {
+            return Err(error(format!(
+                "curated README returned {}",
+                response.status()
+            )));
+        }
         return Ok((None, None, Vec::new(), false, Vec::new()));
     }
     let mut content = String::new();
@@ -272,8 +383,7 @@ fn repository_details(client: &Client, repo: &str) -> Result<RepositoryDetails, 
 
 fn readme_details(content: &str, repo: &str) -> (Option<String>, Option<String>) {
     let mut thumbnail = None;
-    let html_image = regex::Regex::new(r#"(?is)<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']"#).unwrap();
-    let markdown_image = regex::Regex::new(r"(?i)!\[[^\]]*]\(([^)\s]+)").unwrap();
+    let (html_image, markdown_image) = (&*README_HTML_IMAGE, &*README_MARKDOWN_IMAGE);
     for raw in html_image
         .captures_iter(content)
         .chain(markdown_image.captures_iter(content))
@@ -290,7 +400,7 @@ fn readme_details(content: &str, repo: &str) -> (Option<String>, Option<String>)
         }
     }
     let mut summary = Vec::new();
-    let links = regex::Regex::new(r"\[([^\]]+)]\([^)]+\)").unwrap();
+    let links = &*README_LINK;
     for block in content.split("\n\n") {
         let lines = block
             .lines()
@@ -925,12 +1035,13 @@ fn gta6mods_fr(client: &Client, query: &str) -> Result<Vec<DiscoveryMod>, CoreEr
         .map_err(error)?
         .text()
         .map_err(error)?;
-    let links = regex::Regex::new(r#"(?is)<a\b[^>]*href=["']([^"']+)["'][^>]*>(.*?)</a>"#)
-        .map_err(error)?;
-    let images = regex::Regex::new(r#"(?is)<img\b[^>]*>"#).map_err(error)?;
-    let source = regex::Regex::new(r#"(?i)\bdata-src\s*=\s*["']([^"']+)["']"#).map_err(error)?;
-    let fallback = regex::Regex::new(r#"(?i)\bsrc\s*=\s*["']([^"']+)["']"#).map_err(error)?;
-    let title = regex::Regex::new(r"(?is)<h[1-6]\b[^>]*>(.*?)</h[1-6]>").map_err(error)?;
+    let (links, images, source, fallback, title) = (
+        &*FR_LINKS,
+        &*FR_IMAGES,
+        &*FR_SOURCE,
+        &*FR_FALLBACK,
+        &*FR_TITLE,
+    );
     let cards = html.contains("mod-title") || html.contains("titre-mods");
     let mut found = Vec::new();
     let mut thumbnails = std::collections::HashMap::new();
@@ -1067,7 +1178,7 @@ fn fr_details(client: &Client, url: &str) -> Result<(String, Option<String>), Co
         .map_err(error)?
         .text()
         .map_err(error)?;
-    let meta = regex::Regex::new(r#"(?is)<meta\b[^>]*property\s*=\s*["']og:image["'][^>]*content\s*=\s*["']([^"']+)["'][^>]*>"#).map_err(error)?;
+    let meta = &*FR_META;
     let thumbnail = meta
         .captures(&html)
         .and_then(|capture| capture.get(1))
@@ -1079,18 +1190,12 @@ fn fr_details(client: &Client, url: &str) -> Result<(String, Option<String>), Co
 }
 
 fn fr_description(html: &str) -> String {
-    let Ok(open) = regex::Regex::new(
-        r#"(?is)<div\b[^>]*\bclass\s*=\s*["'][^"']*\bcdt-translated-content-description\b[^"']*["'][^>]*>"#,
-    ) else {
-        return String::new();
-    };
+    let open = &*FR_OPEN;
     let Some(open) = open.find(html) else {
         return String::new();
     };
     let rest = &html[open.end()..];
-    let Ok(tags) = regex::Regex::new(r"(?is)</?div\b[^>]*>") else {
-        return String::new();
-    };
+    let tags = &*FR_TAGS;
     let mut depth = 1;
     for tag in tags.find_iter(rest) {
         if tag.as_str().starts_with("</") {
@@ -1099,9 +1204,7 @@ fn fr_description(html: &str) -> String {
             depth += 1;
         }
         if depth == 0 {
-            let Ok(paragraphs) = regex::Regex::new(r"(?is)<p\b[^>]*>(.*?)</p>") else {
-                return String::new();
-            };
+            let paragraphs = &*FR_PARAGRAPHS;
             return paragraphs
                 .captures_iter(&rest[..tag.start()])
                 .map(|capture| text(capture.get(1).unwrap().as_str()))
@@ -1113,9 +1216,7 @@ fn fr_description(html: &str) -> String {
 }
 
 fn text(value: &str) -> String {
-    let value = regex::Regex::new(r"(?is)<[^>]+>")
-        .unwrap()
-        .replace_all(value, " ");
+    let value = HTML_TAG.replace_all(value, " ");
     value
         .replace("&amp;", "&")
         .replace("&rsquo;", "’")
@@ -1490,6 +1591,44 @@ fn error(message: impl std::fmt::Display) -> CoreError {
 mod tests {
     use super::*;
     #[test]
+    fn caches_confirmed_availability_and_meaningful_details_only() {
+        let mut cache = DiscoveryCache::default();
+        cache.store_available(
+            "owner/repo",
+            repository_status("owner/repo", reqwest::StatusCode::NOT_FOUND),
+        );
+        cache.store_available(
+            "owner/transient",
+            repository_status("owner/transient", reqwest::StatusCode::TOO_MANY_REQUESTS),
+        );
+        assert_eq!(cache.cached_available("owner/repo"), Some(false));
+        assert_eq!(cache.cached_available("owner/transient"), None);
+        cache.available.insert(
+            "owner/repo".into(),
+            (false, Instant::now() - Duration::from_secs(61)),
+        );
+        assert_eq!(cache.cached_available("owner/repo"), None);
+
+        cache.store_details("owner/empty", (None, None, Vec::new(), false, Vec::new()));
+        assert!(cache.cached_details("owner/empty").is_none());
+        cache.store_details(
+            "owner/repo",
+            (Some("summary".into()), None, Vec::new(), false, Vec::new()),
+        );
+        assert_eq!(
+            cache.cached_details("owner/repo").unwrap().0.as_deref(),
+            Some("summary")
+        );
+        cache.details.insert(
+            "owner/repo".into(),
+            (
+                (None, None, Vec::new(), true, Vec::new()),
+                Instant::now() - Duration::from_secs(121),
+            ),
+        );
+        assert!(cache.cached_details("owner/repo").is_none());
+    }
+    #[test]
     fn fr_listing_prefers_lazy_thumbnail_over_placeholder() {
         let source = regex::Regex::new(r#"(?i)\bdata-src\s*=\s*["']([^"']+)["']"#).unwrap();
         let fallback = regex::Regex::new(r#"(?i)\bsrc\s*=\s*["']([^"']+)["']"#).unwrap();
@@ -1704,16 +1843,20 @@ mod tests {
     #[test]
     fn curated_repository_status_hides_only_confirmed_broken_links() {
         for status in [reqwest::StatusCode::NOT_FOUND, reqwest::StatusCode::GONE] {
-            assert!(!repository_status("owner/repo", status));
+            assert_eq!(repository_status("owner/repo", status), Some(false));
         }
         for status in [
             reqwest::StatusCode::OK,
             reqwest::StatusCode::MOVED_PERMANENTLY,
+        ] {
+            assert_eq!(repository_status("owner/repo", status), Some(true));
+        }
+        for status in [
             reqwest::StatusCode::FORBIDDEN,
             reqwest::StatusCode::TOO_MANY_REQUESTS,
             reqwest::StatusCode::SERVICE_UNAVAILABLE,
         ] {
-            assert!(repository_status("owner/repo", status));
+            assert_eq!(repository_status("owner/repo", status), None);
         }
     }
 

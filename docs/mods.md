@@ -222,8 +222,14 @@ excludes release documentation and images from deployment.
 - Linked repositories are checked at startup and on request. Folder mods are
   compared with their source folder. The Dashboard shows when updates were last
   checked and a summary if any checks failed; Activity keeps the individual
-  errors. The Library also marks failed checks on the mod row. Manual mod
-  update checks also check for a new Moonpool release.
+  Dashboard check errors. The Library also marks failed checks on the mod row;
+  Library bulk checks and updates show failures without adding them to Activity
+  Errors. Manual mod update checks also check for a new Moonpool release.
+- The Dashboard **Library Snapshot** lists recently changed mods rather than
+  alphabetical order. Activity names each mod for staging, deployment, disabling,
+  rollback, and removal; when a mod has been removed, its ID is retained.
+- Confirmations use silent, Moonpool-styled dialogs. Cancel is focused by
+  default; Escape cancels, and focus returns to the action that opened it.
 - Folder updates append the next unused iterator when the manifest repeats
   the staged version (`1.0.0-1`, `1.0.0-2`), without incrementing the base
   version. A different explicit manifest version is preserved. Known

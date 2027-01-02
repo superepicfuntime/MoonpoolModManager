@@ -1,5 +1,5 @@
-/** Runs one call at a time; calls made meanwhile share a single follow-up run. */
-export function coalesce(run: () => Promise<void>): () => Promise<void> {
+/** Runs one call at a time; callers can opt out of queuing a follow-up. */
+export function coalesce(run: () => Promise<void>): (followUp?: boolean) => Promise<void> {
   let running: Promise<void> | null = null
   let queued: Promise<void> | null = null
   function start(): Promise<void> {
@@ -7,8 +7,9 @@ export function coalesce(run: () => Promise<void>): () => Promise<void> {
     running = current
     return current
   }
-  return () => {
+  return (followUp = true) => {
     if (!running) return start()
+    if (!followUp) return queued ?? running
     queued ??= running.catch(() => undefined).then(() => { queued = null; return start() })
     return queued
   }

@@ -110,8 +110,15 @@ export function modIdConflict(id: string, mods: CatalogMod[], ignore?: string): 
   return normalized ? mods.find((mod) => mod.id.toLowerCase() === normalized && mod.id.toLowerCase() !== ignore?.toLowerCase()) : undefined
 }
 
-export function listMods(): Promise<CatalogMod[]> {
-  return command<CatalogMod[]>("list_mods")
+let modLists: { normal?: Promise<CatalogMod[]>; refresh?: Promise<CatalogMod[]> } = {}
+export function listMods(refresh = false): Promise<CatalogMod[]> {
+  const key = refresh ? "refresh" : "normal"
+  if (modLists[key]) return modLists[key]
+  const request = command<CatalogMod[]>("list_mods", refresh ? { refresh: true } : undefined).finally(() => {
+    if (modLists[key] === request) delete modLists[key]
+  })
+  modLists[key] = request
+  return request
 }
 
 export function openModFolder(modId: string, version: string, source = false): Promise<void> {

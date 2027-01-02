@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -12,6 +14,41 @@ use super::import;
 use super::{exclusions, paths};
 
 const RECORD: &str = "moonpool.json";
+
+#[derive(Default)]
+pub(super) struct RecoveryCache(HashMap<PathBuf, CachedDirectory>);
+
+struct CachedDirectory {
+    modified: Option<SystemTime>,
+    checked: Instant,
+    versions: Vec<(String, PathBuf)>,
+}
+
+fn directory_versions(
+    path: &Path,
+    cache: &mut RecoveryCache,
+    force: bool,
+) -> Result<Option<Vec<(String, PathBuf)>>, CoreError> {
+    let modified = fs::metadata(path)?.modified().ok();
+    if !force
+        && let Some(cached) = cache.0.get(path)
+        && cached.modified.is_some()
+        && cached.modified == modified
+        && cached.checked.elapsed() < Duration::from_secs(5)
+    {
+        return Ok((!cached.versions.is_empty()).then(|| cached.versions.clone()));
+    }
+    let versions = version_dirs(path)?.unwrap_or_default();
+    cache.0.insert(
+        path.to_path_buf(),
+        CachedDirectory {
+            modified,
+            checked: Instant::now(),
+            versions: versions.clone(),
+        },
+    );
+    Ok((!versions.is_empty()).then_some(versions))
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +102,22 @@ fn regular(path: &Path) -> Result<bool, CoreError> {
 }
 
 pub(super) fn write_mod(connection: &Connection, id: &str) -> Result<(), CoreError> {
+    write_mod_versions(connection, id, None)
+}
+
+pub(super) fn write_mod_version(
+    connection: &Connection,
+    id: &str,
+    version: &str,
+) -> Result<(), CoreError> {
+    write_mod_versions(connection, id, Some(version))
+}
+
+fn write_mod_versions(
+    connection: &Connection,
+    id: &str,
+    only: Option<&str>,
+) -> Result<(), CoreError> {
     let staging: Option<String> = connection.query_row(
         "SELECT staging_path FROM profile_paths WHERE profile_id=(SELECT id FROM active_profile)",
         [],
@@ -118,6 +171,9 @@ pub(super) fn write_mod(connection: &Connection, id: &str) -> Result<(), CoreErr
         })?
         .collect::<Result<Vec<_>, _>>()?;
     for (version_id, version, imported_at, archive, payload) in versions {
+        if only.is_some_and(|only| only != version) {
+            continue;
+        }
         let mut query = connection.prepare("SELECT relative_path,destination,sha256,size_bytes,explicit_destination,exclusion_override,explicit_exclusion,config_override FROM version_files WHERE version_id=?1 ORDER BY relative_path")?;
         let files = query
             .query_map([version_id], |row| {
@@ -190,7 +246,11 @@ fn error_msg(value: impl std::fmt::Display) -> CoreError {
     error(value.to_string())
 }
 
-pub(super) fn sync(connection: &mut Connection) -> Result<(), CoreError> {
+pub(super) fn sync(
+    connection: &mut Connection,
+    cache: &Mutex<RecoveryCache>,
+    force: bool,
+) -> Result<(), CoreError> {
     let staging: Option<String> = connection.query_row(
         "SELECT staging_path FROM profile_paths WHERE profile_id=(SELECT id FROM active_profile)",
         [],
@@ -203,8 +263,12 @@ pub(super) fn sync(connection: &mut Connection) -> Result<(), CoreError> {
     if !regular(staging)? {
         return Ok(());
     }
+    let mut cache = cache
+        .lock()
+        .map_err(|_| error("staging recovery cache is unavailable"))?;
     let mut known = HashMap::<String, HashSet<String>>::new();
     let mut aliases = HashMap::<PathBuf, String>::new();
+    let mut mod_roots = HashMap::<String, HashSet<PathBuf>>::new();
     let mut query = connection.prepare(
         "SELECT m.id,v.version,v.payload_path FROM mods m JOIN mod_versions v ON v.mod_id=m.id",
     )?;
@@ -217,24 +281,27 @@ pub(super) fn sync(connection: &mut Connection) -> Result<(), CoreError> {
     })? {
         let (id, version, payload) = row?;
         if let Some(root) = paths::staged_root(staging, &payload)? {
+            mod_roots
+                .entry(id.clone())
+                .or_default()
+                .insert(root.clone());
             aliases.insert(root, id.clone());
         }
         known.entry(id).or_default().insert(version);
     }
     drop(query);
+    let known_ids = known
+        .keys()
+        .map(|id| (id.to_ascii_lowercase(), id.clone()))
+        .collect::<HashMap<_, _>>();
     for (id, versions) in &known {
-        let roots = aliases
-            .iter()
-            .filter(|(_, value)| *value == id)
-            .map(|(root, _)| root.clone())
-            .chain(std::iter::once(staging.join(id)))
-            .collect::<Vec<_>>();
+        let mut roots = mod_roots.get(id).cloned().unwrap_or_default();
+        roots.insert(staging.join(id));
         for root in roots {
             for version in versions {
                 let path = root.join(version);
-                if regular(&path.join("payload"))? && !path.join(RECORD).exists() {
-                    write_mod(connection, id)?;
-                    break;
+                if !path.join(RECORD).exists() && regular(&path.join("payload"))? {
+                    write_mod_version(connection, id, version)?;
                 }
             }
         }
@@ -253,12 +320,7 @@ pub(super) fn sync(connection: &mut Connection) -> Result<(), CoreError> {
             let canonical = aliases
                 .get(&mod_dir.path())
                 .cloned()
-                .or_else(|| {
-                    known
-                        .keys()
-                        .find(|known| known.eq_ignore_ascii_case(&id))
-                        .cloned()
-                })
+                .or_else(|| known_ids.get(&id.to_ascii_lowercase()).cloned())
                 .unwrap_or_else(|| id.clone());
             if matches!(id.as_str(), ".modmanager" | "backups" | "mods")
                 || paths::id(&id).is_err()
@@ -266,16 +328,24 @@ pub(super) fn sync(connection: &mut Connection) -> Result<(), CoreError> {
             {
                 continue;
             }
-            let Some(versions) = version_dirs(&mod_dir.path())? else {
+            let known_versions = known.get(&canonical);
+            let cached = cache.0.get(&mod_dir.path());
+            let incomplete = known_versions.is_some_and(|known| {
+                cached.is_none_or(|cached| {
+                    let cached = cached
+                        .versions
+                        .iter()
+                        .map(|(version, _)| version)
+                        .collect::<HashSet<_>>();
+                    known.iter().any(|version| !cached.contains(version))
+                })
+            });
+            let Some(versions) =
+                directory_versions(&mod_dir.path(), &mut cache, force || incomplete)?
+            else {
                 continue;
             };
             for (version, path) in versions {
-                if known
-                    .get(&canonical)
-                    .is_some_and(|known| known.contains(&version))
-                {
-                    continue;
-                }
                 if known
                     .get(&canonical)
                     .is_some_and(|known| known.contains(&version))
@@ -685,6 +755,110 @@ mod tests {
                 source_url: None,
             })
             .unwrap();
+    }
+
+    #[test]
+    fn single_version_sidecar_updates_leave_other_versions_untouched() {
+        let (root, staging, _, catalog) = setup();
+        stage(root.path(), &catalog, "sample", "1");
+        stage(root.path(), &catalog, "sample", "2");
+        stage(root.path(), &catalog, "sample", "3");
+        let other = staging.join("sample/1/moonpool.json");
+        let third = staging.join("sample/3/moonpool.json");
+        fs::remove_file(&other).unwrap();
+        fs::remove_file(&third).unwrap();
+        catalog
+            .set_dependencies(
+                "sample".into(),
+                "2".into(),
+                vec![Dependency {
+                    id: "base".into(),
+                    range: None,
+                    optional: false,
+                }],
+            )
+            .unwrap();
+        assert!(!other.exists());
+        assert!(!third.exists());
+        let changed: serde_json::Value =
+            serde_json::from_slice(&fs::read(staging.join("sample/2/moonpool.json")).unwrap())
+                .unwrap();
+        assert_eq!(changed["dependencies"][0]["id"], "base");
+        catalog.list_mods().unwrap();
+        assert!(other.exists());
+        assert!(third.exists());
+        for (version, path) in [("1", &other), ("3", &third)] {
+            let record: StagedVersion = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert_eq!(record.version, version);
+        }
+    }
+
+    #[test]
+    fn cached_recovery_still_backfills_missing_records_and_forced_refresh_finds_new_versions() {
+        let (root, staging, _, catalog) = setup();
+        stage(root.path(), &catalog, "sample", "1");
+        catalog.list_mods().unwrap();
+        let mod_dir = staging.join("sample");
+        let cached = |cache: &RecoveryCache| {
+            cache
+                .0
+                .values()
+                .find(|entry| {
+                    entry
+                        .versions
+                        .iter()
+                        .any(|(version, path)| version == "1" && path.ends_with("sample/1"))
+                })
+                .unwrap()
+                .versions
+                .len()
+        };
+        assert_eq!(cached(&catalog.recovery.lock().unwrap()), 1);
+        let checked = catalog
+            .recovery
+            .lock()
+            .unwrap()
+            .0
+            .values()
+            .next()
+            .unwrap()
+            .checked;
+        catalog.list_mods().unwrap();
+        assert_eq!(
+            catalog
+                .recovery
+                .lock()
+                .unwrap()
+                .0
+                .values()
+                .next()
+                .unwrap()
+                .checked,
+            checked
+        );
+        fs::remove_file(mod_dir.join("1/moonpool.json")).unwrap();
+        catalog.list_mods().unwrap();
+        assert!(mod_dir.join("1/moonpool.json").is_file());
+        fs::create_dir_all(mod_dir.join("2/payload/plugins")).unwrap();
+        fs::write(mod_dir.join("2/payload/plugins/sample.asi"), b"mod").unwrap();
+        let record = fs::read_to_string(mod_dir.join("1/moonpool.json")).unwrap();
+        let mut record: serde_json::Value = serde_json::from_str(&record).unwrap();
+        record["version"] = "2".into();
+        fs::write(
+            mod_dir.join("2/moonpool.json"),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(catalog.list_mods_refreshed(true).unwrap()[0].version, "2");
+        assert!(
+            catalog
+                .recovery
+                .lock()
+                .unwrap()
+                .0
+                .values()
+                .any(|entry| entry.versions.iter().any(|(version, _)| version == "2"))
+        );
     }
 
     #[test]

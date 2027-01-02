@@ -2,6 +2,12 @@ use rusqlite::{Connection, OptionalExtension, params};
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::LazyLock;
+
+static REQUIREMENT: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(?i)\b(vise|vicehook|vice hook)\b[^0-9\n]{0,30}v?(\d+\.\d+(?:\.\d+)?)")
+        .unwrap()
+});
 
 use super::catalog::Catalog;
 use super::error::CoreError;
@@ -52,12 +58,13 @@ impl Catalog {
     ) -> Result<std::collections::HashMap<String, Vec<DependencyWarning>>, CoreError> {
         let connection = self.connect()?;
         let mut issues = std::collections::HashMap::new();
-        for entry in Self::list_mods_connection(&connection)? {
+        let mut candidates = None;
+        for entry in Self::basic_mods_connection(&connection)? {
             if entry.status == "disabled" {
                 continue;
             }
             let version_id = version_id(&connection, &entry.id, &entry.version)?;
-            let warnings = warnings(&connection, version_id)?;
+            let warnings = warnings_with_candidates(&connection, version_id, &mut candidates)?;
             if !warnings.is_empty() {
                 issues.insert(entry.id, warnings);
             }
@@ -83,7 +90,7 @@ impl Catalog {
             transaction.execute("INSERT INTO version_dependencies (version_id, dependency_id, range, optional) VALUES (?1, ?2, ?3, ?4)", params![version_id, dependency.id, dependency.range, dependency.optional])?;
         }
         transaction.execute("INSERT INTO history (profile_id, mod_id, action, detail) VALUES ((SELECT id FROM active_profile), ?1, 'dependencies_saved', ?2)", params![mod_id, format!("Updated dependencies for {version}")])?;
-        super::staging_recovery::write_mod(&transaction, &mod_id)?;
+        super::staging_recovery::write_mod_version(&transaction, &mod_id, &version)?;
         transaction.commit()?;
         Ok(())
     }
@@ -122,6 +129,16 @@ pub(super) fn dependencies(
 pub(super) fn warnings(
     connection: &Connection,
     version_id: i64,
+) -> Result<Vec<DependencyWarning>, CoreError> {
+    warnings_with_candidates(connection, version_id, &mut None)
+}
+
+type Candidates = Vec<(String, String, bool, String, String)>;
+
+fn warnings_with_candidates(
+    connection: &Connection,
+    version_id: i64,
+    candidates: &mut Option<Candidates>,
 ) -> Result<Vec<DependencyWarning>, CoreError> {
     let mut warnings = Vec::new();
     for dependency in dependencies(connection, version_id)? {
@@ -197,7 +214,12 @@ pub(super) fn warnings(
             ),
             None => ("missing", "The dependency is not installed.".into()),
         };
-        let suggestions = suggestions(connection, &dependency.id, dependency.range.as_deref())?;
+        let suggestions = suggestions(
+            connection,
+            &dependency.id,
+            dependency.range.as_deref(),
+            candidates,
+        )?;
         warnings.push(DependencyWarning {
             id: dependency.id,
             range: dependency.range,
@@ -213,38 +235,42 @@ fn suggestions(
     connection: &Connection,
     id: &str,
     range: Option<&str>,
+    candidates: &mut Option<Candidates>,
 ) -> Result<Vec<DependencySuggestion>, CoreError> {
     let requirement = range.map(requirement).transpose().ok().flatten();
     if range.is_some() && requirement.is_none() {
         return Ok(Vec::new());
     }
-    let mut query = connection.prepare("SELECT m.id,m.name,m.loader,v.version,COALESCE(d.status,'staged') FROM mods m JOIN mod_versions v ON v.mod_id=m.id LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) ORDER BY m.id,v.id DESC")?;
+    if candidates.is_none() {
+        let mut query = connection.prepare("SELECT m.id,m.name,m.loader,v.version,COALESCE(d.status,'staged') FROM mods m JOIN mod_versions v ON v.mod_id=m.id LEFT JOIN deployments d ON d.version_id=v.id AND d.profile_id=(SELECT id FROM active_profile) ORDER BY m.id,v.id DESC")?;
+        let rows = query.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?;
+        *candidates = Some(rows.collect::<Result<Vec<_>, _>>()?);
+    }
     let mut result = Vec::new();
-    for row in query.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, bool>(2)?,
-            row.get::<_, String>(3)?,
-            row.get::<_, String>(4)?,
-        ))
-    })? {
-        let (mod_id, name, loader, version, status) = row?;
+    for (mod_id, name, loader, version, status) in candidates.as_ref().unwrap() {
         let exact = mod_id.eq_ignore_ascii_case(id);
         if !exact
             && !((id.eq_ignore_ascii_case("vise")
                 || id.eq_ignore_ascii_case("vicehook")
                 || id.eq_ignore_ascii_case("vice-hook"))
-                && loader)
-            && normalized(&name) != normalized(id)
+                && *loader)
+            && normalized(name) != normalized(id)
         {
             continue;
         }
         if let Some(requirement) = &requirement
-            && !(loader
+            && !(*loader
                 && (id.eq_ignore_ascii_case("vicehook") || id.eq_ignore_ascii_case("vice-hook")))
         {
-            let Some(version_value) = parse_version(&version) else {
+            let Some(version_value) = parse_version(version) else {
                 continue;
             };
             if !requirement.matches(&version_value) {
@@ -254,10 +280,10 @@ fn suggestions(
         result.push((
             exact,
             DependencySuggestion {
-                mod_id,
-                name,
-                version,
-                status,
+                mod_id: mod_id.clone(),
+                name: name.clone(),
+                version: version.clone(),
+                status: status.clone(),
             },
         ));
     }
@@ -464,9 +490,7 @@ fn parses_optional_dependencies_and_abi_requirements() {
 
 pub(super) fn requirements(text: &str) -> Vec<Dependency> {
     let mut result = Vec::new();
-    let pattern =
-        regex::Regex::new(r"(?i)\b(vise|vicehook|vice hook)\b[^0-9\n]{0,30}v?(\d+\.\d+(?:\.\d+)?)")
-            .unwrap();
+    let pattern = &*REQUIREMENT;
     for line in text.lines() {
         if line.to_ascii_lowercase().contains("optional") {
             continue;

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { ask } from "@tauri-apps/plugin-dialog"
+import { confirmAction as ask } from "@/lib/confirmation"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { errorMessage } from "@/lib/errors"

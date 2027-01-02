@@ -15,13 +15,23 @@ cleanup uses the existing individual removal command after a single UI
 confirmation, preserving the selected and enabled versions. Each operation
 remains individually rollback-safe; partial failures are reported and the
 remaining list is refreshed.
+Dialogs keep their title and close control visible while the content scrolls.
+Activity headers place actions beside descriptions when space allows, and
+Discovery adds a third result column on wide windows. Import and edit
+destination controls wrap instead of shrinking the text field below 120px.
 
 `core/mod_settings.rs` resolves configuration files for the current profile and
 version from explicit/import metadata and known configuration destinations.
 It reads deployed copies without modifying immutable staging, verifies archive
 or staged defaults against stored hashes, and saves explicit text changes with
 backups and hash conflict detection. Generated game configuration is linked only
-when its filename or parent matches the mod ID and no other mod claims it.
+when its filename or folder matches the mod ID, or a deployed file's filename
+or mod-specific folder; shared folders alone do not identify a mod, and files
+claimed by another mod are not linked. The generated scan extends deeper only
+into matching folders and also scans custom deployment folders; it skips
+symlinks and VISE runtime data.
+Ownership for the active profile is read once per scan, rather than checked
+for each staged file. Shared scans are reused across enabled mods.
 `paths::vise_runtime_data` excludes `scripts/.data/` and `bin/scripts/.data/`
 from generated discovery and explicit configuration overrides.
 The native configuration text editor overlays lightweight syntax colors without
@@ -58,6 +68,14 @@ in the sidebar. Failed Settings and Edit Mod saves can revert to their last
 saved drafts without issuing another backend mutation. The sidebar tracks
 unread errors using a local cursor; opening Activity marks the latest recorded
 occurrence as read.
+Confirmations use a themed in-app Radix dialog with custom buttons and safe
+cancel focus; they never open an operating-system popup or play a system sound.
+Dashboard snapshot IDs are
+ordered by profile-scoped mod activity with import dates as a fallback; Activity
+resolves current mod names when available and preserves IDs for removed mods.
+Library bulk update checks and staging failures are shown in their UI without
+recording Activity errors; per-mod update checks still retain their status in
+`update_checks`, and individual or Dashboard checks can still record errors.
 Minor validation errors retain their notification and history entry but are not
 included in the sidebar unread count.
 
@@ -66,7 +84,10 @@ feedback and by a catalog-side file lock for cross-process launch protection.
 `Catalog::deployment_guard` lets launch report active deployments without
 blocking; `launch_game` holds the guard while spawning so an active deployment
 cannot race with it. The corresponding runner is checked for known launchers;
-an open launcher alone does not mean the game is running.
+an open launcher alone does not mean the game is running. The UI locks launch
+immediately; a successful spawn starts a 10-second grace period in the shared
+catalog launch cache and UI. Process detection is suppressed during that period,
+then refreshed to unlock or show a running game. Failed spawns do not start it.
 
 Mod website parsing lives in `core/web_sources.rs` independently of Tauri.
 Experimental discovery uses `core/discovery.rs`: VISE, GTA6Mods.site, GTA6-Mods.io,
@@ -76,7 +97,35 @@ explicitly selecting a failed source shows its error. The UI hands selected URLs
 to normal Add Mod review.
 Curated Git repositories are checked concurrently before pagination; confirmed
 404 or 410 responses remove entries, while network and rate-limit failures keep
-them visible to avoid hiding valid links.
+them visible to avoid hiding valid links. Availability and meaningful README
+details are briefly cached per catalog; transient failures and empty details
+are retried. Website API and HTML responses are reused only within a single
+Git fallback operation, so a later update check starts fresh.
+Folder update checks query only folder mods, without running configuration
+discovery for unrelated mods. Library focus events share in-flight verification
+and folder scans instead of queueing redundant follow-up scans; explicit
+refreshes still run after mutations. Deployment verification hashes a managed
+hard link once only when the staged and deployed paths identify the same
+physical file; copies are checked independently.
+Internal diagnostics and mod-list operations use a basic catalog listing;
+only Library-facing listing adds generated-configuration discovery and new
+default checks. Deployment planning and verification reuse the ownership
+record within a destination check, and dependency suggestions share candidate
+versions across one diagnostics call. Ownership diagnostics read active-profile
+priorities once when an owned destination has other claimants.
+Launch polling reuses process snapshots and briefly caches launcher detection;
+generated configuration scans share traversal and ownership claims across
+enabled mods in a Library listing. Folder checks hash baseline files, not new
+paths, and config-backup preview hashes only the selected candidate. Staging
+repair tries verified external candidates before extracting an archive.
+Unchanged deployments reuse the ownership observed at the pre-write safety
+check; changed files and conflicts still check current ownership. Activity
+history has separate filtered/unfiltered queries and scoped indexes for history
+and rollback; catalog migration replaces the older profile-history index.
+Catalog layout migration is cached per instance while still checking legacy
+paths and pending recovery; discovery and website parsing reuse compiled
+regexes. Config merge previews parse each input once, and archive fallback
+configurations share a basename index.
 Git links found on supported pages take precedence; GTA6Modding is update-only.
 Platform metadata filters explicit Linux assets and Linux-only releases, while
 runner names are parsed from release notes and descriptions as informational
@@ -119,9 +168,16 @@ the staging folder contains game originals.
 
 When a staging folder is selected or Library is refreshed, Moonpool imports
 untracked version folders automatically as staged entries; it never deploys
-them. Per-version records preserve editable metadata and are backfilled for
-catalog entries without one. Older folders without records use their payload
-and embedded metadata to infer destinations; missing source paths are not guessed.
+them. Per-version records preserve editable metadata; every catalog version
+missing one is backfilled during the same sync. Older folders without records
+use their payload and embedded metadata to infer destinations; missing source
+paths are not guessed.
+Recovery still enumerates staging roots and checks known sidecars; cached
+version-directory listings expire after five seconds or when the directory
+changes. The sync indexes known mod IDs and roots once and checks cached version
+membership without nested scans. An explicit Library refresh forces a fresh scan.
+Per-version dependency edits and missing-sidecar backfills update only the
+affected version's record; global mod edits still refresh all versions.
 
 Deployment profiles use the `active_profile` SQLite view for profile-scoped
 queries. Staged mods remain global; `profile_selections` stores each profile's

@@ -28,10 +28,17 @@ the staged default when available. Deploy the mod first to save changes. A
 default can be restored from a verified archive or staged copy; Moonpool asks
 before replacing an existing game file and keeps a backup in staging. Common
 configuration files are detected automatically; **Edit** can mark other files as
-configuration. Newly generated game configuration is recognized when its name
-or containing folder matches the mod ID. VISE runtime data under
-`scripts/.data/` is never linked as mod configuration. UTF-8 text up to 1 MB
-is supported. Syntax colors cover INI/CFG, JSON, TOML, YAML, and XML; unknown
+configuration. After deployment, newly generated game configuration is recognized
+when its name or containing folder matches the mod ID, a deployed file's name
+(for example, `Example.asi` matches both `Example.ini` and
+`Example-settings.ini`), or a mod-specific folder used by a deployed file.
+Generic folders such as `plugins/` are not enough on their own; a shared
+folder alone is not enough to link a file, but a matching filename can still
+identify it. A file claimed by another mod is not linked, including a
+destination reserved by another staged version. VISE runtime data
+under `scripts/.data/` and `bin/scripts/.data/` is never linked as mod
+configuration. UTF-8 text up to 1 MB is supported. Syntax colors cover
+INI/CFG, JSON, TOML, YAML, and XML; unknown
 text stays plain. Editing is text-only. Library keeps **Mod settings** visible
 but disabled when no configuration is detected.
 
@@ -59,6 +66,10 @@ before restoring one.
 - **Launch Game** detects LARP, Vodka, and Tequila launchers near the game
   folder, or uses an executable or Steam URL that you choose. An open launcher
   does not mark the game as running; Moonpool checks its corresponding runner.
+  The button locks immediately after you choose it. After a successful launch
+  request it waits 10 seconds before checking whether the game opened; if it
+  is not detected, the button unlocks for retry. A launch failure unlocks
+  immediately.
   Launch is blocked while mod operations are in progress, including deployment,
   rollback, staging updates, profile switching, and configuration changes. This
   also applies to operations from another Moonpool window. It warns before

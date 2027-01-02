@@ -237,14 +237,26 @@ impl Catalog {
             }
             // Earlier versions hard linked configurations, so mods saved settings
             // into the staged copy. Those are still the user's settings.
-            if !config && hash(&staged)? != record.sha256 {
+            let staged_hash = if config { None } else { Some(hash(&staged)?) };
+            if staged_hash
+                .as_deref()
+                .is_some_and(|hash| hash != record.sha256)
+            {
                 return Err(deployment(format!(
                     "staged file changed: {}; re-import a known-good version before deploying",
                     record.relative
                 )));
             }
-            let (status, owner_id, existing_hash, detail) =
-                inspect_destination(&connection, &game, &record.destination, &mod_id, &version)?;
+            let current_owner = owner(&connection, &record.destination)?;
+            let (status, owner_id, existing_hash, detail) = inspect_destination(
+                &connection,
+                &game,
+                &record.destination,
+                &mod_id,
+                &version,
+                staged_hash.as_deref().map(|hash| (staged.as_path(), hash)),
+                current_owner.as_ref(),
+            )?;
             let status = if status == PlanStatus::OtherMod
                 && let Some(owner) = &owner_id
                 && super::ownership::resolved(&connection, &record.destination, &mod_id, owner)?
@@ -253,7 +265,7 @@ impl Catalog {
             } else {
                 status
             };
-            let changed = if let Some(current_owner) = owner(&connection, &record.destination)? {
+            let changed = if let Some(current_owner) = current_owner {
                 current_owner.mod_id != mod_id
                     || current_owner.hash != record.sha256
                     || existing_hash.as_deref() != Some(record.sha256.as_str())
@@ -735,6 +747,7 @@ impl Catalog {
             entries,
         };
         let journal_id = insert_journal(&connection, &journal)?;
+        let mut unchanged_owners = HashMap::new();
         let result = (|| {
             for index in 0..selected.len() {
                 let (record, item, _) = &selected[index];
@@ -748,18 +761,21 @@ impl Catalog {
                 if destination.exists()
                     && item.existing_hash == Some(record.sha256.clone())
                     && !matches!(item.status, PlanStatus::Unowned | PlanStatus::Edited)
-                    && owner(&connection, &record.destination)?.is_none_or(|owner| {
+                {
+                    let current_owner = owner(&connection, &record.destination)?;
+                    if current_owner.as_ref().is_none_or(|owner| {
                         owner.mod_id == request.mod_id
                             && (owner.mode == "symlink") == (item.mode == Mode::Symlink)
-                    })
-                {
-                    if hash(&destination)? != record.sha256 {
-                        return Err(deployment(format!(
-                            "{} changed after review; refresh the plan",
-                            record.destination
-                        )));
+                    }) {
+                        if hash(&destination)? != record.sha256 {
+                            return Err(deployment(format!(
+                                "{} changed after review; refresh the plan",
+                                record.destination
+                            )));
+                        }
+                        unchanged_owners.insert(record.destination.clone(), current_owner);
+                        continue;
                     }
-                    continue;
                 }
                 if let Some((path, expected)) = &entry.rollback_backup {
                     let backup_path = staging.join(path);
@@ -841,7 +857,11 @@ impl Catalog {
                 if !entry.changed {
                     if item.status == PlanStatus::Ready
                         && item.existing_hash.as_deref() == Some(record.sha256.as_str())
-                        && let Some(current_owner) = owner(&connection, &record.destination)?
+                        && let Some(current_owner) = match unchanged_owners.get(&record.destination)
+                        {
+                            Some(current_owner) => current_owner.clone(),
+                            None => owner(&connection, &record.destination)?,
+                        }
                         && current_owner.mod_id == request.mod_id
                         && current_owner.version != request.version
                     {
@@ -1263,7 +1283,7 @@ impl Catalog {
         entries: &[RecoveryEntry],
     ) -> Result<Vec<String>, CoreError> {
         let connection = self.connect()?;
-        let mods = Self::list_mods_connection(&connection)?;
+        let mods = Self::basic_mods_connection(&connection)?;
         let conflicts = super::ownership::conflicts(&connection, &mods)?;
         let mut query = connection.prepare("SELECT p.destination,p.mod_id,p.version_file_id FROM ownership_priority p WHERE p.profile_id=(SELECT id FROM active_profile) AND p.overrider_mod_id=?1 AND p.restore=1")?;
         let candidates = query
@@ -1444,18 +1464,25 @@ fn verify_deployment(
             continue;
         }
         let owner = owner(connection, &record.destination)?;
-        let current =
-            match inspect_destination(connection, &game, &record.destination, mod_id, version) {
-                Ok((PlanStatus::Unsafe | PlanStatus::Edited, _, _, detail)) => {
-                    issues.push(format!("{}: {detail}", record.destination));
-                    continue;
-                }
-                Ok((_, _, current, _)) => current,
-                Err(error) => {
-                    issues.push(format!("{}: {error}", record.destination));
-                    continue;
-                }
-            };
+        let current = match inspect_destination(
+            connection,
+            &game,
+            &record.destination,
+            mod_id,
+            version,
+            None,
+            owner.as_ref(),
+        ) {
+            Ok((PlanStatus::Unsafe | PlanStatus::Edited, _, _, detail)) => {
+                issues.push(format!("{}: {detail}", record.destination));
+                continue;
+            }
+            Ok((_, _, current, _)) => current,
+            Err(error) => {
+                issues.push(format!("{}: {error}", record.destination));
+                continue;
+            }
+        };
         let staged = staging
             .join(paths::relative(&payload)?)
             .join(paths::relative(&record.relative)?);
@@ -1468,7 +1495,18 @@ fn verify_deployment(
                 continue;
             }
             Ok(_) => {
-                if hash(&staged)? != record.sha256 {
+                let target = game.join(paths::relative(&record.destination)?);
+                let linked = owner
+                    .as_ref()
+                    .is_some_and(|owner| owner.mod_id == mod_id && hard_link_mode(&owner.mode))
+                    && same_hard_link(&staged, &target);
+                let staged_hash = if linked { current.clone() } else { None };
+                let staged_hash = if let Some(hash) = staged_hash {
+                    hash
+                } else {
+                    hash(&staged)?
+                };
+                if staged_hash != record.sha256 {
                     issues.push(format!(
                         "{}: staged file does not match its recorded hash",
                         record.destination
@@ -1686,30 +1724,32 @@ fn inspect_destination(
     destination: &str,
     mod_id: &str,
     version: &str,
+    known: Option<(&Path, &str)>,
+    owner: Option<&Owner>,
 ) -> Result<(PlanStatus, Option<String>, Option<String>, String), CoreError> {
-    let owner = owner(connection, destination)?;
     let target = game.join(paths::relative(destination)?);
     if fs::symlink_metadata(&target).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-        if owner.as_ref().is_none_or(|owner| owner.mode != "symlink") {
+        if owner.is_none_or(|owner| owner.mode != "symlink") {
             return Ok((
                 PlanStatus::Unsafe,
-                owner.as_ref().map(|owner| owner.mod_id.clone()),
+                owner.map(|owner| owner.mod_id.clone()),
                 None,
                 "An unowned or unexpected symbolic link exists at this destination.".into(),
             ));
         }
         let (_, staging) = roots(connection)?;
-        let expected = staging.join(paths::relative(&owner.as_ref().unwrap().staged)?);
+        let expected = staging.join(paths::relative(&owner.unwrap().staged)?);
         if fs::canonicalize(&target).ok() != fs::canonicalize(&expected).ok() {
             return Ok((
                 PlanStatus::Edited,
-                owner.as_ref().map(|owner| owner.mod_id.clone()),
+                owner.map(|owner| owner.mod_id.clone()),
                 None,
                 "The managed symbolic link target was changed.".into(),
             ));
         }
     }
-    let existing = match existing(game, destination) {
+    let known = known.filter(|_| owner.is_some_and(|owner| hard_link_mode(&owner.mode)));
+    let existing = match existing_with_known(game, destination, known) {
         Ok(value) => value,
         Err(CoreError::Deployment(message)) => {
             return Ok((PlanStatus::Unsafe, None, None, message));
@@ -1720,7 +1760,7 @@ fn inspect_destination(
         if owner.mod_id != mod_id {
             return Ok((
                 PlanStatus::OtherMod,
-                Some(owner.mod_id),
+                Some(owner.mod_id.clone()),
                 existing,
                 "Another mod owns this destination.".into(),
             ));
@@ -1728,7 +1768,7 @@ fn inspect_destination(
         if existing.as_ref().is_some_and(|value| value != &owner.hash) {
             return Ok((
                 PlanStatus::Edited,
-                Some(owner.mod_id),
+                Some(owner.mod_id.clone()),
                 existing,
                 "The deployed file was edited.".into(),
             ));
@@ -1736,7 +1776,7 @@ fn inspect_destination(
         if owner.version == version && existing.is_some() {
             return Ok((
                 PlanStatus::Ready,
-                Some(owner.mod_id),
+                Some(owner.mod_id.clone()),
                 existing,
                 "Already deployed and verified.".into(),
             ));
@@ -1744,14 +1784,14 @@ fn inspect_destination(
         if owner.version == version && existing.is_none() {
             return Ok((
                 PlanStatus::Ready,
-                Some(owner.mod_id),
+                Some(owner.mod_id.clone()),
                 None,
                 "Managed file is missing; deployment will restore it.".into(),
             ));
         }
         return Ok((
             PlanStatus::Ready,
-            Some(owner.mod_id),
+            Some(owner.mod_id.clone()),
             existing,
             "This mod owns the destination; its version can be updated.".into(),
         ));
@@ -1773,6 +1813,34 @@ fn inspect_destination(
 }
 
 fn existing(game: &Path, destination: &str) -> Result<Option<String>, CoreError> {
+    existing_with_known(game, destination, None)
+}
+
+fn hard_link_mode(mode: &str) -> bool {
+    matches!(mode, "hard_link" | "hard_link_only")
+}
+
+fn same_hard_link(left: &Path, right: &Path) -> bool {
+    match same_file::is_same_file(left, right) {
+        Ok(same) => same,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                log::warn!(
+                    "could not compare hard-link identities for {} and {}: {error}",
+                    left.display(),
+                    right.display()
+                );
+            }
+            false
+        }
+    }
+}
+
+fn existing_with_known(
+    game: &Path,
+    destination: &str,
+    known: Option<(&Path, &str)>,
+) -> Result<Option<String>, CoreError> {
     let path = game.join(paths::relative(destination)?);
     let mut current = game.to_path_buf();
     for component in path
@@ -1822,6 +1890,11 @@ fn existing(game: &Path, destination: &str) -> Result<Option<String>, CoreError>
         }
     }
     if path.exists() {
+        if let Some((staged, hash)) = known
+            && same_hard_link(&path, staged)
+        {
+            return Ok(Some(hash.into()));
+        }
         hash(&path).map(Some)
     } else {
         Ok(None)
@@ -2526,6 +2599,26 @@ mod tests {
         assert!(!game.join("plugins/a.asi").exists());
         assert!(!game.join("plugins").exists());
         assert_eq!(catalog.list_mods().unwrap()[0].status, "disabled");
+    }
+
+    #[test]
+    fn recognizes_hard_links_without_treating_equal_copies_as_the_same_file() {
+        let (root, catalog, staging, game) = setup();
+        stage(root.path(), &catalog, "sample", "1", b"mod");
+        let staged = staging.join("sample/1/payload/plugins/a.asi");
+        let copy = root.path().join("copy.asi");
+        fs::copy(&staged, &copy).unwrap();
+        assert!(!same_hard_link(&staged, &copy));
+        fs::hard_link(&staged, game.join("linked.asi")).unwrap();
+        assert!(same_hard_link(&staged, &game.join("linked.asi")));
+        assert!(!same_hard_link(&staged, &game.join("missing.asi")));
+        apply(&catalog, "sample", "1", vec![]).unwrap();
+        let destination = game.join("plugins/a.asi");
+        assert!(same_hard_link(&staged, &destination));
+        assert!(catalog.verify_deployments().unwrap()["sample"].is_empty());
+        super::super::files::set_readonly(&destination, false).unwrap();
+        fs::write(&destination, b"edited").unwrap();
+        assert!(catalog.verify_deployments().unwrap()["sample"][0].contains("edited"));
     }
 
     #[test]

@@ -7,6 +7,26 @@
 Entries are grouped by version; historical versions without a standalone release
 are marked below.
 
+## 1.7.12
+
+- Add an offline Changelog popup beside the sidebar version.
+- Detect configuration created after deployment by matching deployed filenames
+  (`Example.asi` matches `Example.ini` and `Example-settings.ini`) or a mod-specific
+  folder; avoid shared-folder guesses and files claimed by another mod.
+- Show recently changed mods in the Dashboard Library Snapshot and identify mods
+  by name in Activity, including staged, deployed, and disabled actions.
+- Keep Launch Game locked immediately and wait 10 seconds after a successful
+  launch request before checking whether the game opened. Failed launches unlock
+  immediately.
+- Keep bulk update failures visible in Library without adding them to Activity
+  Errors. Use silent, Moonpool-styled confirmation dialogs with custom buttons.
+- Improve narrow layouts, keep dialog headers and close controls visible while
+  scrolling, and use a third Discovery column on wide windows.
+- Speed up filesystem and diagnostics work: reuse website data, Discovery
+  enrichment, ownership and process observations, config parsing and archive
+  scans, and add scoped history indexes. Restore all missing staging records in
+  one sync while retaining immutable versions and conflict checks.
+
 ## 1.7.11
 
 - Speed up Discovery by checking sources concurrently and show a loading

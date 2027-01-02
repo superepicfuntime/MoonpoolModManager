@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,7 @@ pub struct GameLaunch {
     pub detected: bool,
     pub available: bool,
     pub running: bool,
+    pub launching: bool,
     pub deploying: bool,
     pub critical: bool,
     pub error: Option<String>,
@@ -43,6 +45,52 @@ const GAMES: [&str; 6] = [
     "larp.exe",
     "tequila.exe",
 ];
+const LAUNCH_GRACE: Duration = Duration::from_secs(10);
+
+pub(super) struct LaunchCache {
+    system: System,
+    launcher: Option<(String, Option<PathBuf>, Instant)>,
+    started: Option<(String, Instant)>,
+}
+
+impl Default for LaunchCache {
+    fn default() -> Self {
+        Self {
+            system: System::new(),
+            launcher: None,
+            started: None,
+        }
+    }
+}
+
+impl LaunchCache {
+    fn launching(&self, target: &str) -> bool {
+        self.started.as_ref().is_some_and(|(saved, started)| {
+            started.elapsed() < LAUNCH_GRACE
+                && if cfg!(windows) {
+                    saved.eq_ignore_ascii_case(target)
+                } else {
+                    saved == target
+                }
+        })
+    }
+
+    fn start(&mut self, target: &str) {
+        self.started = Some((target.into(), Instant::now()));
+    }
+
+    fn launcher(&mut self, game: &str) -> Option<PathBuf> {
+        if let Some((key, value, checked)) = &self.launcher
+            && key == game
+            && checked.elapsed() < Duration::from_secs(2)
+        {
+            return value.clone();
+        }
+        let value = detect_launcher(game);
+        self.launcher = Some((game.into(), value.clone(), Instant::now()));
+        value
+    }
+}
 
 impl Catalog {
     pub fn game_launch(&self) -> Result<GameLaunch, CoreError> {
@@ -59,15 +107,37 @@ impl Catalog {
                 Ok(()) => (Some(target.to_owned()), false, None),
                 Err(error) => (Some(target.to_owned()), false, Some(error.to_string())),
             },
-            None => match game.as_deref().and_then(detect_launcher) {
+            None => match game.as_deref().and_then(|game| {
+                self.launch
+                    .lock()
+                    .unwrap_or_else(|failure| {
+                        log::warn!("launch cache was poisoned: {failure}");
+                        failure.into_inner()
+                    })
+                    .launcher(game)
+            }) {
                 Some(path) => (Some(path.to_string_lossy().into_owned()), true, None),
                 None => (None, false, None),
             },
         };
+        let (launching, running) = if let Some(target) = target.as_deref() {
+            let mut cache = self.launch.lock().unwrap_or_else(|failure| {
+                log::warn!("launch cache was poisoned: {failure}");
+                failure.into_inner()
+            });
+            let launching = cache.launching(target);
+            (
+                launching,
+                !launching && game_running_in(&mut cache.system, target),
+            )
+        } else {
+            (false, false)
+        };
         Ok(GameLaunch {
             configured_target: saved.target,
             available: target.is_some() && error.is_none(),
-            running: target.as_deref().is_some_and(game_running),
+            running,
+            launching,
             deploying: self.deployment_guard()?.is_none(),
             critical: self.critical_guard()?.is_none(),
             target,
@@ -107,6 +177,12 @@ impl Catalog {
                 message: "the game is already running".into(),
             });
         }
+        if launch.launching {
+            return Err(CoreError::InvalidPath {
+                field: "game executable",
+                message: "the game is already launching; wait for it to open".into(),
+            });
+        }
         let arguments = parse_arguments(&launch.arguments)?;
         if is_steam(&target) {
             #[cfg(target_os = "windows")]
@@ -143,6 +219,13 @@ impl Catalog {
             detach(&mut command);
             command.spawn().map_err(CoreError::from)?;
         }
+        self.launch
+            .lock()
+            .unwrap_or_else(|failure| {
+                log::warn!("launch cache was poisoned: {failure}");
+                failure.into_inner()
+            })
+            .start(&target);
 
         fn detach(command: &mut Command) {
             #[cfg(windows)]
@@ -213,9 +296,12 @@ fn is_steam(target: &str) -> bool {
     target.starts_with("steam://")
 }
 
-fn game_running(target: &str) -> bool {
-    let mut system = System::new();
+fn game_running_in(system: &mut System, target: &str) -> bool {
     system.refresh_processes(ProcessesToUpdate::All, true);
+    process_running(system, target)
+}
+
+fn process_running(system: &System, target: &str) -> bool {
     let configured = if is_steam(target) {
         None
     } else {
@@ -455,6 +541,31 @@ mod tests {
     use crate::core::catalog::catalog_path;
 
     #[test]
+    fn launcher_cache_rechecks_missing_folders_and_reuses_recent_results() {
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        std::fs::create_dir(&game).unwrap();
+        let game = game.to_str().unwrap();
+        let mut cache = LaunchCache::default();
+        assert!(cache.launcher(game).is_none());
+        std::fs::write(Path::new(game).join("tequila-launcher.exe"), b"fixture").unwrap();
+        assert!(cache.launcher(game).is_none());
+        cache.launcher.as_mut().unwrap().2 -= Duration::from_secs(3);
+        assert!(
+            cache
+                .launcher(game)
+                .unwrap()
+                .ends_with("tequila-launcher.exe")
+        );
+        assert!(
+            cache
+                .launcher(game)
+                .unwrap()
+                .ends_with("tequila-launcher.exe")
+        );
+    }
+
+    #[test]
     fn parses_arguments_and_validates_launch_targets() {
         assert_eq!(
             parse_arguments("--play --profile \"two words\" --flag=\"quoted value\"").unwrap(),
@@ -512,7 +623,41 @@ mod tests {
     #[test]
     fn detects_an_already_running_executable() {
         let executable = std::env::current_exe().unwrap();
-        assert!(game_running(executable.to_str().unwrap()));
+        assert!(game_running_in(
+            &mut System::new(),
+            executable.to_str().unwrap()
+        ));
+    }
+
+    #[test]
+    fn launch_grace_suppresses_detection_for_ten_seconds_and_blocks_duplicate_requests() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(&root.path().join("data")));
+        let executable = std::env::current_exe().unwrap();
+        let target = executable.to_str().unwrap();
+        catalog
+            .save_game_launch(GameLaunchSettings {
+                target: Some(target.into()),
+                arguments: String::new(),
+            })
+            .unwrap();
+        assert!(catalog.game_launch().unwrap().running);
+        catalog.launch.lock().unwrap().start(target);
+        let status = catalog.game_launch().unwrap();
+        assert!(status.launching);
+        assert!(!status.running);
+        assert!(!catalog.launch.lock().unwrap().launching("different"));
+        assert!(
+            catalog
+                .launch_game()
+                .unwrap_err()
+                .to_string()
+                .contains("already launching")
+        );
+        catalog.launch.lock().unwrap().started.as_mut().unwrap().1 -= Duration::from_secs(10);
+        let status = catalog.game_launch().unwrap();
+        assert!(!status.launching);
+        assert!(status.running);
     }
 
     #[test]

@@ -114,7 +114,7 @@ impl Catalog {
             ));
         }
         let connection = self.connect()?;
-        let mods = Catalog::list_mods_connection(&connection)?
+        let mods = Catalog::basic_mods_connection(&connection)?
             .into_iter()
             .map(|item| ModListItem {
                 id: item.id,
@@ -173,7 +173,7 @@ impl Catalog {
             }
         }
         let connection = self.connect()?;
-        let current = Catalog::list_mods_connection(&connection)?;
+        let current = Catalog::basic_mods_connection(&connection)?;
         for item in &mut list.mods {
             item.status = Some(
                 current
@@ -927,7 +927,7 @@ mod tests {
             .unwrap();
         let data: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(data["schemaVersion"], 2);
-        assert_eq!(data["catalogVersion"], 26);
+        assert_eq!(data["catalogVersion"], 27);
         assert_eq!(data["mods"][1]["sourceUrl"], "https://example.com/sample");
         assert_eq!(data["mods"][1]["status"], "enabled");
         assert_eq!(data["mods"][1]["versions"][0]["status"], "enabled");

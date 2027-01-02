@@ -60,6 +60,7 @@
       { id: 2, modId: "active", action: "mod_enabled", detail: "Enabled active 1.0.0", createdAt: "2026-01-02T00:00:00.000Z" },
       { id: 1, modId: null, action: "settings_saved", detail: "Updated staging and game folders", createdAt: "2026-01-01T00:00:00.000Z" },
     ],
+    snapshot: null,
     errors: [],
     delays: {},
     failures: {},
@@ -71,6 +72,8 @@
     discoveryResults: null,
     configurationResult: { applied: 0, missing: [], deploymentPending: [] },
     launchCritical: false,
+    launchRunning: false,
+    launchStarting: false,
     cleanupUsage: { totalBytes: 0, currentBytes: 0, oldBytes: 0, versions: [] },
     profiles: [{ id: 1, name: "Default", gamePath: "D:\\game", runner: "D:\\game\\larp-launcher.exe", configuredRunner: null, active: true, modCount: 0 }],
     calls: [],
@@ -98,10 +101,10 @@
     import_configuration: () => state.configurationResult,
     get_exclusions: () => ({ global: state.exclusions, modPatterns: [] }),
     set_exclusions: ({ patterns }) => { state.exclusions = patterns },
-    get_game_launch: () => ({ target: "D:\\game\\larp-launcher.exe", configuredTarget: null, arguments: "", detected: true, available: true, running: false, deploying: false, critical: state.launchCritical, error: null }),
+    get_game_launch: () => ({ target: "D:\\game\\larp-launcher.exe", configuredTarget: null, arguments: "", detected: true, available: true, running: state.launchRunning, launching: state.launchStarting, deploying: false, critical: state.launchCritical, error: null }),
     launch_game: () => null,
     github_auth_status: () => ({ available: true, authenticated: false, login: null, source: null }),
-    get_dashboard: () => ({ mods: state.mods.length, enabled: state.mods.filter((item) => item.status === "enabled").length, recent: state.history }),
+    get_dashboard: () => ({ mods: state.mods.length, enabled: state.mods.filter((item) => item.status === "enabled").length, recent: state.history, snapshot: state.snapshot ?? [] }),
     get_history: ({ modId }) => state.history.filter((item) => !modId || item.modId === modId),
     get_errors: () => state.errors,
     record_error: ({ source, message, modId, minor }) => {
@@ -192,4 +195,15 @@
       return clone(commands[name](args) ?? null)
     },
   }
+  const seenConfirmations = new WeakSet()
+  new MutationObserver(() => {
+    const dialog = document.querySelector("[data-confirmation-dialog]")
+    if (!dialog || seenConfirmations.has(dialog)) return
+    seenConfirmations.add(dialog)
+    const args = { message: dialog.dataset.message, title: dialog.dataset.title, okLabel: dialog.dataset.ok, cancelLabel: dialog.dataset.cancel }
+    state.calls.push({ name: "confirm_action", args: clone(args) })
+    state.calls.push({ name: "plugin:dialog|message", args: { message: args.message, title: args.title, kind: "info", buttons: { OkCancelCustom: [args.okLabel, args.cancelLabel] } } })
+    if (typeof state.confirm !== "boolean") return
+    setTimeout(() => dialog.querySelector(state.confirm ? "[data-confirmation-accept]" : "[data-confirmation-cancel]")?.click(), 0)
+  }).observe(document, { childList: true, subtree: true })
 })()

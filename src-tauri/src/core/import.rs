@@ -17,6 +17,7 @@ use super::paths;
 
 const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_ENTRIES: usize = 10_000;
+const VERSION_SELECTION: &str = "WITH latest AS (SELECT id, mod_id, version, ROW_NUMBER() OVER (PARTITION BY mod_id ORDER BY imported_at DESC, id DESC) AS rank FROM mod_versions), active AS (SELECT v.mod_id, v.version FROM mod_versions v JOIN deployments d ON d.version_id=v.id WHERE d.profile_id=(SELECT id FROM active_profile) AND d.status='enabled'), selected AS (SELECT l.mod_id, l.version latest_version, a.version active_version, EXISTS (SELECT 1 FROM deployments d WHERE d.version_id=l.id AND d.profile_id=(SELECT id FROM active_profile) AND d.status='disabled') latest_disabled, COALESCE(CASE WHEN EXISTS (SELECT 1 FROM deployments d WHERE d.version_id=l.id AND d.profile_id=(SELECT id FROM active_profile) AND d.status='disabled') THEN a.version END,l.version) version FROM latest l LEFT JOIN active a ON a.mod_id=l.mod_id WHERE l.rank=1)";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -791,7 +792,7 @@ impl Catalog {
             return Err(invalid("that mod ID is reserved for manager folders"));
         }
         let mut connection = self.connect()?;
-        super::staging_recovery::sync(&mut connection)?;
+        super::staging_recovery::sync(&mut connection, &self.recovery, true)?;
         if let Some(id) = connection
             .query_row(
                 "SELECT id FROM mods WHERE id=?1 COLLATE NOCASE",
@@ -1145,15 +1146,101 @@ impl Catalog {
     }
 
     pub fn list_mods(&self) -> Result<Vec<CatalogMod>, CoreError> {
+        self.list_mods_refreshed(false)
+    }
+
+    pub fn list_mods_refreshed(&self, refresh: bool) -> Result<Vec<CatalogMod>, CoreError> {
         let mut connection = self.connect()?;
-        super::staging_recovery::sync(&mut connection)?;
+        super::staging_recovery::sync(&mut connection, &self.recovery, refresh)?;
         Self::list_mods_connection(&connection)
+    }
+
+    pub(super) fn folder_mods_connection(
+        connection: &rusqlite::Connection,
+    ) -> Result<Vec<(String, String, i64, String)>, CoreError> {
+        let mut query = connection.prepare(&format!("{VERSION_SELECTION} SELECT m.id, s.version, v.id, m.source_reference FROM mods m JOIN selected s ON s.mod_id=m.id JOIN mod_versions v ON v.mod_id=m.id AND v.version=s.version WHERE m.source_type='folder' AND m.source_reference IS NOT NULL AND trim(m.source_reference)<>'' ORDER BY m.id"))?;
+        let rows = query.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
     }
 
     pub(super) fn list_mods_connection(
         connection: &rusqlite::Connection,
     ) -> Result<Vec<CatalogMod>, CoreError> {
-        let mut query = connection.prepare("WITH latest AS (SELECT id, mod_id, version, ROW_NUMBER() OVER (PARTITION BY mod_id ORDER BY imported_at DESC, id DESC) AS rank FROM mod_versions), active AS (SELECT v.mod_id, v.version FROM mod_versions v JOIN deployments d ON d.version_id=v.id WHERE d.profile_id=(SELECT id FROM active_profile) AND d.status='enabled') SELECT m.id, m.name, COALESCE(CASE WHEN EXISTS (SELECT 1 FROM deployments d WHERE d.version_id=l.id AND d.profile_id=(SELECT id FROM active_profile) AND d.status='disabled') THEN a.version END,l.version), m.source_type, CASE WHEN a.version IS NOT NULL AND (a.version=l.version OR EXISTS (SELECT 1 FROM deployments d WHERE d.version_id=l.id AND d.profile_id=(SELECT id FROM active_profile) AND d.status='disabled')) THEN 'enabled' WHEN EXISTS (SELECT 1 FROM deployments d WHERE d.version_id=l.id AND d.profile_id=(SELECT id FROM active_profile) AND d.status='disabled') THEN 'disabled' ELSE 'staged' END, m.repository, (SELECT MIN(imported_at) FROM mod_versions WHERE mod_id=m.id), m.source_url, m.loader FROM mods m JOIN latest l ON l.mod_id=m.id AND l.rank=1 LEFT JOIN active a ON a.mod_id=m.id ORDER BY m.name COLLATE NOCASE")?;
+        let mut mods = Self::basic_mods_connection(connection)?;
+        let enabled = mods
+            .iter()
+            .filter(|item| item.status == "enabled")
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>();
+        let mut generated = None;
+        let mut generated_failed = false;
+        for mod_item in &mut mods {
+            if mod_item.status == "enabled" && enabled.len() > 1 {
+                let known = super::mod_settings::has_known_config(
+                    connection,
+                    &mod_item.id,
+                    &mod_item.version,
+                )?;
+                if !known {
+                    if generated.is_none() && !generated_failed {
+                        let game: Option<String> = connection.query_row("SELECT game_path FROM profile_paths WHERE profile_id=(SELECT id FROM active_profile)", [], |row| row.get(0))?;
+                        match game
+                            .filter(|path| std::path::Path::new(path).is_dir())
+                            .map(|path| {
+                                super::mod_settings::generated_availability(
+                                    connection,
+                                    &enabled,
+                                    std::path::Path::new(&path),
+                                )
+                            })
+                            .transpose()
+                        {
+                            Ok(value) => generated = Some(value.unwrap_or_default()),
+                            Err(error) => {
+                                log::warn!("could not determine generated configurations: {error}");
+                                generated_failed = true;
+                            }
+                        }
+                    }
+                    mod_item.settings_available = if generated_failed {
+                        None
+                    } else {
+                        Some(generated.as_ref().is_some_and(|generated| {
+                            generated.get(&mod_item.id).copied().unwrap_or(false)
+                        }))
+                    };
+                } else {
+                    mod_item.settings_available = Some(true);
+                }
+            } else {
+                mod_item.settings_available = super::mod_settings::settings_available(
+                    connection,
+                    &mod_item.id,
+                    &mod_item.version,
+                    mod_item.status == "enabled",
+                )?;
+            }
+            let deployed: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=(SELECT id FROM active_profile) AND v.mod_id=?1 AND d.status='enabled')", [&mod_item.id], |row| row.get(0))?;
+            if deployed && mod_item.settings_available == Some(true) {
+                match super::mod_settings::new_defaults(connection, &mod_item.id, &mod_item.version)
+                {
+                    Ok(value) => mod_item.new_config_defaults = value,
+                    Err(error) => log::warn!(
+                        "could not check configuration defaults for {}: {error}",
+                        mod_item.id
+                    ),
+                }
+            }
+        }
+        Ok(mods)
+    }
+
+    pub(super) fn basic_mods_connection(
+        connection: &rusqlite::Connection,
+    ) -> Result<Vec<CatalogMod>, CoreError> {
+        let mut query = connection.prepare(&format!("{VERSION_SELECTION} SELECT m.id, m.name, s.version, m.source_type, CASE WHEN s.active_version IS NOT NULL AND (s.active_version=s.latest_version OR s.latest_disabled) THEN 'enabled' WHEN s.latest_disabled THEN 'disabled' ELSE 'staged' END, m.repository, (SELECT MIN(imported_at) FROM mod_versions WHERE mod_id=m.id), m.source_url, m.loader FROM mods m JOIN selected s ON s.mod_id=m.id ORDER BY m.name COLLATE NOCASE"))?;
         let rows = query.query_map([], |row| {
             Ok(CatalogMod {
                 id: row.get(0)?,
@@ -1169,29 +1256,7 @@ impl Catalog {
                 new_config_defaults: false,
             })
         })?;
-        let mut mods = rows
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(CoreError::from)?;
-        for mod_item in &mut mods {
-            mod_item.settings_available = super::mod_settings::settings_available(
-                connection,
-                &mod_item.id,
-                &mod_item.version,
-                mod_item.status == "enabled",
-            )?;
-            let deployed: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM deployments d JOIN mod_versions v ON v.id=d.version_id WHERE d.profile_id=(SELECT id FROM active_profile) AND v.mod_id=?1 AND d.status='enabled')", [&mod_item.id], |row| row.get(0))?;
-            if deployed && mod_item.settings_available == Some(true) {
-                match super::mod_settings::new_defaults(connection, &mod_item.id, &mod_item.version)
-                {
-                    Ok(value) => mod_item.new_config_defaults = value,
-                    Err(error) => log::warn!(
-                        "could not check configuration defaults for {}: {error}",
-                        mod_item.id
-                    ),
-                }
-            }
-        }
-        Ok(mods)
+        rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
     }
 
     pub fn import_decisions(
@@ -1743,7 +1808,7 @@ pub(super) fn collect(root: &Path, current: &Path) -> Result<Vec<ImportFile>, Co
                 path: name.clone(),
                 destination: None,
                 suggested_destination: None,
-                size: fs::metadata(&path)?.len(),
+                size: metadata.len(),
                 sha256: hash(&path)?,
                 metadata: paths::is_metadata(&name),
                 optional: false,
@@ -2029,8 +2094,21 @@ pub(super) fn hash(path: &Path) -> Result<String, CoreError> {
         hash.update(&buffer[..read]);
     }
 
-    let digest = hash.finalize();
-    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hash_digest(&hash.finalize()))
+}
+
+pub(super) fn hash_bytes(data: &[u8]) -> String {
+    hash_digest(&Sha256::digest(data))
+}
+
+fn hash_digest(digest: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut value = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        value.push(HEX[(byte >> 4) as usize] as char);
+        value.push(HEX[(byte & 15) as usize] as char);
+    }
+    value
 }
 
 pub(super) fn managed_dir(root: &Path, parts: &[&str]) -> Result<(), CoreError> {

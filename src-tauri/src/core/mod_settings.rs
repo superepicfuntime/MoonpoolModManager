@@ -111,6 +111,125 @@ struct ConfigFile {
     hash: String,
 }
 
+#[derive(Default)]
+struct GeneratedIndex {
+    claims: std::collections::HashMap<String, std::collections::HashSet<String>>,
+    folders: std::collections::HashMap<String, std::collections::HashSet<String>>,
+    names: std::collections::HashMap<String, std::collections::HashSet<String>>,
+}
+
+struct GeneratedScan<'a> {
+    game: &'a Path,
+    index: &'a GeneratedIndex,
+    ids: &'a std::collections::HashSet<String>,
+    requested: &'a std::collections::HashSet<String>,
+    files: Vec<(String, String, String)>,
+    visited: std::collections::HashMap<(PathBuf, bool), usize>,
+}
+
+impl GeneratedIndex {
+    fn add_hints(&mut self, id: &str, destination: &str) {
+        let destination = destination.replace('\\', "/");
+        let path = Path::new(&destination);
+        let id = id.to_ascii_lowercase();
+        if let Some(stem) = path.file_stem().and_then(|value| value.to_str()) {
+            for name in config_names(stem) {
+                self.names.entry(name).or_default().insert(id.clone());
+            }
+        }
+        for folder in config_folders(&destination) {
+            self.folders.entry(folder).or_default().insert(id.clone());
+        }
+    }
+
+    fn matches(&self, id: &str, path: &str, filename: &str, parent: &str) -> bool {
+        let id = id.to_ascii_lowercase();
+        if self
+            .claims
+            .get(&path.to_ascii_lowercase())
+            .is_some_and(|owners| owners.iter().any(|owner| owner != &id))
+        {
+            return false;
+        }
+        let normalized = normalized_config(&id);
+        if normalized.len() >= 3 && normalized == filename {
+            return true;
+        }
+        let folders = config_folders(path);
+        let mut folder_match = false;
+        for folder in &folders {
+            if let Some(owners) = self.folders.get(folder) {
+                if owners.len() != 1 || !owners.contains(&id) {
+                    return false;
+                }
+                folder_match = true;
+                break;
+            }
+        }
+        if normalized.len() >= 3
+            && (normalized == parent
+                || folders.iter().any(|folder| {
+                    Path::new(folder)
+                        .file_name()
+                        .and_then(|value| value.to_str())
+                        .is_some_and(|name| normalized_config(name) == normalized)
+                }))
+        {
+            return true;
+        }
+        if let Some(stem) = Path::new(path).file_stem().and_then(|value| value.to_str()) {
+            for name in config_names(stem) {
+                if let Some(owners) = self.names.get(&name) {
+                    return (owners.len() == 1 && owners.contains(&id))
+                        || (folder_match && owners.contains(&id));
+                }
+            }
+        }
+        folder_match
+    }
+}
+
+struct Defaults<'a> {
+    context: &'a Context,
+    archive: Option<tempfile::TempDir>,
+    archive_checked: bool,
+    archive_index: Option<std::collections::HashMap<String, Vec<PathBuf>>>,
+}
+
+impl<'a> Defaults<'a> {
+    fn new(context: &'a Context) -> Self {
+        Self {
+            context,
+            archive: None,
+            archive_checked: false,
+            archive_index: None,
+        }
+    }
+
+    fn get(&mut self, file: &ConfigFile) -> Result<Option<String>, CoreError> {
+        if file.hash.is_empty() {
+            return Ok(None);
+        }
+        if let Some(text) = staged_default(self.context, file).ok().flatten() {
+            return Ok(Some(text));
+        }
+        if !self.archive_checked {
+            self.archive = archive_root(self.context)?;
+            self.archive_checked = true;
+        }
+        if self.archive_index.is_none()
+            && let Some(archive) = &self.archive
+        {
+            self.archive_index = Some(archive_index(archive.path())?);
+        }
+        archive_default(
+            file,
+            self.archive.as_ref().map(|directory| directory.path()),
+            self.archive_index.as_ref(),
+        )
+    }
+}
+
 impl Catalog {
     pub fn mod_settings(
         &self,
@@ -127,16 +246,10 @@ impl Catalog {
         {
             files.extend(generated_files(&connection, &mod_id, game, &files)?);
         }
-        let archive = if files.iter().any(|file| {
-            !file.hash.is_empty() && staged_default(&context, file).ok().flatten().is_none()
-        }) {
-            archive_root(&context)?
-        } else {
-            None
-        };
+        let mut defaults = Defaults::new(&context);
         let mut results = Vec::new();
         for file in files {
-            let default = default_content(&context, &file, archive.as_ref().map(|dir| dir.path()))?;
+            let default = defaults.get(&file)?;
             let (current, issue) = if let Some(game) = &context.game {
                 match safe_target(game, &file.destination).and_then(|target| read_text(&target)) {
                     Ok(value) => (value, None),
@@ -150,11 +263,11 @@ impl Catalog {
                 .as_ref()
                 .map(|(_, text)| text.clone())
                 .or_else(|| default.clone());
-            let merged = match (&current, &default) {
+            let (merged, new_settings) = match (&current, &default) {
                 (Some((_, current)), Some(default)) => {
-                    config_merge::merge(&file.path, current, default)
+                    config_merge::merge_and_settings(&file.path, current, default)
                 }
-                _ => None,
+                _ => (None, None),
             };
             let merge_available = merged.as_ref().is_some_and(|merged| {
                 current
@@ -170,13 +283,7 @@ impl Catalog {
             } else {
                 None
             };
-            let new_settings_available = match (&current, &default) {
-                (Some((_, current)), Some(default)) => {
-                    config_merge::new_settings(&file.path, current, default)
-                        .is_some_and(|values| !values.is_empty())
-                }
-                _ => false,
-            };
+            let new_settings_available = new_settings.is_some_and(|values| !values.is_empty());
             results.push(ModSettingFile {
                 path: file.path.clone(),
                 destination: file.destination,
@@ -333,12 +440,8 @@ impl Catalog {
         let connection = self.connect()?;
         let context = context(&connection, &reset.mod_id, &reset.version)?;
         let file = config_file(&connection, &reset.mod_id, &reset.version, &reset.path)?;
-        let archive = if staged_default(&context, &file)?.is_some() {
-            None
-        } else {
-            archive_root(&context)?
-        };
-        let default = default_content(&context, &file, archive.as_ref().map(|dir| dir.path()))?
+        let default = Defaults::new(&context)
+            .get(&file)?
             .ok_or_else(|| error("no verified default is available for this configuration"))?;
         self.save_mod_setting(ModSettingSave {
             mod_id: reset.mod_id,
@@ -412,7 +515,7 @@ impl Catalog {
             .staging
             .as_ref()
             .ok_or_else(|| error("choose a staging folder in Settings"))?;
-        backup_candidates(&connection, staging, &mod_id, &file.path)
+        backup_candidates(&connection, staging, &mod_id, &file.path, None)
     }
 
     pub fn preview_mod_setting_backup(
@@ -524,6 +627,38 @@ pub(super) fn settings_available(
     }
 }
 
+pub(super) fn has_known_config(
+    connection: &Connection,
+    id: &str,
+    version: &str,
+) -> Result<bool, CoreError> {
+    Ok(!config_files(connection, id, version)?.is_empty())
+}
+
+pub(super) fn generated_availability(
+    connection: &Connection,
+    ids: &[String],
+    game: &Path,
+) -> Result<std::collections::HashMap<String, bool>, CoreError> {
+    if ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let index = generated_index(connection)?;
+    let candidates = generated_candidates(game, &index, ids)?;
+    let mut result = ids
+        .iter()
+        .map(|id| (id.clone(), false))
+        .collect::<std::collections::HashMap<_, _>>();
+    for (path, filename, parent) in candidates {
+        for id in ids {
+            if !result[id] && index.matches(id, &path, &filename, &parent) {
+                result.insert(id.clone(), true);
+            }
+        }
+    }
+    Ok(result)
+}
+
 pub(super) fn new_defaults(
     connection: &Connection,
     id: &str,
@@ -534,6 +669,7 @@ pub(super) fn new_defaults(
         return Ok(false);
     };
     let files = config_files(connection, id, version)?;
+    let mut defaults = Defaults::new(&context);
     for file in files {
         if !config_merge::supported(&file.path) {
             continue;
@@ -541,12 +677,7 @@ pub(super) fn new_defaults(
         let Some((_, current)) = read_text(&safe_target(game, &file.destination)?)? else {
             continue;
         };
-        let default = if let Some(text) = staged_default(&context, &file)? {
-            Some(text)
-        } else {
-            let archive = archive_root(&context)?;
-            default_content(&context, &file, archive.as_ref().map(|dir| dir.path()))?
-        };
+        let default = defaults.get(&file)?;
         if let Some(default) = default
             && config_merge::new_settings(&file.path, &current, &default)
                 .is_some_and(|values| !values.is_empty())
@@ -581,6 +712,7 @@ pub(super) fn merge_deployed(
         return Ok(Vec::new());
     };
     let mut merged_files = Vec::new();
+    let mut defaults = Defaults::new(&context);
     for file in config_files(connection, id, version)? {
         if !config_merge::supported(&file.path) {
             continue;
@@ -590,12 +722,7 @@ pub(super) fn merge_deployed(
         let Some((hash, current)) = read_text(&target)? else {
             continue;
         };
-        let default = if let Some(text) = staged_default(&context, &file)? {
-            Some(text)
-        } else {
-            let archive = archive_root(&context)?;
-            default_content(&context, &file, archive.as_ref().map(|dir| dir.path()))?
-        };
+        let default = defaults.get(&file)?;
         let Some(default) = default else { continue };
         let Some(merged) = config_merge::merge(&file.path, &current, &default) else {
             log::warn!(
@@ -697,19 +824,177 @@ fn generated_files(
     known: &[ConfigFile],
 ) -> Result<Vec<ConfigFile>, CoreError> {
     let mut files = Vec::new();
-    let mut claimed = std::collections::HashSet::new();
+    let mut index = generated_index(connection)?;
+    let mut known_paths = std::collections::HashSet::new();
     for file in known {
-        claimed.insert(file.destination.replace('\\', "/").to_ascii_lowercase());
+        known_paths.insert(file.destination.replace('\\', "/").to_ascii_lowercase());
+        index.add_hints(id, &file.destination);
     }
-    let mut query = connection.prepare("SELECT DISTINCT f.destination FROM version_files f JOIN mod_versions v ON v.id=f.version_id WHERE f.destination IS NOT NULL AND v.mod_id<>?1")?;
-    for row in query.query_map([id], |row| row.get::<_, String>(0))? {
-        claimed.insert(row?.replace('\\', "/").to_ascii_lowercase());
+    for (relative, filename, parent) in generated_candidates(game, &index, &[id.to_string()])? {
+        if known_paths.contains(&relative.to_ascii_lowercase())
+            || !index.matches(id, &relative, &filename, &parent)
+        {
+            continue;
+        }
+        files.push(ConfigFile {
+            path: relative.clone(),
+            destination: relative,
+            hash: String::new(),
+        });
     }
-    let mut query = connection.prepare("SELECT o.destination FROM file_ownership o JOIN version_files f ON f.id=o.version_file_id JOIN mod_versions v ON v.id=f.version_id WHERE o.profile_id=(SELECT id FROM active_profile) AND v.mod_id<>?1")?;
-    for row in query.query_map([id], |row| row.get::<_, String>(0))? {
-        claimed.insert(row?.replace('\\', "/").to_ascii_lowercase());
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files.dedup_by(|a, b| a.path == b.path);
+    Ok(files)
+}
+
+fn generated_index(connection: &Connection) -> Result<GeneratedIndex, CoreError> {
+    let mut index = GeneratedIndex::default();
+    let mut ownership = connection.prepare("SELECT version_file_id FROM file_ownership WHERE profile_id=(SELECT id FROM active_profile)")?;
+    let owned = ownership
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .collect::<Result<std::collections::HashSet<_>, _>>()?;
+    let mut query = connection.prepare("SELECT f.id,f.destination,v.mod_id FROM version_files f JOIN mod_versions v ON v.id=f.version_id WHERE f.destination IS NOT NULL")?;
+    for row in query.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })? {
+        let (file_id, destination, id) = row?;
+        index
+            .claims
+            .entry(destination.replace('\\', "/").to_ascii_lowercase())
+            .or_default()
+            .insert(id.to_ascii_lowercase());
+        if owned.contains(&file_id) {
+            index.add_hints(&id, &destination);
+        }
     }
-    for root in [
+    Ok(index)
+}
+
+fn config_folders(path: &str) -> Vec<String> {
+    let normalized = path.replace('\\', "/").to_ascii_lowercase();
+    let mut parts = normalized.split('/').collect::<Vec<_>>();
+    parts.pop();
+    let mut folders = Vec::new();
+    while parts.len() > 1 || parts.first().is_some_and(|part| !generic_config_name(part)) {
+        let folder = parts.join("/");
+        if let Some(name) = parts.last()
+            && !generic_config_name(name)
+        {
+            folders.push(folder);
+        }
+        if parts.is_empty() {
+            break;
+        }
+        parts.pop();
+    }
+    folders
+}
+
+fn config_names(stem: &str) -> Vec<String> {
+    let name = normalized_config(stem);
+    if name.len() < 3 || generic_config_name(&name) {
+        return Vec::new();
+    }
+    let mut names = vec![name.clone()];
+    for marker in [
+        "preferences",
+        "preference",
+        "settings",
+        "setting",
+        "config",
+        "options",
+        "option",
+    ] {
+        if let Some(prefix) = name.strip_suffix(marker)
+            && prefix.len() >= 3
+            && !generic_config_name(prefix)
+        {
+            names.push(prefix.to_string());
+        }
+        if let Some(suffix) = name.strip_prefix(marker)
+            && suffix.len() >= 3
+            && !generic_config_name(suffix)
+        {
+            names.push(suffix.to_string());
+        }
+    }
+    names
+}
+
+fn generic_config_name(name: &str) -> bool {
+    matches!(
+        name,
+        "" | "bin"
+            | "plugins"
+            | "scripts"
+            | "mods"
+            | "mod"
+            | "packages"
+            | "addon-packs"
+            | "addonpacks"
+            | "content"
+            | "assets"
+            | "resources"
+            | "lib"
+            | "libraries"
+            | "config"
+            | "configs"
+            | "configuration"
+            | "settings"
+            | "setting"
+            | "preferences"
+            | "preference"
+            | "options"
+            | "option"
+            | "data"
+            | "main"
+            | "index"
+            | "core"
+            | "plugin"
+            | "script"
+            | "game"
+            | "runtime"
+            | "shared"
+            | "common"
+            | "default"
+    )
+}
+
+fn normalized_config(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn generated_candidates(
+    game: &Path,
+    index: &GeneratedIndex,
+    ids: &[String],
+) -> Result<Vec<(String, String, String)>, CoreError> {
+    let requested = ids
+        .iter()
+        .map(|id| id.to_ascii_lowercase())
+        .collect::<std::collections::HashSet<_>>();
+    let ids = ids
+        .iter()
+        .map(|id| normalized_config(id))
+        .filter(|id| id.len() >= 3)
+        .collect::<std::collections::HashSet<_>>();
+    let mut scan = GeneratedScan {
+        game,
+        index,
+        ids: &ids,
+        requested: &requested,
+        files: Vec::new(),
+        visited: std::collections::HashMap::new(),
+    };
+    let roots = [
         "",
         "plugins",
         "scripts",
@@ -717,100 +1002,117 @@ fn generated_files(
         "settings",
         "bin/plugins",
         "bin/scripts",
-    ] {
+    ];
+    for root in roots {
         let folder = if root.is_empty() {
             game.to_path_buf()
         } else {
             game.join(root)
         };
-        scan_generated(
-            &folder,
-            game,
-            id,
-            &claimed,
-            &mut files,
-            if root.is_empty() { 2 } else { 0 },
-        )?;
+        scan.scan(&folder, if root.is_empty() { 2 } else { 0 }, false)?;
     }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    files.dedup_by(|a, b| a.path == b.path);
-    Ok(files)
+    let mut targeted_roots = Vec::<String>::new();
+    let mut folders = index
+        .folders
+        .iter()
+        .filter(|(_, owners)| owners.iter().any(|owner| requested.contains(owner)))
+        .map(|(folder, _)| folder)
+        .collect::<Vec<_>>();
+    folders.sort();
+    for folder in folders {
+        if roots
+            .iter()
+            .filter(|root| !root.is_empty())
+            .any(|root| folder.starts_with(&format!("{root}/")) || folder == root)
+            || targeted_roots
+                .iter()
+                .any(|root| folder.starts_with(&format!("{root}/")))
+        {
+            continue;
+        }
+        if safe_target(game, folder).is_ok() {
+            targeted_roots.push(folder.clone());
+            scan.scan(&game.join(paths::relative(folder)?), 0, true)?;
+        }
+    }
+    scan.files.sort_by(|a, b| a.0.cmp(&b.0));
+    scan.files.dedup_by(|a, b| a.0 == b.0);
+    Ok(scan.files)
 }
 
-fn scan_generated(
-    folder: &Path,
-    game: &Path,
-    id: &str,
-    claimed: &std::collections::HashSet<String>,
-    files: &mut Vec<ConfigFile>,
-    depth: usize,
-) -> Result<(), CoreError> {
-    if let Ok(metadata) = fs::symlink_metadata(folder)
-        && metadata.file_type().is_symlink()
-    {
-        return Ok(());
-    }
-    let entries = match fs::read_dir(folder) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-    };
-    for entry in entries {
-        let entry = entry?;
-        let metadata = fs::symlink_metadata(entry.path())?;
-        if metadata.file_type().is_symlink() {
-            continue;
-        }
-        let relative = entry
-            .path()
-            .strip_prefix(game)
-            .map_err(|_| error("generated configuration is outside the game folder"))?
-            .to_string_lossy()
-            .replace('\\', "/");
-        if paths::vise_runtime_data(&relative) {
-            continue;
-        }
-        if metadata.is_dir() {
-            if depth < 2 {
-                scan_generated(&entry.path(), game, id, claimed, files, depth + 1)?;
-            }
-        } else if metadata.is_file()
-            && paths::is_config(&relative)
-            && !claimed.contains(&relative.to_ascii_lowercase())
+impl GeneratedScan<'_> {
+    fn scan(&mut self, folder: &Path, depth: usize, targeted: bool) -> Result<(), CoreError> {
+        if depth > 6
+            || self
+                .visited
+                .get(&(folder.to_path_buf(), targeted))
+                .is_some_and(|seen| *seen <= depth)
         {
-            let filename = entry
+            return Ok(());
+        }
+        self.visited.insert((folder.to_path_buf(), targeted), depth);
+        if let Ok(metadata) = fs::symlink_metadata(folder)
+            && metadata.file_type().is_symlink()
+        {
+            return Ok(());
+        }
+        let entries = match fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if metadata.file_type().is_symlink() {
+                continue;
+            }
+            let relative = entry
                 .path()
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .unwrap_or_default()
-                .to_string();
-            let parent = entry
-                .path()
-                .parent()
-                .and_then(|path| path.file_name())
-                .and_then(|name| name.to_str())
-                .unwrap_or_default()
-                .to_string();
-            let normalized = |value: &str| {
-                value
-                    .chars()
-                    .filter(|ch| ch.is_ascii_alphanumeric())
-                    .flat_map(char::to_lowercase)
-                    .collect::<String>()
-            };
-            let normalized_id = normalized(id);
-            if normalized_id.len() >= 3
-                && (normalized(&filename) == normalized_id || normalized(&parent) == normalized_id)
-            {
-                files.push(ConfigFile {
-                    path: relative.clone(),
-                    destination: relative,
-                    hash: String::new(),
-                });
+                .strip_prefix(self.game)
+                .map_err(|_| error("generated configuration is outside the game folder"))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            if paths::vise_runtime_data(&relative) {
+                continue;
+            }
+            if metadata.is_dir() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                let targeted = targeted
+                    || self
+                        .index
+                        .folders
+                        .get(&relative.to_ascii_lowercase())
+                        .is_some_and(|owners| {
+                            owners.iter().any(|owner| self.requested.contains(owner))
+                        })
+                    || self.ids.contains(&normalized_config(&name));
+                if depth < 2 || (targeted && depth < 6) {
+                    self.scan(&entry.path(), depth + 1, targeted)?;
+                }
+            } else if metadata.is_file() && paths::is_config(&relative) {
+                let filename = entry
+                    .path()
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let parent = entry
+                    .path()
+                    .parent()
+                    .and_then(|path| path.file_name())
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default()
+                    .to_string();
+                self.files.push((
+                    relative,
+                    normalized_config(&filename),
+                    normalized_config(&parent),
+                ));
             }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 fn safe_target(root: &Path, relative: &str) -> Result<PathBuf, CoreError> {
@@ -849,12 +1151,16 @@ fn read_text(path: &Path) -> Result<Option<(String, String)>, CoreError> {
         return Err(error("configuration exceeds 1 MB"));
     }
     let data = fs::read(path)?;
+    if data.len() as u64 > MAX_TEXT {
+        return Err(error("configuration exceeds 1 MB"));
+    }
     if data.contains(&0) {
         return Err(error("configuration is not a UTF-8 text file"));
     }
+    let hash = import::hash_bytes(&data);
     let text =
         String::from_utf8(data).map_err(|_| error("configuration is not a UTF-8 text file"))?;
-    Ok(Some((import::hash(path)?, text)))
+    Ok(Some((hash, text)))
 }
 
 fn archive_root(context: &Context) -> Result<Option<tempfile::TempDir>, CoreError> {
@@ -901,23 +1207,29 @@ fn staged_default(context: &Context, file: &ConfigFile) -> Result<Option<String>
     }
 }
 
-fn default_content(
-    context: &Context,
+fn archive_default(
     file: &ConfigFile,
     archive: Option<&Path>,
+    index: Option<&std::collections::HashMap<String, Vec<PathBuf>>>,
 ) -> Result<Option<String>, CoreError> {
     if file.hash.is_empty() {
         return Ok(None);
-    }
-    if let Some(text) = staged_default(context, file).ok().flatten() {
-        return Ok(Some(text));
     }
     let mut candidates = Vec::new();
     if let Some(archive) = archive {
         candidates.push(archive.join(paths::relative(&file.path)?));
         let name = Path::new(&file.path).file_name();
         if let Some(name) = name {
-            archive_candidates(archive, name, &mut candidates)?;
+            if let Some(index) = index {
+                candidates.extend(
+                    index
+                        .get(&name.to_string_lossy().to_ascii_lowercase())
+                        .cloned()
+                        .unwrap_or_default(),
+                );
+            } else {
+                archive_candidates(archive, name, &mut candidates)?;
+            }
         }
     }
     for candidate in candidates {
@@ -928,6 +1240,35 @@ fn default_content(
         }
     }
     Ok(None)
+}
+
+fn archive_index(
+    root: &Path,
+) -> Result<std::collections::HashMap<String, Vec<PathBuf>>, CoreError> {
+    fn scan(
+        root: &Path,
+        index: &mut std::collections::HashMap<String, Vec<PathBuf>>,
+    ) -> Result<(), CoreError> {
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if metadata.file_type().is_symlink() {
+                continue;
+            }
+            if metadata.is_dir() {
+                scan(&entry.path(), index)?;
+            } else if metadata.is_file() {
+                index
+                    .entry(entry.file_name().to_string_lossy().to_ascii_lowercase())
+                    .or_default()
+                    .push(entry.path());
+            }
+        }
+        Ok(())
+    }
+    let mut index = std::collections::HashMap::new();
+    scan(root, &mut index)?;
+    Ok(index)
 }
 
 fn archive_candidates(
@@ -1011,12 +1352,8 @@ fn merge_content(
             "this configuration changed outside Moonpool; reopen it before merging",
         ));
     }
-    let archive = if staged_default(context, file)?.is_some() {
-        None
-    } else {
-        archive_root(context)?
-    };
-    let default = default_content(context, file, archive.as_ref().map(|dir| dir.path()))?
+    let default = Defaults::new(context)
+        .get(file)?
         .ok_or_else(|| error("no verified default is available for this configuration"))?;
     let merged = config_merge::merge(&file.path, &current.1, &default)
         .ok_or_else(|| error("no safe configuration merge is available"))?;
@@ -1068,6 +1405,7 @@ fn backup_candidates(
     staging: &Path,
     id: &str,
     path: &str,
+    selected: Option<&str>,
 ) -> Result<Vec<ModSettingBackup>, CoreError> {
     let root = staging
         .join(".modmanager/config-backups")
@@ -1108,6 +1446,17 @@ fn backup_candidates(
                 if uuid::Uuid::parse_str(&entry.file_name().to_string_lossy()).is_err() {
                     continue;
                 }
+                if selected.is_some_and(|selected| {
+                    entry
+                        .path()
+                        .strip_prefix(&root)
+                        .ok()
+                        .map(|path| path.to_string_lossy().replace('\\', "/"))
+                        .as_deref()
+                        != Some(selected)
+                }) {
+                    continue;
+                }
                 if let Some(backup) = backup_item(&root, &entry.path(), &version_name)? {
                     backups.push(backup);
                 }
@@ -1125,6 +1474,17 @@ fn backup_candidates(
                     || name.as_bytes().get(36) != Some(&b'-')
                     || name.get(37..) != Some(basename)
                 {
+                    continue;
+                }
+                if selected.is_some_and(|selected| {
+                    entry
+                        .path()
+                        .strip_prefix(&root)
+                        .ok()
+                        .map(|path| path.to_string_lossy().replace('\\', "/"))
+                        .as_deref()
+                        != Some(selected)
+                }) {
                     continue;
                 }
                 if let Some(backup) = backup_item(&root, &entry.path(), &version_name)? {
@@ -1177,7 +1537,7 @@ fn backup_content(
     path: &str,
     backup_id: &str,
 ) -> Result<String, CoreError> {
-    let backup = backup_candidates(connection, staging, id, path)?
+    let backup = backup_candidates(connection, staging, id, path, Some(backup_id))?
         .into_iter()
         .find(|backup| backup.id == backup_id)
         .ok_or_else(|| error("configuration backup not found"))?;
@@ -1273,6 +1633,49 @@ mod tests {
             .unwrap();
     }
 
+    fn stage_named(catalog: &Catalog, root: &Path, id: &str, paths: &[&str]) {
+        for path in paths {
+            let target = root.join(path);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(target, b"runtime").unwrap();
+        }
+        let inspection = catalog
+            .inspect_import(root.to_string_lossy().into(), SourceKind::Folder)
+            .unwrap();
+        catalog
+            .stage_import(StageRequest {
+                token: inspection.token,
+                id: id.into(),
+                name: id.into(),
+                version: "1".into(),
+                dependencies: Vec::new(),
+                exclusions: None,
+                source_url: None,
+                destinations: inspection
+                    .files
+                    .iter()
+                    .map(|file| Destination {
+                        path: file.path.clone(),
+                        destination: Some(file.path.clone()),
+                        exclude: false,
+                        config_override: None,
+                    })
+                    .collect(),
+            })
+            .unwrap();
+    }
+
+    fn deploy_named(catalog: &Catalog, id: &str) {
+        catalog.set_strategy("copy".into()).unwrap();
+        catalog
+            .apply_deployment(ApplyRequest {
+                mod_id: id.into(),
+                version: "1".into(),
+                resolutions: Vec::new(),
+            })
+            .unwrap();
+    }
+
     #[test]
     fn detects_defaults_saves_with_backup_and_rejects_stale_changes() {
         let (root, catalog, staging, game) = setup();
@@ -1342,6 +1745,275 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn configuration_hash_matches_exact_bytes_and_rejects_concurrent_growth() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("test.ini");
+        fs::write(&path, b"\xef\xbb\xbfenabled=true\r\n").unwrap();
+        let (hash, text) = read_text(&path).unwrap().unwrap();
+        assert_eq!(hash, import::hash(&path).unwrap());
+        assert_eq!(hash, import::hash_bytes(b"\xef\xbb\xbfenabled=true\r\n"));
+        assert_eq!(text, "\u{feff}enabled=true\r\n");
+        fs::write(&path, [b'x'; 1024 * 1024 + 1]).unwrap();
+        assert!(read_text(&path).is_err());
+    }
+
+    #[test]
+    fn generated_availability_shares_scans_and_preserves_other_mod_ownership() {
+        let (root, catalog, _, game) = setup();
+        let _ = root;
+        fs::create_dir_all(game.join("plugins")).unwrap();
+        fs::write(game.join("plugins/alpha.ini"), "alpha").unwrap();
+        fs::write(game.join("plugins/beta.ini"), "beta").unwrap();
+        let connection = catalog.connect().unwrap();
+        connection.execute_batch("INSERT INTO mods (id,name,source_type) VALUES ('other','Other','folder');
+            INSERT INTO mod_versions (id,mod_id,version,payload_path) VALUES (1,'other','1','other');
+            INSERT INTO version_files (id,version_id,relative_path,destination,sha256,size_bytes) VALUES (1,1,'beta.ini','plugins/beta.ini','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1);").unwrap();
+        let result =
+            generated_availability(&connection, &["alpha".into(), "beta".into()], &game).unwrap();
+        assert!(result["alpha"]);
+        assert!(!result["beta"]);
+    }
+
+    #[test]
+    fn generated_settings_match_deployed_names_and_private_folders_after_deployment() {
+        let (root, catalog, _, game) = setup();
+        stage_named(
+            &catalog,
+            &root.path().join("first"),
+            "first",
+            &[
+                "plugins/Example.asi",
+                "plugins/UniqueRuntime.asi",
+                "plugins/PrivatePack/native.asi",
+                "custom/ExtraPack/native.asi",
+            ],
+        );
+        stage_named(
+            &catalog,
+            &root.path().join("second"),
+            "second",
+            &["scripts/OtherRuntime.luau"],
+        );
+        fs::create_dir_all(game.join("plugins/PrivatePack/config/deep")).unwrap();
+        fs::create_dir_all(game.join("custom/ExtraPack/sub")).unwrap();
+        fs::write(game.join("custom/ExtraPack/sub/settings.json"), "{}").unwrap();
+        fs::write(game.join("plugins/Example.ini"), "example").unwrap();
+        fs::write(game.join("plugins/UniqueRuntime-settings.json"), "{}").unwrap();
+        fs::write(
+            game.join("plugins/PrivatePack/config/deep/options.ini"),
+            "private",
+        )
+        .unwrap();
+        fs::write(game.join("plugins/OtherRuntime.ini"), "other").unwrap();
+        fs::write(game.join("plugins/UniqueRuntimeExtra.ini"), "unrelated").unwrap();
+        assert_eq!(
+            catalog
+                .list_mods()
+                .unwrap()
+                .iter()
+                .find(|item| item.id == "first")
+                .unwrap()
+                .settings_available,
+            Some(false)
+        );
+        assert!(
+            catalog
+                .mod_settings("first".into(), "1".into())
+                .unwrap()
+                .is_empty()
+        );
+        deploy_named(&catalog, "first");
+        deploy_named(&catalog, "second");
+        let files = catalog.mod_settings("first".into(), "1".into()).unwrap();
+        assert_eq!(
+            files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "custom/ExtraPack/sub/settings.json",
+                "plugins/Example.ini",
+                "plugins/PrivatePack/config/deep/options.ini",
+                "plugins/UniqueRuntime-settings.json"
+            ]
+        );
+        assert!(
+            files
+                .iter()
+                .all(|file| file.exists && file.editable && !file.default_available)
+        );
+        assert!(
+            catalog
+                .mod_settings("second".into(), "1".into())
+                .unwrap()
+                .iter()
+                .any(|file| file.path == "plugins/OtherRuntime.ini")
+        );
+        let connection = catalog.connect().unwrap();
+        let result =
+            generated_availability(&connection, &["first".into(), "second".into()], &game).unwrap();
+        assert!(result["first"]);
+        assert!(result["second"]);
+        catalog
+            .save_mod_setting(ModSettingSave {
+                mod_id: "first".into(),
+                version: "1".into(),
+                path: "plugins/PrivatePack/config/deep/options.ini".into(),
+                content: "changed".into(),
+                expected_hash: Some(import::hash_bytes(b"private")),
+            })
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(game.join("plugins/PrivatePack/config/deep/options.ini")).unwrap(),
+            "changed"
+        );
+    }
+
+    #[test]
+    fn generated_settings_do_not_claim_shared_folders_or_another_mods_named_files() {
+        let (root, catalog, _, game) = setup();
+        stage_named(
+            &catalog,
+            &root.path().join("first"),
+            "first",
+            &["plugins/Shared/one.asi", "plugins/Named.asi"],
+        );
+        stage_named(
+            &catalog,
+            &root.path().join("second"),
+            "second",
+            &["plugins/Shared/two.asi", "plugins/Claimed.asi"],
+        );
+        deploy_named(&catalog, "first");
+        deploy_named(&catalog, "second");
+        fs::create_dir_all(game.join("plugins/Shared")).unwrap();
+        for path in [
+            "plugins/Shared/options.ini",
+            "plugins/Claimed.ini",
+            "plugins/Named.ini",
+            "plugins/main.ini",
+        ] {
+            fs::write(game.join(path), "generated").unwrap();
+        }
+        let files = catalog.mod_settings("first".into(), "1".into()).unwrap();
+        assert_eq!(
+            files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            ["plugins/Named.ini"]
+        );
+        let files = catalog.mod_settings("second".into(), "1".into()).unwrap();
+        assert_eq!(
+            files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            ["plugins/Claimed.ini"]
+        );
+        let connection = catalog.connect().unwrap();
+        let index = generated_index(&connection).unwrap();
+        assert!(!index.matches("first", "plugins/Shared/options.ini", "options", "shared"));
+        assert!(!index.matches("second", "plugins/Shared/options.ini", "options", "shared"));
+        assert!(!index.matches("first", "plugins/Claimed.ini", "claimed", "plugins"));
+        let mut shared_id = GeneratedIndex::default();
+        shared_id.add_hints("sample", "plugins/sample/runtime.asi");
+        shared_id.add_hints("other", "plugins/sample/other.asi");
+        assert!(!shared_id.matches(
+            "sample",
+            "plugins/sample/generated.ini",
+            "generated",
+            "sample"
+        ));
+        assert!(shared_id.matches("sample", "plugins/sample/sample.ini", "sample", "sample"));
+    }
+
+    #[test]
+    fn backup_preview_hashes_only_the_selected_candidate() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(catalog_path(root.path()));
+        let connection = catalog.connect().unwrap();
+        let staging = root.path().join("staging");
+        let backups = staging.join(".modmanager/config-backups/sample/1/plugins");
+        fs::create_dir_all(&backups).unwrap();
+        let selected = "1/plugins/sample.ini/11111111-1111-1111-1111-111111111111";
+        let other = "1/plugins/sample.ini/22222222-2222-2222-2222-222222222222";
+        fs::create_dir_all(backups.join("sample.ini")).unwrap();
+        fs::write(
+            staging
+                .join(".modmanager/config-backups/sample")
+                .join(selected),
+            b"first",
+        )
+        .unwrap();
+        fs::write(
+            staging
+                .join(".modmanager/config-backups/sample")
+                .join(other),
+            b"second",
+        )
+        .unwrap();
+        let matches = backup_candidates(
+            &connection,
+            &staging,
+            "sample",
+            "plugins/sample.ini",
+            Some(selected),
+        )
+        .unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].id, selected);
+        assert_eq!(matches[0].hash, import::hash_bytes(b"first"));
+    }
+
+    #[test]
+    fn defaults_reuse_one_archive_and_keep_verified_fallbacks_for_multiple_files() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = root.path().join("source.zip");
+        let mut writer = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        for (name, text) in [("first.ini", "one=true"), ("second.ini", "two=true")] {
+            writer
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(text.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+        let context = Context {
+            game: None,
+            staging: Some(root.path().to_path_buf()),
+            payload: "sample/1/payload".into(),
+            archive: Some("source/source.zip".into()),
+            enabled: false,
+        };
+        let archive_target = root.path().join("sample/1/source/source.zip");
+        fs::create_dir_all(archive_target.parent().unwrap()).unwrap();
+        fs::copy(&archive, &archive_target).unwrap();
+        let mut defaults = Defaults::new(&context);
+        for (name, text) in [("first.ini", "one=true"), ("second.ini", "two=true")] {
+            let file = ConfigFile {
+                path: format!("plugins/{name}"),
+                destination: format!("plugins/{name}"),
+                hash: import::hash_bytes(text.as_bytes()),
+            };
+            assert_eq!(defaults.get(&file).unwrap().as_deref(), Some(text));
+        }
+        assert!(defaults.archive_checked);
+        let directory = defaults.archive.as_ref().unwrap().path().to_path_buf();
+        fs::remove_file(directory.join("first.ini")).unwrap();
+        assert!(
+            defaults
+                .get(&ConfigFile {
+                    path: "plugins/first.ini".into(),
+                    destination: "plugins/first.ini".into(),
+                    hash: import::hash_bytes(b"one=true")
+                })
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(defaults.archive.as_ref().unwrap().path(), directory);
     }
 
     #[test]

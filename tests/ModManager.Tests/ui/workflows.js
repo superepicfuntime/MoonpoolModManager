@@ -19,6 +19,106 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       equal(await page.getByRole("alert").count(), 0, "alerts")
       check(await button("Launch Game").isEnabled(), "launch should be available")
     },
+    async "dashboard snapshot shows recent changes and activity names each mod"() {
+      await mock({ snapshot: ["off", "folder", "active"], history: [
+        { id: 3, modId: "off", modName: "Off Mod", action: "mod_disabled", detail: "Disabled off 1.0.0", createdAt: "2026-01-03T00:00:00Z" },
+        { id: 2, modId: "folder", modName: "Folder Mod", action: "mod_staged", detail: "Staged Folder Mod 1.0.0", createdAt: "2026-01-02T00:00:00Z" },
+        { id: 1, modId: "active", modName: "Active Mod", action: "mod_enabled", detail: "Enabled active 1.0.0", createdAt: "2026-01-01T00:00:00Z" },
+      ] })
+      await button("Settings").click()
+      await button("Save Folders").click()
+      await button("Dashboard").click()
+      const snapshot = page.getByText("Library Snapshot", { exact: true }).locator("xpath=ancestor::*[@data-slot='card'][1]")
+      await snapshot.getByRole("button", { name: /Off Mod/ }).waitFor()
+      equal(await snapshot.locator("button p:first-child").allTextContents(), ["Off Mod", "Folder Mod", "Active Mod"], "snapshot follows recent changes rather than alphabetical library order")
+      await seen("Off Mod disabled", page.getByText("Recent Activity", { exact: true }).locator("xpath=ancestor::*[@data-slot='card'][1]"))
+      await button("Activity").click()
+      await seen("Off Mod disabled", page.getByText("Profile History", { exact: true }).locator("xpath=ancestor::*[@data-slot='card'][1]"))
+      await seen("Folder Mod staged", page.getByText("Profile History", { exact: true }).locator("xpath=ancestor::*[@data-slot='card'][1]"))
+      await seen("Active Mod deployed", page.getByText("Profile History", { exact: true }).locator("xpath=ancestor::*[@data-slot='card'][1]"))
+    },
+    async "confirmations use the Moonpool dialog and preserve focus and cancellation"() {
+      await mock({ confirm: null })
+      await button("Launch Game").click()
+      const confirmation = page.locator("[data-confirmation-dialog]")
+      await confirmation.waitFor()
+      check(await confirmation.getByRole("heading", { name: "Launch with undeployed mods?" }).isVisible(), "themed confirmation has its title")
+      check(await confirmation.getByRole("button", { name: "Cancel" }).evaluate((element) => element === document.activeElement), "safe action receives initial focus")
+      await page.keyboard.press("Escape")
+      await confirmation.waitFor({ state: "hidden" })
+      equal(await calls("launch_game"), [], "Escape cancels safely")
+      await page.waitForFunction(() => document.activeElement?.textContent === "Launch Game")
+      await button("Launch Game").click()
+      await confirmation.waitFor()
+      await confirmation.getByRole("button", { name: "Launch anyway" }).click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "launch_game") || document.querySelector("[data-confirmation-dialog]"))
+      const second = page.locator("[data-confirmation-dialog]")
+      if (await second.count()) await second.getByRole("button", { name: "Launch anyway" }).click()
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "launch_game"))
+    },
+    async "sidebar changelog opens offline and restores focus after closing"() {
+      const trigger = button("Changelog")
+      await trigger.focus()
+      await page.keyboard.press("Enter")
+      const changelog = dialog()
+      await changelog.getByRole("heading", { name: "Changelog" }).waitFor()
+      const { version } = await page.evaluate(async () => (await fetch("/package.json")).json())
+      await changelog.getByRole("heading", { name: version, exact: true }).waitFor()
+      await seen("Current version", changelog)
+      check(await changelog.getByRole("listitem").count() > 0, "release notes render as a list")
+      await changelog.getByRole("heading", { name: "1.0.0", exact: true }).scrollIntoViewIfNeeded()
+      check(await changelog.getByRole("heading", { name: "1.0.0", exact: true }).isVisible(), "earlier releases remain available")
+      await page.keyboard.press("Escape")
+      await changelog.waitFor({ state: "hidden" })
+      check(await trigger.evaluate((element) => element === document.activeElement), "closing the changelog returns focus")
+      await trigger.click()
+      await button("Close", changelog).click()
+      await changelog.waitFor({ state: "hidden" })
+      check(await trigger.evaluate((element) => element === document.activeElement), "close button also returns focus")
+    },
+    async "dialog headers stay visible while scrolling at minimum height"() {
+      await page.setViewportSize({ width: 1040, height: 680 })
+      await button("Changelog").click()
+      const modal = dialog()
+      await modal.getByRole("heading", { name: "Changelog" }).waitFor()
+      await modal.evaluate((element) => { element.scrollTop = element.scrollHeight })
+      await page.waitForFunction(() => document.querySelector('[data-scroll-overlay="modal"]').scrollTop > 0)
+      const layout = await modal.evaluate((element) => {
+        const outer = element.getBoundingClientRect()
+        const heading = element.querySelector("h2").getBoundingClientRect()
+        const close = element.querySelector('[aria-label="Close"]').getBoundingClientRect()
+        return { height: outer.height, top: outer.top, heading: heading.top, close: close.top, closeBottom: close.bottom, viewport: innerHeight }
+      })
+      check(layout.height >= 600 && layout.height <= layout.viewport - 46, `dialog uses available height with a margin: ${JSON.stringify(layout)}`)
+      check(layout.heading >= layout.top && layout.heading < layout.top + 40 && layout.close >= layout.top && layout.closeBottom < layout.top + 65, `header and close stay at the top: ${JSON.stringify(layout)}`)
+      await button("Close", modal).click()
+      await modal.waitFor({ state: "hidden" })
+    },
+    async "activity headers align their actions beside descriptions"() {
+      await page.setViewportSize({ width: 1040, height: 680 })
+      await button("Activity").click()
+      await seen("Profile History")
+      const layout = await page.getByText("Errors", { exact: true }).evaluate((title) => {
+        const header = title.closest('[data-slot="card-header"]')
+        const first = header.children[0].getBoundingClientRect()
+        const action = header.children[1].getBoundingClientRect()
+        return { first: first.top + first.height / 2, action: action.top + action.height / 2, actionLeft: action.left, firstRight: first.right, direction: getComputedStyle(header).flexDirection }
+      })
+      check(layout.direction === "row" && Math.abs(layout.first - layout.action) < 2 && layout.actionLeft >= layout.firstRight, `activity actions align to the right: ${JSON.stringify(layout)}`)
+      const filter = page.getByRole("combobox", { name: "Filter history by mod" })
+      check(await filter.isVisible(), "history filter remains available")
+    },
+    async "library focus checks share in-flight verification without queuing duplicates"() {
+      await mock({ delays: { verify_deployments: 650 } })
+      await button("Library").click()
+      await page.waitForFunction(() => window.__MOCK__.calls.filter((call) => call.name === "verify_deployments").length === 1)
+      await page.evaluate(() => { window.dispatchEvent(new Event("focus")); window.dispatchEvent(new Event("focus")) })
+      await page.waitForTimeout(100)
+      equal((await calls("verify_deployments")).length, 1, "focus calls share the active verification")
+      await page.waitForFunction(() => !document.querySelector('[aria-label="Verifying..."]'))
+      await page.waitForTimeout(100)
+      equal((await calls("verify_deployments")).length, 1, "focus does not queue a redundant verification")
+    },
     async "navigation back and forward preserve view history and shortcuts"() {
       check(await button("Go back").isDisabled(), "initial dashboard has no history")
       await button("Library").click()
@@ -65,6 +165,16 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Search").click()
       await page.waitForFunction(() => window.__MOCK__.calls.filter((call) => call.name === "discover_mods").length === 2)
       equal((await calls("discover_mods"))[1], { query: "", page: 1, source: "" }, "explicit empty search reloads defaults")
+    },
+    async "discovery uses a third column only on wide windows"() {
+      await page.setViewportSize({ width: 1600, height: 900 })
+      await button("Discovery").click()
+      const grid = page.locator("[data-discovery-grid]")
+      await grid.waitFor({ state: "attached" })
+      const columns = () => grid.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(" ").length)
+      equal(await columns(), 3, "wide discovery uses three columns")
+      await page.setViewportSize({ width: 1040, height: 680 })
+      equal(await columns(), 2, "minimum-width discovery keeps two columns")
     },
     async "discovery search can be cleared and resets to default results"() {
       await button("Discovery").click()
@@ -135,6 +245,35 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await mock({ confirm: true })
       await button("Launch Game").click()
       await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "launch_game"))
+    },
+    async "launch locks immediately and waits ten seconds before switching to detection"() {
+      await mock({ confirm: true, delays: { launch_game: 100 } })
+      await button("Launch Game").click()
+      await seen("Launching...")
+      check(await button("Launch Game").isDisabled(), "button locks during preflight and launch")
+      await page.waitForFunction(() => window.__MOCK__.calls.some((call) => call.name === "launch_game"))
+      await mock({ launchRunning: true })
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      await page.waitForTimeout(9000)
+      check(await button("Launch Game").isDisabled(), "button stays locked during the grace period")
+      equal(await page.getByText("Game Running", { exact: true }).count(), 0, "detection is not shown before the grace expires")
+      await page.waitForFunction(() => document.querySelector('[title="The game is already running"]'))
+      check(await button("Game Running").isDisabled(), "detected process keeps the button locked afterward")
+      equal((await calls("launch_game")).length, 1, "a duplicate click cannot relaunch")
+    },
+    async "launch failures unlock immediately and backend launch state is reflected"() {
+      await mock({ confirm: true, failures: { launch_game: "could not open executable" } })
+      await button("Launch Game").click()
+      await seen("could not open executable")
+      check(await button("Launch Game").isEnabled(), "failed spawn does not keep the grace lock")
+      await mock({ failures: {}, launchStarting: true })
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      await seen("Launching...")
+      check(await button("Launch Game").isDisabled(), "backend launch state locks the button")
+      await mock({ launchStarting: false })
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      await page.waitForFunction(() => !document.querySelector('[title="Waiting for the game to open"]'))
+      check(await button("Launch Game").isEnabled(), "expired backend state unlocks the button")
     },
     async "launch warns about deployed dependency issues"() {
       await mock({ confirm: true })
@@ -362,6 +501,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await mock({ modSettings: { active: [] } })
       await button("Mod settings", row("Active Mod")).click()
       await seen(/No configuration files were detected/)
+      await seen(/Moonpool checks mod-specific folders and names matching deployed files/)
       check(await dialog().getByRole("textbox", { name: "Configuration text" }).isDisabled(), "empty editor remains visible and disabled")
       check(await button("Save configuration", dialog()).isDisabled(), "save remains visible and disabled")
       check(await button("Restore defaults", dialog()).isDisabled(), "restore remains visible and disabled")
@@ -762,6 +902,8 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Update All (4)").click()
       await button("Update 4 Mod(s)", dialog()).click()
       await seen("that version is already staged", dialog())
+      await page.waitForTimeout(100)
+      equal(await page.evaluate(() => window.__MOCK__.errors.filter((item) => item.message === "that version is already staged").length), 0, "bulk staging failure stays in the dialog without logging an Activity error")
       equal((await calls("stage_import")).map((call) => call.request.id), ["active", "base", "conflict", "off"], "attempted updates")
       equal(await dialog().getByText("Staged 1.1.0").count(), 2, "staged updates include disabled mods")
       equal(await dialog().getByText("Deployed 1.1.0").count(), 1, "deployed updates")
@@ -1166,6 +1308,24 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Show excluded files (1)").click()
       await seen("manual.txt")
     },
+    async "import destination controls wrap without squeezing the input at minimum width"() {
+      await page.setViewportSize({ width: 1040, height: 680 })
+      await button("Add Mod", page.getByRole("navigation")).click()
+      await mock({ picked: "D:\\mods\\new", inspectionFiles: [
+        { path: "plugins/mod.asi", destination: "plugins/mod.asi", suggestedDestination: "plugins/suggested.asi", size: 10, sha256: "a", metadata: false, optional: false, autoExcluded: false, exclusionReason: null },
+      ] })
+      await page.getByRole("button", { name: /Local folder/ }).click()
+      await button("Choose folder").click()
+      const input = page.getByRole("textbox", { name: "Destination for plugins/mod.asi" })
+      await input.waitFor()
+      const layout = await input.evaluate((element) => {
+        const row = element.parentElement.getBoundingClientRect()
+        const field = element.getBoundingClientRect()
+        const controls = [...element.parentElement.children].map((item) => item.getBoundingClientRect())
+        return { field: field.width, right: row.right, controls: controls.map((item) => item.right) }
+      })
+      check(layout.field >= 119 && layout.controls.every((right) => right <= layout.right + 1), `destination and controls remain usable: ${JSON.stringify(layout)}`)
+    },
     async "config detection and manual overrides are available in import review"() {
       await button("Add Mod", page.getByRole("navigation")).click()
       await mock({ picked: "D:\\mods\\new", inspectionFiles: [
@@ -1347,6 +1507,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await seen("Invalid game folder")
       await page.getByRole("main").getByText("Settings", { exact: true }).waitFor()
       await button("Clear errors").click()
+      equal((await calls("confirm_action")).at(-1), { message: "Clear the saved error history? This does not change your mods or clear successful activity.", title: "Clear error history?", okLabel: "Clear errors", cancelLabel: "Cancel" }, "themed confirmation retains its custom options")
       await seen("No errors recorded.")
       equal(await calls("clear_errors"), [{}], "only error history is cleared")
       check(await page.getByRole("main").getByText("Settings saved").filter({ visible: true }).isVisible(), "successful history remains")
@@ -1604,7 +1765,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await button("Check All Updates").click()
       await seen("Active Mod: GitHub unavailable")
     },
-    async "edit and bulk update failures record one Activity entry per mod"() {
+    async "individual update failures are logged but Library bulk checks are not"() {
       const message = "This mod page does not list a version"
       await mock({ failures: { check_mod_updates: { active: message } } })
       await library()
@@ -1613,10 +1774,13 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       await seen(message, dialog())
       await page.waitForFunction((message) => window.__MOCK__.errors.filter((item) => item.message === message && item.modId === "active").length === 1, message)
       await button("Close", dialog()).click()
+      await page.evaluate(() => { window.__MOCK__.errors = [] })
       await button("Check All Updates").click()
       await seen(`Active Mod: ${message}`)
-      await page.waitForFunction((message) => window.__MOCK__.errors.filter((item) => item.message === message && item.modId === "active").length === 1, message)
-      equal(await page.evaluate((message) => window.__MOCK__.errors.filter((item) => item.message === message || item.message === `Active Mod: ${message}`).length, message), 1, "bulk and edit checks share the same mod error")
+      await page.waitForTimeout(100)
+      equal(await page.evaluate((message) => window.__MOCK__.errors.filter((item) => item.message === message || item.message === `Active Mod: ${message}`).length, message), 0, "bulk check failure is visible but does not log an Activity error")
+      await button("Activity").click()
+      await seen("No errors recorded.")
     },
     async "native and browser drops open imports without bypassing review"() {
       await library()
@@ -1650,7 +1814,7 @@ async function runWorkflows(page, only, base = "http://localhost:1420") {
       const before = await count()
       await page.evaluate(() => { for (let index = 0; index < 8; index++) window.dispatchEvent(new Event("focus")) })
       await page.waitForTimeout(700)
-      equal((await count()).map((value, index) => value - before[index]), [2, 2], "scans")
+      equal((await count()).map((value, index) => value - before[index]), [1, 1], "rapid focus checks share one scan without queueing another")
     },
     async "dialogs trap focus, close with Escape and controls are named"() {
       await library()

@@ -1,11 +1,11 @@
 import { CircleAlert, Clock3 } from "lucide-react"
 import { useEffect, useState } from "react"
-import { ask } from "@tauri-apps/plugin-dialog"
+import { confirmAction as ask } from "@/lib/confirmation"
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { ClearableSelect } from "@/components/ui/clearable-select"
-import { actionLabel, clearError, clearErrors, getErrors, getHistory, historyTime, type ErrorHistoryItem, type HistoryItem } from "@/lib/history"
+import { actionLabel, clearError, clearErrors, getErrors, getHistory, historyTime, modActionLabel, type ErrorHistoryItem, type HistoryItem } from "@/lib/history"
 import { listMods, type CatalogMod } from "@/lib/imports"
 import { errorMessage } from "@/lib/errors"
 import { ErrorNotice } from "@/components/error-notice"
@@ -65,9 +65,9 @@ export function ActivityView({ revision = 0 }: { revision?: number }) {
   return <div className="space-y-6">
     {error && <ErrorNotice source="Activity" message={error} onDismiss={() => setError(null)} />}
     <Card size="sm" className="border-white/7 bg-card/70">
-      <CardHeader className="gap-3 border-b border-white/6 pb-2 sm:flex-row sm:items-center sm:justify-between">
-        <div><CardTitle className="flex items-center gap-2"><CircleAlert className="size-4 text-destructive" />Errors</CardTitle><CardDescription className="text-xs">Recent errors are saved here, even after dismissal or restart. Repeats are combined.</CardDescription></div>
-        <div className="flex gap-2">{errors.length > 1 && <Button size="sm" variant="outline" onClick={() => setExpandedErrors(Object.fromEntries(errors.map((item) => [item.id, !errors.every((entry, index) => expandedErrors[entry.id] ?? index === 0)])))}>{errors.every((item, index) => expandedErrors[item.id] ?? index === 0) ? "Collapse all" : "Expand all"}</Button>}<Button size="sm" variant="outline" disabled={clearing || !errors.length} onClick={() => void clear()}>{clearing ? "Clearing..." : "Clear errors"}</Button></div>
+      <CardHeader className="flex flex-col gap-3 border-b border-white/6 pb-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0 flex-1"><CardTitle className="flex items-center gap-2"><CircleAlert className="size-4 text-destructive" />Errors</CardTitle><CardDescription className="text-xs">Recent errors are saved here, even after dismissal or restart. Repeats are combined.</CardDescription></div>
+        <div className="flex shrink-0 flex-wrap gap-2">{errors.length > 1 && <Button size="sm" variant="outline" onClick={() => setExpandedErrors(Object.fromEntries(errors.map((item) => [item.id, !errors.every((entry, index) => expandedErrors[entry.id] ?? index === 0)])))}>{errors.every((item, index) => expandedErrors[item.id] ?? index === 0) ? "Collapse all" : "Expand all"}</Button>}<Button size="sm" variant="outline" disabled={clearing || !errors.length} onClick={() => void clear()}>{clearing ? "Clearing..." : "Clear errors"}</Button></div>
       </CardHeader>
       <CardContent>
         {errorHistoryError && <ErrorNotice source="Activity" message={errorHistoryError} record={false} onDismiss={() => setErrorHistoryError(null)} />}
@@ -81,15 +81,15 @@ export function ActivityView({ revision = 0 }: { revision?: number }) {
       </CardContent>
     </Card>
     <Card size="sm" className="border-white/7 bg-card/70">
-      <CardHeader className="gap-3 border-b border-white/6 pb-2 sm:flex-row sm:items-center sm:justify-between">
-        <div><CardTitle className="flex items-center gap-2"><Clock3 className="size-4 text-muted-foreground" />Profile History</CardTitle><CardDescription className="text-xs">Imports, deployments, settings, and rollbacks.</CardDescription></div>
+      <CardHeader className="flex flex-col gap-3 border-b border-white/6 pb-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0 flex-1"><CardTitle className="flex items-center gap-2"><Clock3 className="size-4 text-muted-foreground" />Profile History</CardTitle><CardDescription className="text-xs">Imports, deployments, settings, and rollbacks.</CardDescription></div>
         <ClearableSelect aria-label="Filter history by mod" value={modId} onClear={() => setModId("")} clearLabel="Clear history filter" onChange={(event) => setModId(event.target.value)}><option value="">All mods and settings</option>{[...new Set([...mods.map((mod) => mod.id), ...knownIds])].map((id) => <option key={id} value={id}>{mods.find((mod) => mod.id === id)?.name ?? `${id} (removed)`}</option>)}</ClearableSelect>
       </CardHeader>
       <CardContent>
         <div>
           {items.map((item) => <div key={item.id} className="grid grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-2 border-b border-white/5 px-2 py-1.5 text-xs last:border-0 hover:bg-white/[0.025]">
             <Clock3 className="size-3.5 text-muted-foreground" />
-            <div className="min-w-0 truncate"><span className="font-medium">{actionLabel(item.action)}</span><span className="ml-2 text-muted-foreground" title={item.detail}>{item.detail}</span></div><time className="whitespace-nowrap text-[11px] text-muted-foreground/70" title={item.createdAt}>{historyTime(item.createdAt)}</time>
+            <div className="min-w-0 truncate"><span className="font-medium">{modActionLabel(item) ?? actionLabel(item.action)}</span><span className="ml-2 text-muted-foreground" title={item.detail}>{item.detail}</span></div><time className="whitespace-nowrap text-[11px] text-muted-foreground/70" title={item.createdAt}>{historyTime(item.createdAt)}</time>
           </div>)}
           {!loading && items.length === 0 && <p className="py-12 text-center text-sm text-muted-foreground">No activity yet.</p>}
         </div>
