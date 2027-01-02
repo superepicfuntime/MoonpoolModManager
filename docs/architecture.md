@@ -1,7 +1,7 @@
 # Architecture
 
 See [Development](../DEVELOPMENT.md) for setup, commands, tests, and release
-procedures. The feature notes below describe project-specific implementation.
+procedures, or the [documentation index](README.md) for user guides.
 
 [Feature notes](#feature-implementation-notes) · [Storage](#storage) ·
 [Imports](#imports) · [Deployment](#deployment) ·
@@ -33,8 +33,7 @@ file mutations and preserves the original text.
 default template and recursively transfers JSON values while retaining the
 template's key order. Existing values are preserved; old comments and layout
 are not mixed into the new template. Missing INI keys are preserved in a labeled
-section. Merge writes reuse the
-mod-settings backup and stale-hash checks.
+section. Merge writes reuse the mod-settings backup and stale-hash checks.
 Per-mod primary file and automatic merge choices are stored in `settings`.
 Deployment calls the same template transfer only when opted in and records a
 backup and history entry; the Library checks verified defaults for a badge.
@@ -43,7 +42,7 @@ the full text diff. Users can explicitly replace saved values with the verified
 new template instead of carrying them over.
 Configuration backup paths retain each file's relative path and UUID; legacy
 UUID-plus-basename backups are listed only when the basename is unambiguous.
-`similar` provides line diffs for merge and backup previews without modifying files.
+`similar` provides line diffs for backup previews without modifying files.
 Rollback candidates come from successful profile-scoped deployment history, not
 version ordering alone. Shareable mod lists are read-only comparisons; importing
 one never stages or deploys third-party files.
@@ -70,22 +69,29 @@ cannot race with it. The corresponding runner is checked for known launchers;
 an open launcher alone does not mean the game is running.
 
 Mod website parsing lives in `core/web_sources.rs` independently of Tauri.
-Experimental discovery uses `core/discovery.rs`: VISE's public listing API and
-GTA6Mods' public list endpoint are queried independently; source failures do
-not discard other results. The UI hands selected URLs to normal Add Mod review.
+Experimental discovery uses `core/discovery.rs`: VISE, GTA6Mods.site, GTA6-Mods.io,
+and Git repositories are queried independently; GTA6 Mods FR is also searched
+when available. Failures from a source do not discard other results, and
+explicitly selecting a failed source shows its error. The UI hands selected URLs
+to normal Add Mod review.
+Curated Git repositories are checked concurrently before pagination; confirmed
+404 or 410 responses remove entries, while network and rate-limit failures keep
+them visible to avoid hiding valid links.
 Git links found on supported pages take precedence; GTA6Modding is update-only.
 API-backed pages can link to another supported mod page (for example VISE to
 GTA6Mods.site); Git discovery follows those links with cycle and depth limits.
-Direct public downloads are validated by host and optional SHA-256; websites
+GTA6-Mods.io exposes public catalog and detail APIs; it prefers external Git
+releases when identified, otherwise its own hosted downloads are restricted to
+its API and exact CDN host. Direct public downloads are validated by host and optional SHA-256; websites
 that require sign-in or browser challenges surface a manual import fallback.
 Dependency links such as VISE requirements are ignored when identifying a mod's
 own Git repository. Dashboard update requests run concurrently.
 
 Old-version cleanup is computed in the core from `version_files.size_bytes`.
 It preserves the latest version and every version selected or enabled in any
-profile, including inactive profiles. The UI uses the same usage and threshold
-for Dashboard warnings and opt-in automatic cleanup; manual cleanup still asks
-for one confirmation.
+profile, including inactive profiles, as well as versions that still own game
+files. The UI uses the same usage and threshold for Dashboard warnings and
+opt-in automatic cleanup; manual cleanup still asks for one confirmation.
 
 ## Storage
 
@@ -97,14 +103,15 @@ folder contains:
 | `<id>/<version>/payload/` | Read-only staged files |
 | `<id>/<version>/source/` | Original archive |
 | `backups/` | Preserved game files |
+| `.modmanager/config-backups/` | Per-file configuration backups |
 | `.modmanager/` | Downloads, import reviews, and trash |
 
 `Catalog::connect` applies migrations in a transaction, after backing up the
 database. To add one, create the SQL file in `core/migrations/`, apply it in
-`Catalog::migrate`, and raise `SCHEMA_VERSION`. The current schema is 25; error
-history is stored in `error_history`, and explicit ownership precedence in
-`ownership_priority`. These database backups live
-beside the catalog; `backups/` in the staging folder contains game originals.
+`Catalog::migrate`, and raise [`SCHEMA_VERSION`](../src-tauri/src/core/catalog.rs).
+Error history is stored in `error_history`; explicit ownership precedence is in
+`ownership_priority`. Database backups live beside the catalog; `backups/` in
+the staging folder contains game originals.
 
 Deployment profiles use the `active_profile` SQLite view for profile-scoped
 queries. Staged mods remain global; `profile_selections` stores each profile's
@@ -147,13 +154,12 @@ comparison strips `-VISE` but preserves genuine prereleases such as `-rc2`.
 version. `paths::config_for` applies overrides before automatic detection;
 manual choices are reused by import decisions. Configuration detection includes
 common config extensions and likely text names such as `rv_config.txt`, but
-excludes manifests and documentation examples. This behavior ships in 1.1.2.
+excludes manifests and documentation examples.
 
 `Inspection.metadata` distinguishes absent fields from explicitly empty ones.
 Updates preserve previous dependency and exclusion choices when metadata omits
 them; bulk updates pause when declared metadata changes. Manifest destinations
 and configuration file patterns are validated before inspection completes.
-This behavior ships in 1.2.0.
 
 `min_vise_version` and `max_vise_version` are merged into a `vise` dependency
 with inclusive bounds. Folder update suggestions skip already staged patch
@@ -184,9 +190,11 @@ deployment or removal without deadlocking. Read-only checks and planning do
 not hold this lock. The frontend tracks mutation commands immediately; the
 backend lock covers other processes and is refreshed on focus and periodically.
 
-Configurations (`paths::config_for`) are always copied, never linked, and have no
-ownership record, so they are skipped when they exist, not verified, and left
-behind. `release_configs` separates the ones that earlier versions linked.
+Configurations (`paths::config_for`) are always copied, never linked, and have
+no ownership record. Ordinary deployment skips existing configurations, does not
+verify them as managed files, and leaves them behind. Opt-in template transfer
+can update them explicitly. `release_configs` separates configurations that
+earlier versions linked.
 
 Ownership records tie each game file to a staged file, its hash, and any backup.
 Removing a mod moves its folder to trash before deleting its catalog entries, so

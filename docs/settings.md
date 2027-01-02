@@ -15,12 +15,12 @@ badge when a deployed mod has new settings in a newer staged or
 deployed version. Enable **Automatically merge new defaults on deployment**
 in Mod settings to add them on deployment; this is opt-in per mod. Existing
 values are carried into the new default template; its order, layout, and comments
-are kept. INI/CFG settings absent from the new template are preserved separately
+are kept. INI/CFG settings absent from the template are preserved separately
 and clearly marked. A backup is made before writing. You can also preview and
-merge manually. INI/CFG text (including `.conf`, `.config`, and detected `.txt`)
-and valid JSON are supported; JSON carries values recursively and retains the
-new template's key order.
-TOML, YAML and XML remain editable but require manual merging.
+merge manually. Supported formats are INI/CFG text (including `.conf`,
+`.config`, and detected `.txt`) and valid JSON. JSON carries values recursively
+and retains the template's key order. TOML, YAML, and XML remain editable but
+require manual merging.
 
 Use **Mod settings** in the Library to edit detected configuration files for
 the current version. The editor shows the deployed text or, before deployment,
@@ -30,27 +30,28 @@ before replacing an existing game file and keeps a backup in staging. Common
 configuration files are detected automatically; **Edit** can mark other files as
 configuration. Newly generated game configuration is recognized when its name
 or containing folder matches the mod ID. VISE runtime data under
-`scripts/.data/` is never linked as mod configuration. UTF-8 text up to 1 MB is supported.
-Syntax colors cover INI/CFG, JSON, TOML, YAML, and XML; unknown text stays plain.
-Configuration editing is text-only, with syntax highlighting where supported.
-The Library keeps **Mod settings** visible but disabled when no configuration
-is detected.
+`scripts/.data/` is never linked as mod configuration. UTF-8 text up to 1 MB
+is supported. Syntax colors cover INI/CFG, JSON, TOML, YAML, and XML; unknown
+text stays plain. Editing is text-only. Library keeps **Mod settings** visible
+but disabled when no configuration is detected.
+
 For INI/CFG text and JSON files, **Merge new defaults** carries existing values
 into the verified new template without mixing in old comments or layout. It asks
 before writing and previews only new settings and their values; copied values and
 layout changes are not highlighted. Choose **Use new defaults instead** to replace
-your saved values outright, or keep the default **Keep my values** choice. A backup
-is kept in either case; save or discard
-unsaved edits first. **Previous backups** shows earlier copies across versions
-and previews changes before restoring one.
+your saved values outright, or keep the default **Keep my values** choice. A
+backup is kept in either case. Save or discard unsaved edits first.
+**Previous backups** shows earlier copies across versions and previews changes
+before restoring one.
 
 ## Settings
 
 - **Old staged versions** shows removable payload space across all mods and
   offers a single cleanup confirmation. The latest version and any version
-  selected or enabled in a profile are kept. Dashboard warns when removable
-  versions use at least 1 GB, or at least 100 MB and 50% of staged space.
-  Automatic cleanup at the same threshold is optional and off by default.
+  selected or enabled in a profile are kept, along with versions that still
+  own game files. Dashboard warns when removable versions use at least 1 GB,
+  or at least 100 MB and 50% of staged space. Automatic cleanup at the same
+  threshold is optional and off by default.
 - **Run Setup Wizard** is beside **Save Folders** if you want to review your
   folder setup again.
 - Failed Settings and **Edit Mod** saves offer **Revert** to restore the last
@@ -110,7 +111,9 @@ in Settings. To change the game folder, disable managed mods first.
 
 ### Private repositories
 
-Sign in to GitHub from Settings using the GitHub CLI (`gh`), or set an
-environment variable: `GITHUB_TOKEN`, `GITLAB_TOKEN`, `GITEA_TOKEN`,
-`FORGEJO_TOKEN`, or `CODEBERG_TOKEN`. Self-hosted servers need a host-specific
-name, such as `GITLAB_TOKEN_GIT_EXAMPLE_COM`.
+Sign in to GitHub from Settings using the GitHub CLI (`gh`), or set
+`GITHUB_TOKEN` or `GH_TOKEN`. Other providers use `GITLAB_TOKEN`,
+`GITEA_TOKEN`, `FORGEJO_TOKEN`, or `CODEBERG_TOKEN` (for Codeberg).
+Self-hosted servers need a host-specific name, such as
+`GITLAB_TOKEN_GIT_EXAMPLE_COM`; the host is uppercased and punctuation becomes
+an underscore. Do not put tokens into repository URLs.

@@ -57,10 +57,15 @@ impl WebSources {
                 | "www.libertycity.net"
                 | "gta6mods.site"
                 | "www.gta6mods.site"
+                | "gta6-mods.io"
+                | "www.gta6-mods.io"
         ) {
             return Err(web("unsupported mod website"));
         }
-        if !host.contains("vise.website") && !host.contains("gta6mods.site") {
+        if !host.contains("vise.website")
+            && !host.contains("gta6mods.site")
+            && !host.contains("gta6-mods.io")
+        {
             let response = self.get(&url)?;
             let final_url = response.url().clone();
             if final_url.host_str() != url.host_str() && website(final_url.as_str()) {
@@ -89,6 +94,10 @@ impl WebSources {
             let data = self.gta6mods_mod(&url)?;
             return gta6mods_page(&url, data);
         }
+        if host.contains("gta6-mods.io") {
+            let data = self.sixmods_mod(&url)?;
+            return sixmods_page(&url, data);
+        }
         let html = self.html(&url)?;
         parse_page(&url, &html)
     }
@@ -103,7 +112,10 @@ impl WebSources {
         if !website(value) {
             return Ok((None, Vec::new()));
         }
-        if !host.contains("vise.website") && !host.contains("gta6mods.site") {
+        if !host.contains("vise.website")
+            && !host.contains("gta6mods.site")
+            && !host.contains("gta6-mods.io")
+        {
             let response = self.get(&url)?;
             let final_url = response.url().clone();
             if final_url.host_str() != url.host_str() && website(final_url.as_str()) {
@@ -114,6 +126,10 @@ impl WebSources {
         if host.contains("gta6mods.site") {
             let data = self.gta6mods_mod(&url)?;
             return Ok((gta6mods_git(&data), linked_websites(&data)));
+        }
+        if host.contains("gta6-mods.io") {
+            let data = self.sixmods_mod(&url)?;
+            return Ok((sixmods_git(&data), linked_websites(&data)));
         }
         if host.contains("vise.website") {
             let slug = url
@@ -152,6 +168,22 @@ impl WebSources {
             .ok_or_else(|| web("GTA6Mods.site did not return mod data"))
     }
 
+    fn sixmods_mod(&self, url: &Url) -> Result<Value, CoreError> {
+        let slug = url
+            .path()
+            .strip_prefix("/mods/")
+            .and_then(|path| path.trim_end_matches('/').split('/').next())
+            .filter(|slug| {
+                !slug.is_empty()
+                    && slug
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            })
+            .ok_or_else(|| web("enter a GTA6-Mods.io mod page URL"))?;
+        let endpoint = url.join(&format!("/api/v1/mods/{slug}")).map_err(web)?;
+        self.get(&endpoint)?.json().map_err(web)
+    }
+
     pub fn download(
         &self,
         value: &str,
@@ -173,6 +205,9 @@ impl WebSources {
                     | "www.gta6mods.site"
                     | "cdn.gta6mods.site"
                     | "upload.gta6mods.site"
+                    | "gta6-mods.io"
+                    | "www.gta6-mods.io"
+                    | "sixmods-files.02e17a084e23ec2f1deb69dd9ce0eae9.r2.cloudflarestorage.com"
             )
         ) {
             return Err(web("unsupported download host"));
@@ -301,7 +336,12 @@ impl WebSources {
                 let next = current.join(next).map_err(web)?;
                 redirected = true;
                 if (next.host_str() != url.host_str()
-                    && !(website(url.as_str()) && website(next.as_str())))
+                    && !(website(url.as_str()) && website(next.as_str()))
+                    && !(matches!(url.host_str(), Some("gta6-mods.io" | "www.gta6-mods.io"))
+                        && next.host_str()
+                            == Some(
+                                "sixmods-files.02e17a084e23ec2f1deb69dd9ce0eae9.r2.cloudflarestorage.com",
+                            )))
                     || next.scheme() != "https"
                     || !next.username().is_empty()
                     || next.password().is_some()
@@ -425,7 +465,7 @@ fn parse_page(url: &Url, html: &str) -> Result<Release, CoreError> {
     Ok(release)
 }
 
-fn gta6mods_git(data: &Value) -> Option<String> {
+pub(super) fn gta6mods_git(data: &Value) -> Option<String> {
     if let Some(url) = data
         .get("github_url")
         .and_then(Value::as_str)
@@ -454,6 +494,57 @@ fn gta6mods_git(data: &Value) -> Option<String> {
         }
     }
     None
+}
+
+pub(super) fn sixmods_git(data: &Value) -> Option<String> {
+    data.get("latest")
+        .and_then(|latest| latest.get("externalUrl"))
+        .and_then(Value::as_str)
+        .and_then(git_url)
+}
+
+fn sixmods_page(url: &Url, data: Value) -> Result<Release, CoreError> {
+    let title = field(&data, "title").unwrap_or_default();
+    let latest = data.get("latest").cloned().unwrap_or_default();
+    let tag = field(&latest, "version").unwrap_or_default();
+    let mut assets = Vec::new();
+    if latest.get("externalUrl").and_then(Value::as_str).is_none() && !tag.is_empty() {
+        let slug = data
+            .get("slug")
+            .and_then(Value::as_str)
+            .filter(|slug| {
+                !slug.is_empty()
+                    && slug
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            })
+            .ok_or_else(|| web("GTA6-Mods.io did not return a valid mod slug"))?;
+        let mut download = url
+            .join(&format!("/api/v1/mods/{slug}/download"))
+            .map_err(web)?;
+        download.query_pairs_mut().append_pair("v", &tag);
+        let filename = format!("{slug}-{tag}.zip");
+        let filename = if paths::component(&filename).is_ok() {
+            filename
+        } else {
+            "mod.zip".into()
+        };
+        assets.push(asset(
+            &download,
+            filename,
+            latest.get("sizeBytes").and_then(Value::as_u64).unwrap_or(0),
+            true,
+            field(&latest, "sha256"),
+        ));
+    }
+    Ok(Release {
+        tag,
+        name: title,
+        url: url.to_string(),
+        assets,
+        prerelease: false,
+        repository: sixmods_git(&data),
+    })
 }
 
 fn gta6mods_page(url: &Url, data: Value) -> Result<Release, CoreError> {
@@ -544,6 +635,11 @@ fn linked_websites(data: &Value) -> Vec<String> {
                         && second.split('-').next().is_some_and(|id| {
                             !id.is_empty() && id.chars().all(|c| c.is_ascii_digit())
                         })
+                } else if url
+                    .host_str()
+                    .is_some_and(|host| host.contains("gta6-mods.io"))
+                {
+                    first == "mods" && !second.is_empty()
                 } else {
                     true
                 }
@@ -559,7 +655,7 @@ fn linked_websites(data: &Value) -> Vec<String> {
         add(source);
     }
     let Ok(pattern) = Regex::new(
-        r#"(?i)https?://(?:www\.)?(?:vise\.website|gta6mods\.site|gta6modding\.net|gta6-mods\.fr|libertycity\.net)(?::\d+)?/[^\s<>\[\](){}"']+"#,
+        r#"(?i)https?://(?:www\.)?(?:vise\.website|gta6mods\.site|gta6-mods\.io|gta6modding\.net|gta6-mods\.fr|libertycity\.net)(?::\d+)?/[^\s<>\[\](){}"']+"#,
     ) else {
         return links;
     };
@@ -828,6 +924,10 @@ fn git_url(value: &str) -> Option<String> {
     ))
 }
 
+fn field(data: &Value, key: &str) -> Option<String> {
+    data.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
 fn web(error: impl std::fmt::Display) -> CoreError {
     CoreError::Github(error.to_string())
 }
@@ -847,6 +947,8 @@ pub fn website(value: &str) -> bool {
                     | "www.libertycity.net"
                     | "gta6mods.site"
                     | "www.gta6mods.site"
+                    | "gta6-mods.io"
+                    | "www.gta6-mods.io"
             )
         )
     })
@@ -1014,6 +1116,43 @@ mod tests {
         );
         assert_eq!(release.assets.len(), 1);
         assert!(website(url.as_str()));
+    }
+
+    #[test]
+    fn sixmods_uses_hosted_downloads_and_links_public_git_releases() {
+        let url = Url::parse("https://gta6-mods.io/mods/pad-remap").unwrap();
+        assert!(website(url.as_str()));
+        assert!(website("https://www.gta6-mods.io/mods/pad-remap"));
+        assert!(!website("https://gta6-mods.io.example.com/mods/pad-remap"));
+        let data = serde_json::json!({"slug":"pad-remap","title":"Pad Remap","latest":{"version":"0.1.0","sizeBytes":199866,"sha256":"abc"}});
+        let release = sixmods_page(&url, data).unwrap();
+        assert_eq!(release.tag, "0.1.0");
+        assert_eq!(release.assets[0].name, "pad-remap-0.1.0.zip");
+        assert_eq!(
+            download_target(&release.assets[0].url).unwrap(),
+            (
+                "https://gta6-mods.io/api/v1/mods/pad-remap/download?v=0.1.0".into(),
+                Some("abc".into())
+            )
+        );
+        let data = serde_json::json!({"slug":"wardrobe-studio","title":"Wardrobe Studio","latest":{"version":"2.4.2","externalUrl":"https://github.com/SirReborn/wardrobe-studio/releases/latest"}});
+        let release = sixmods_page(&url, data).unwrap();
+        assert!(release.assets.is_empty());
+        assert_eq!(
+            release.repository.as_deref(),
+            Some("https://github.com/SirReborn/wardrobe-studio")
+        );
+        let data = serde_json::json!({"slug":"pad-remap","title":"Pad Remap","latest":{"version":"0.1.0","externalUrl":"https://example.com/hosted.zip"}});
+        let release = sixmods_page(&url, data).unwrap();
+        assert!(release.assets.is_empty());
+        assert!(release.repository.is_none());
+    }
+
+    #[test]
+    fn sixmods_recognizes_mod_page_links_without_accepting_unrelated_pages() {
+        let linked = "https://www.gta6-mods.io/mods/pad-remap";
+        let data = serde_json::json!({"description":format!("Download: {linked} and https://gta6-mods.io/about; https://gta6-mods.io.example.com/mods/pad-remap")});
+        assert_eq!(linked_websites(&data), [linked]);
     }
 
     #[test]

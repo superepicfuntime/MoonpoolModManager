@@ -9,5 +9,10 @@ short overview. Use these documents for more detail:
 | [Settings and mod configuration](settings.md) | Configuration editing, profiles, backups, exclusions, and private repositories |
 | [Architecture](architecture.md) | Implementation details, storage, and source or deployment internals |
 | [Development](../DEVELOPMENT.md) | Commands, tests, repository conventions, and release procedures |
-| [Roadmap](../TODO.md) | Active priorities and distinct roadmap history |
-| [Changelog](../CHANGELOG.md) | Notable changes by version |
+| [Roadmap](../TODO.md) | Active priorities and roadmap-only history |
+| [Changelog](../CHANGELOG.md) | Release history and unpublished historical notes |
+
+Common starting points: [importing a mod](mods.md#adding-mods),
+[resolving deployment conflicts](mods.md#deploying),
+[editing mod configuration](settings.md#mod-configuration), and
+[private repositories](settings.md#private-repositories).
